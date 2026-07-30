@@ -110,12 +110,26 @@ export const ItemSchema = z
 
 export const ItemsSchema = z.array(ItemSchema);
 
+const BlockedActorSchema = z
+  .object({
+    characterId: NonEmptyString,
+    alternateBeatId: NonEmptyString.optional(),
+    alternateEventId: NonEmptyString.optional(),
+  })
+  .strict()
+  .refine(
+    ({ alternateBeatId, alternateEventId }) =>
+      Number(alternateBeatId !== undefined) + Number(alternateEventId !== undefined) === 1,
+    { message: "blocked actor requires exactly one alternate beat or event" },
+  );
+
 export const BeatSchema = z
   .object({
     id: NonEmptyString,
     conditions: z.array(ConditionSchema),
     effects: z.array(EffectSchema),
     narrative: z.array(NonEmptyString),
+    blockedActors: z.array(BlockedActorSchema).default([]),
   })
   .strict();
 

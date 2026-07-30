@@ -25,5 +25,11 @@
       "blockedGoalTags": ["culprit_reaches_victim"]
     }
   ],
-  "endings": []
+  "endings": [
+    {
+      "id": "truth",
+      "title": "雾村真相",
+      "requiresBeatIds": ["opening"]
+    }
+  ]
 }

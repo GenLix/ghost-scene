@@ -6,6 +6,7 @@
     "dev": "bun --watch src/server.ts",
     "build": "bun build src/server.ts --outdir dist/server --target bun",
     "test": "bun test",
+    "story:check": "bun src/story/cli.ts stories/fixture",
     "check": "./scripts/check.sh"
   },
   "devDependencies": {
