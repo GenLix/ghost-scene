@@ -1,0 +1,283 @@
+import type { Database } from "bun:sqlite";
+
+import type { MemoryKind, MemoryRecord, WorldEvent } from "../contracts";
+
+export interface MemoryQuery {
+  runId: string;
+  characterId: string;
+  tags: string[];
+  locationId: string;
+  limit: number;
+}
+
+interface MemoryRow {
+  id: string;
+  character_id: string;
+  event_id: string;
+  kind: MemoryKind;
+  source_character_id: string | null;
+  turn: number;
+  location_id: string;
+  summary: string;
+  importance: number;
+}
+
+function requireText(value: string, code: string): void {
+  if (typeof value !== "string" || value.trim().length === 0) throw new Error(code);
+}
+
+function requireTurn(turn: number): void {
+  if (!Number.isInteger(turn) || turn < 0) throw new Error("INVALID_MEMORY_TURN");
+}
+
+function uniqueTexts(values: string[], code: string): string[] {
+  if (!Array.isArray(values)) throw new Error(code);
+  for (const value of values) requireText(value, code);
+  return [...new Set(values)];
+}
+
+function eventDetails(event: WorldEvent): { summary: string; tags: string[]; importance: number } {
+  const tags: string[] = [event.type];
+  let detail: string;
+  let importance = 60;
+
+  switch (event.type) {
+    case "player.moved":
+      tags.push(event.actorId);
+      tags.push(event.from, event.to);
+      detail = `${event.actorId} moved from ${event.from} to ${event.to}`;
+      break;
+    case "player.spoke":
+      tags.push(event.actorId);
+      tags.push(event.characterId);
+      detail = `${event.actorId} spoke to ${event.characterId}: ${event.text}`;
+      break;
+    case "player.inspected":
+      tags.push(event.actorId);
+      tags.push(event.targetId);
+      detail = `${event.actorId} inspected ${event.targetId}`;
+      break;
+    case "player.waited":
+      tags.push(event.actorId);
+      tags.push(event.locationId);
+      detail = `${event.actorId} waited at ${event.locationId}`;
+      break;
+    case "item.changed":
+      tags.push(event.actorId);
+      tags.push(event.itemId, event.action);
+      if (event.targetId) tags.push(event.targetId);
+      detail = `${event.actorId} ${event.action} ${event.itemId}${event.targetId ? ` on ${event.targetId}` : ""}`;
+      importance = 70;
+      break;
+    case "phone.used":
+      tags.push(event.actorId);
+      tags.push(event.action, event.target);
+      detail = `${event.actorId} used phone to ${event.action} ${event.target}`;
+      break;
+    case "story.event":
+      tags.push(event.eventId, ...event.actorIds);
+      detail = `story event ${event.eventId} involved ${event.actorIds.join(", ")}`;
+      importance = 90;
+      break;
+  }
+  return { summary: `${event.type}: ${detail}`, tags: [...new Set(tags)], importance };
+}
+
+function eventKind(event: WorldEvent, characterId: string): MemoryKind {
+  if ("actorIds" in event) return event.actorIds.includes(characterId) ? "experienced" : "witnessed";
+  return event.actorId === characterId ? "experienced" : "witnessed";
+}
+
+export function recordPerceptions(
+  db: Database,
+  runId: string,
+  turn: number,
+  event: WorldEvent,
+  witnesses: string[],
+): void {
+  requireText(runId, "RUN_ID_REQUIRED");
+  requireTurn(turn);
+  requireText(event.id, "EVENT_ID_REQUIRED");
+  const owners = uniqueTexts(witnesses, "INVALID_WITNESS");
+  const details = eventDetails(event);
+
+  db.transaction(() => {
+    const run = db
+      .query<{ current_location_id: string }, [string]>(
+        "SELECT current_location_id FROM runs WHERE id = ?",
+      )
+      .get(runId);
+    if (!run) throw new Error("RUN_NOT_FOUND");
+    const findCharacter = db.query(
+      "SELECT 1 FROM characters WHERE run_id = ? AND character_id = ?",
+    );
+    for (const characterId of owners) {
+      if (!findCharacter.get(runId, characterId)) throw new Error("CHARACTER_NOT_FOUND");
+    }
+
+    const locationId =
+      event.type === "player.moved"
+        ? event.to
+        : event.type === "player.waited"
+          ? event.locationId
+          : run.current_location_id;
+    const insertMemory = db.query(
+      "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)",
+    );
+    const insertTag = db.query("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)");
+    for (const characterId of owners) {
+      const memoryId = crypto.randomUUID();
+      insertMemory.run(
+        memoryId,
+        runId,
+        characterId,
+        event.id,
+        eventKind(event, characterId),
+        turn,
+        locationId,
+        details.summary,
+        details.importance,
+      );
+      for (const tag of details.tags) insertTag.run(memoryId, tag);
+    }
+  }).immediate();
+}
+
+export function recordHearsay(
+  db: Database,
+  runId: string,
+  turn: number,
+  speakerId: string,
+  listenerId: string,
+  sourceMemoryId: string,
+  summary: string,
+  tags: string[],
+): void {
+  requireText(runId, "RUN_ID_REQUIRED");
+  requireTurn(turn);
+  requireText(speakerId, "SPEAKER_ID_REQUIRED");
+  requireText(listenerId, "LISTENER_ID_REQUIRED");
+  requireText(sourceMemoryId, "SOURCE_MEMORY_ID_REQUIRED");
+  requireText(summary, "MEMORY_SUMMARY_REQUIRED");
+  const safeTags = uniqueTexts(tags, "INVALID_MEMORY_TAG");
+
+  db.transaction(() => {
+    const run = db
+      .query<{ current_location_id: string }, [string]>(
+        "SELECT current_location_id FROM runs WHERE id = ?",
+      )
+      .get(runId);
+    if (!run) throw new Error("RUN_NOT_FOUND");
+    const findCharacter = db.query(
+      "SELECT 1 FROM characters WHERE run_id = ? AND character_id = ?",
+    );
+    if (!findCharacter.get(runId, speakerId) || !findCharacter.get(runId, listenerId)) {
+      throw new Error("CHARACTER_NOT_FOUND");
+    }
+    if (
+      !db
+        .query(
+          "SELECT 1 FROM memories WHERE run_id = ? AND character_id = ? AND id = ?",
+        )
+        .get(runId, speakerId, sourceMemoryId)
+    ) {
+      throw new Error("SOURCE_MEMORY_NOT_FOUND");
+    }
+
+    const memoryId = crypto.randomUUID();
+    db.query(
+      "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance) VALUES (?, ?, ?, ?, 'hearsay', ?, ?, ?, ?, 60)",
+    ).run(
+      memoryId,
+      runId,
+      listenerId,
+      `hearsay:${sourceMemoryId}`,
+      speakerId,
+      turn,
+      run.current_location_id,
+      summary,
+    );
+    const insertTag = db.query("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)");
+    for (const tag of safeTags) insertTag.run(memoryId, tag);
+  }).immediate();
+}
+
+export function retrieveMemories(db: Database, query: MemoryQuery): MemoryRecord[] {
+  requireText(query.runId, "RUN_ID_REQUIRED");
+  requireText(query.characterId, "CHARACTER_ID_REQUIRED");
+  requireText(query.locationId, "LOCATION_ID_REQUIRED");
+  const tags = uniqueTexts(query.tags, "INVALID_MEMORY_TAG");
+  if (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > 100) {
+    throw new Error("INVALID_MEMORY_LIMIT");
+  }
+
+  const tagBranch = tags.length > 0 ? `t.tag IN (${tags.map(() => "?").join(",")})` : "0";
+  const relevant = db
+    .query<MemoryRow, (string | number)[]>(`
+      SELECT DISTINCT m.*
+      FROM memories m
+      LEFT JOIN memory_tags t ON t.memory_id = m.id
+      WHERE m.run_id = ? AND m.character_id = ?
+        AND (m.importance >= 80 OR m.location_id = ? OR ${tagBranch})
+      ORDER BY m.importance DESC, m.turn DESC, m.id ASC
+      LIMIT ?
+    `)
+    .all(query.runId, query.characterId, query.locationId, ...tags, query.limit);
+
+  const rows = [...relevant];
+  if (rows.length < query.limit) {
+    const excluded = rows.map(({ id }) => id);
+    const exclusion =
+      excluded.length > 0 ? `AND m.id NOT IN (${excluded.map(() => "?").join(",")})` : "";
+    rows.push(
+      ...db
+        .query<MemoryRow, (string | number)[]>(`
+          SELECT m.*
+          FROM memories m
+          WHERE m.run_id = ? AND m.character_id = ?
+            ${exclusion}
+          ORDER BY m.turn DESC, m.importance DESC, m.id ASC
+          LIMIT ?
+        `)
+        .all(
+          query.runId,
+          query.characterId,
+          ...excluded,
+          query.limit - rows.length,
+        ),
+    );
+  }
+
+  const tagsByMemory = new Map<string, string[]>();
+  if (rows.length > 0) {
+    const ids = rows.map(({ id }) => id);
+    const tagRows = db
+      .query<{ memory_id: string; tag: string }, string[]>(`
+        SELECT mt.memory_id, mt.tag
+        FROM memory_tags mt
+        JOIN memories m ON m.id = mt.memory_id
+        WHERE m.run_id = ? AND m.character_id = ?
+          AND mt.memory_id IN (${ids.map(() => "?").join(",")})
+        ORDER BY mt.memory_id, mt.tag
+      `)
+      .all(query.runId, query.characterId, ...ids);
+    for (const row of tagRows) {
+      const memoryTags = tagsByMemory.get(row.memory_id) ?? [];
+      memoryTags.push(row.tag);
+      tagsByMemory.set(row.memory_id, memoryTags);
+    }
+  }
+
+  return rows.map((row) => ({
+    id: row.id,
+    characterId: row.character_id,
+    eventId: row.event_id,
+    kind: row.kind,
+    ...(row.source_character_id === null ? {} : { sourceCharacterId: row.source_character_id }),
+    turn: row.turn,
+    locationId: row.location_id,
+    summary: row.summary,
+    importance: row.importance,
+    tags: tagsByMemory.get(row.id) ?? [],
+  }));
+}

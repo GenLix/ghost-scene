@@ -242,6 +242,64 @@ export async function restartRun(
     .immediate();
 }
 
+export async function ensureCharacterInitialized(
+  db: Database,
+  runId: string,
+  characterId: string,
+  story: StoryRepository,
+): Promise<void> {
+  requireId(runId, "RUN_ID_REQUIRED");
+  requireId(characterId, "CHARACTER_ID_REQUIRED");
+  const run = db
+    .query<{ story_id: string; story_version: string }, [string]>(
+      "SELECT story_id, story_version FROM runs WHERE id = ?",
+    )
+    .get(runId);
+  if (!run) throw new Error("RUN_NOT_FOUND");
+  if (run.story_id !== story.manifest.id || run.story_version !== story.manifest.version) {
+    throw new Error("STORY_MISMATCH");
+  }
+  const character = db
+    .query<{ initialized: number }, [string, string]>(
+      "SELECT initialized FROM characters WHERE run_id = ? AND character_id = ?",
+    )
+    .get(runId, characterId);
+  if (!character) throw new Error("CHARACTER_NOT_FOUND");
+  if (character.initialized === 1) return;
+
+  const definition = await story.loadCharacter(characterId);
+  db.transaction(() => {
+    const current = db
+      .query<{ initialized: number; location_id: string }, [string, string]>(
+        "SELECT initialized, location_id FROM characters WHERE run_id = ? AND character_id = ?",
+      )
+      .get(runId, characterId);
+    if (!current) throw new Error("CHARACTER_NOT_FOUND");
+    if (current.initialized === 1) return;
+
+    const insertMemory = db.query(
+      "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance) VALUES (?, ?, ?, ?, 'experienced', NULL, 0, ?, ?, ?)",
+    );
+    const insertTag = db.query("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)");
+    for (const [index, memory] of definition.initialMemories.entries()) {
+      const memoryId = crypto.randomUUID();
+      insertMemory.run(
+        memoryId,
+        runId,
+        characterId,
+        `initial:${characterId}:${index}`,
+        current.location_id,
+        memory.summary,
+        memory.importance,
+      );
+      for (const tag of new Set(memory.tags)) insertTag.run(memoryId, tag);
+    }
+    db.query(
+      "UPDATE characters SET initialized = 1 WHERE run_id = ? AND character_id = ? AND initialized = 0",
+    ).run(runId, characterId);
+  }).immediate();
+}
+
 export function beginRequest(
   db: Database,
   runId: string,
