@@ -1,0 +1,76 @@
+import { Database } from "bun:sqlite";
+
+const schema = `
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY,
+  installation_id TEXT NOT NULL UNIQUE,
+  story_id TEXT NOT NULL,
+  story_version TEXT NOT NULL,
+  turn INTEGER NOT NULL DEFAULT 0 CHECK (turn >= 0),
+  current_location_id TEXT NOT NULL,
+  phase_id TEXT NOT NULL,
+  ending_id TEXT,
+  flags_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(flags_json))
+);
+CREATE TABLE IF NOT EXISTS characters (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  character_id TEXT NOT NULL,
+  location_id TEXT NOT NULL,
+  initialized INTEGER NOT NULL DEFAULT 0 CHECK (initialized IN (0, 1)),
+  state_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(state_json)),
+  PRIMARY KEY (run_id, character_id)
+);
+CREATE TABLE IF NOT EXISTS memories (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  character_id TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  source_character_id TEXT,
+  turn INTEGER NOT NULL CHECK (turn >= 0),
+  location_id TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  importance INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memory_tags (
+  memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+  tag TEXT NOT NULL,
+  PRIMARY KEY (memory_id, tag)
+);
+CREATE TABLE IF NOT EXISTS items (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  item_id TEXT NOT NULL,
+  holder_type TEXT NOT NULL,
+  holder_id TEXT NOT NULL,
+  state_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(state_json)),
+  PRIMARY KEY (run_id, item_id)
+);
+CREATE TABLE IF NOT EXISTS turn_requests (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  request_id TEXT NOT NULL,
+  result_json TEXT NOT NULL CHECK (json_valid(result_json)),
+  PRIMARY KEY (run_id, request_id)
+);
+CREATE TABLE IF NOT EXISTS discoveries (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  discovery_id TEXT NOT NULL,
+  PRIMARY KEY (run_id, kind, discovery_id)
+);
+`;
+
+export function openDatabase(path: string): Database {
+  if (path.length === 0) throw new Error("DATABASE_PATH_REQUIRED");
+  const db = new Database(path, { create: true, strict: true });
+  try {
+    db.run("PRAGMA foreign_keys = ON");
+    db.run("PRAGMA journal_mode = WAL");
+    db.exec(schema);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+export type { Database };
