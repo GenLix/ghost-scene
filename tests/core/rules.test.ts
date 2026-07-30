@@ -4,9 +4,11 @@ import type { PlayerAction, RunSnapshot } from "../../src/contracts";
 import {
   applyAction,
   applyEffects,
+  applyNpcAction,
   conditionsMatch,
   type RuleContext,
   validateAction,
+  validateNpcAction,
 } from "../../src/core/rules";
 import type { ItemDefinition } from "../../src/story/schema";
 
@@ -296,4 +298,39 @@ test("effects map exactly to mutations and fail closed on unknown variants", () 
       { type: "unknown" },
     ] as unknown as Parameters<typeof applyEffects>[1]),
   ).toEqual([]);
+});
+
+test("NPC actions are actor-aware and limited to waiting or authored adjacent movement", () => {
+  const location = {
+    id: "village_gate",
+    name: "村口",
+    description: "雾中村口",
+    exits: ["ancestral_hall"],
+    visibleCharacterIds: [],
+    itemIds: [],
+  };
+  const context = { characterId: "chief", location };
+  expect(
+    validateNpcAction(context, { type: "move", to: "ancestral_hall" }),
+  ).toEqual({ ok: true });
+  expect(
+    validateNpcAction(context, {
+      type: "talk",
+      characterId: "chief",
+      text: "not an NPC world action",
+    }),
+  ).toEqual({ ok: false, code: "NPC_ACTION_NOT_ALLOWED" });
+  expect(
+    applyNpcAction(
+      context,
+      { type: "move", to: "ancestral_hall" },
+      "run:1:chief",
+    ),
+  ).toEqual({
+    id: "run:1:chief",
+    type: "character.moved",
+    actorId: "chief",
+    from: "village_gate",
+    to: "ancestral_hall",
+  });
 });

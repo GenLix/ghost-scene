@@ -519,6 +519,16 @@ function validateReferences(input: {
       if (!reference(eventIds, eventId, "UNKNOWN_EVENT", path, add)) continue;
       const index = storyIndex!.events.findIndex((event) => event.id === eventId);
       const entry = storyIndex!.events[index]!;
+      if (
+        eventIndex === goal.recoveryEventIds.length &&
+        entry.repeatable
+      ) {
+        add(
+          "REPEATABLE_ALTERNATE_EVENT",
+          path,
+          `alternate event ${eventId} must be one-shot`,
+        );
+      }
       const chunk = events.find((event) => event.index === index)?.value;
       const indexMatches =
         entry.requiredFlags.includes(goal.blockedWhenFlag) &&

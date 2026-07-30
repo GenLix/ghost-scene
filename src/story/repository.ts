@@ -106,6 +106,23 @@ export class StoryRepository {
     return this.read(this.find(index.pages, id, "phone page").file, PhonePageSchema);
   }
 
+  loadedPhoneIndex(): PhoneIndex | undefined {
+    if (!this.manifest.capabilities.phone.enabled) return undefined;
+    return this.cache.get(this.manifest.capabilities.phone.index) as
+      | PhoneIndex
+      | undefined;
+  }
+
+  loadedBeat(id: string): BeatDefinition | undefined {
+    const entry = this.storyIndex.beats.find((candidate) => candidate.id === id);
+    return entry ? (this.cache.get(entry.file) as BeatDefinition | undefined) : undefined;
+  }
+
+  loadedEvent(id: string): EventDefinition | undefined {
+    const entry = this.storyIndex.events.find((candidate) => candidate.id === id);
+    return entry ? (this.cache.get(entry.file) as EventDefinition | undefined) : undefined;
+  }
+
   async loadAsset(path: string): Promise<Blob> {
     const root = resolve(this.root);
     const assetsRoot = resolve(root, "assets");

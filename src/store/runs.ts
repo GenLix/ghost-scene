@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
 import type {
@@ -102,17 +103,39 @@ const WorldEventSchema = z.union([
   z
     .object({
       id: z.string(),
+      type: z.literal("character.waited"),
+      actorId: z.string(),
+      locationId: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("character.moved"),
+      actorId: z.string(),
+      from: z.string(),
+      to: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
       type: z.literal("character.spoke"),
       actorId: z.string(),
       text: z.string(),
+      channel: z.enum(["local", "phone.call", "phone.message"]),
     })
     .strict(),
   z
     .object({
       id: z.string(),
       type: z.literal("story.event"),
+      source: z.enum(["beat", "event"]),
       eventId: z.string(),
       actorIds: z.array(z.string()),
+      locationId: z.string(),
+      summary: z.string(),
+      narrative: z.array(z.string()),
     })
     .strict(),
 ]);
@@ -281,6 +304,13 @@ export function loadRunEngineState(
       throw new Error("RUN_NOT_FOUND");
     }
     return { stagnationCount: 0, recoveryCounts: {} };
+  }
+  if (
+    !Number.isInteger(row.stagnation_count) ||
+    row.stagnation_count < 0 ||
+    row.stagnation_count > 1_000_000
+  ) {
+    throw new Error("INVALID_STAGNATION_COUNT");
   }
   return {
     stagnationCount: row.stagnation_count,
@@ -529,6 +559,7 @@ export function commitTurn(
   expectedTurn: number,
   result: TurnResult,
   projection?: TurnCommitProjection,
+  story?: StoryRepository,
 ): TurnResult {
   requireId(runId, "RUN_ID_REQUIRED");
   requireId(requestId, "REQUEST_ID_REQUIRED");
@@ -540,6 +571,7 @@ export function commitTurn(
   if (parsedProjection && !parsedProjection.success) {
     throw new Error("INVALID_TURN_PROJECTION");
   }
+  if (projection && !story) throw new Error("STORY_AUTHORITY_REQUIRED");
   const safeProjection = parsedProjection?.data;
   const resultJson = JSON.stringify(parsedResult);
 
@@ -554,6 +586,16 @@ export function commitTurn(
       return;
     }
     if (parsedResult.turn !== expectedTurn + 1) throw new Error("RESULT_TURN_MISMATCH");
+    if (safeProjection && story) {
+      validateProjectionAuthority(
+        db,
+        runId,
+        expectedTurn,
+        parsedResult,
+        safeProjection,
+        story,
+      );
+    }
     const update = db
       .query(
         safeProjection
@@ -590,6 +632,203 @@ export function commitTurn(
   const committed = loadCommittedRequest(db, runId, requestId);
   if (!committed) throw new Error("REQUEST_COMMIT_FAILED");
   return committed;
+}
+
+function exactIds(
+  actual: string[],
+  expected: string[],
+  duplicateCode: string,
+  coverageCode: string,
+): void {
+  if (new Set(actual).size !== actual.length) throw new Error(duplicateCode);
+  const left = [...actual].sort();
+  const right = [...expected].sort();
+  if (!isDeepStrictEqual(left, right)) throw new Error(coverageCode);
+}
+
+function validateProjectionAuthority(
+  db: Database,
+  runId: string,
+  expectedTurn: number,
+  result: TurnResult,
+  projection: TurnCommitProjection,
+  story: StoryRepository,
+): void {
+  const run = db
+    .query<{ story_id: string; story_version: string }, [string]>(
+      "SELECT story_id, story_version FROM runs WHERE id = ?",
+    )
+    .get(runId);
+  if (!run) throw new Error("RUN_NOT_FOUND");
+  if (
+    run.story_id !== story.manifest.id ||
+    run.story_version !== story.manifest.version
+  ) {
+    throw new Error("STORY_MISMATCH");
+  }
+  const locationIds = new Set(story.worldIndex.locations.map(({ id }) => id));
+  const phaseIds = new Set(story.storyIndex.phases.map(({ id }) => id));
+  const endingIds = new Set(story.storyIndex.endings.map(({ id }) => id));
+  const beatIds = new Set(story.storyIndex.beats.map(({ id }) => id));
+  const eventIds = new Set(story.storyIndex.events.map(({ id }) => id));
+  const recoveryGoalIds = new Set(
+    story.storyIndex.recoveryGoals.map(({ goalId }) => goalId),
+  );
+  const characterIds = db
+    .query<{ character_id: string }, [string]>(
+      "SELECT character_id FROM characters WHERE run_id = ?",
+    )
+    .all(runId)
+    .map(({ character_id }) => character_id);
+  const itemIds = db
+    .query<{ item_id: string }, [string]>(
+      "SELECT item_id FROM items WHERE run_id = ?",
+    )
+    .all(runId)
+    .map(({ item_id }) => item_id);
+  const characters = new Set(characterIds);
+  const items = new Set(itemIds);
+  if (!locationIds.has(projection.currentLocationId)) {
+    throw new Error("UNKNOWN_LOCATION");
+  }
+  if (!phaseIds.has(projection.phaseId)) throw new Error("UNKNOWN_PHASE");
+  if (projection.endingId && !endingIds.has(projection.endingId)) {
+    throw new Error("UNKNOWN_ENDING");
+  }
+  exactIds(
+    projection.characters.map(({ characterId }) => characterId),
+    characterIds,
+    "DUPLICATE_CHARACTER_PROJECTION",
+    "INCOMPLETE_CHARACTER_PROJECTION",
+  );
+  exactIds(
+    projection.items.map(({ itemId }) => itemId),
+    itemIds,
+    "DUPLICATE_ITEM_PROJECTION",
+    "INCOMPLETE_ITEM_PROJECTION",
+  );
+  for (const character of projection.characters) {
+    if (!locationIds.has(character.locationId)) throw new Error("UNKNOWN_LOCATION");
+  }
+  for (const item of projection.items) {
+    if (item.holder.type === "location" && !locationIds.has(item.holder.id)) {
+      throw new Error("UNKNOWN_LOCATION");
+    }
+    if (item.holder.type === "character" && !characters.has(item.holder.id)) {
+      throw new Error("CHARACTER_NOT_FOUND");
+    }
+    if (item.holder.type === "player" && item.holder.id !== "player") {
+      throw new Error("INVALID_ITEM_HOLDER");
+    }
+  }
+  for (const goalId of Object.keys(projection.recoveryCounts)) {
+    if (!recoveryGoalIds.has(goalId)) throw new Error("UNKNOWN_RECOVERY_GOAL");
+  }
+  const existingPages = new Set(
+    db
+      .query<{ discovery_id: string }, [string]>(
+        "SELECT discovery_id FROM discoveries WHERE run_id = ? AND kind = 'page'",
+      )
+      .all(runId)
+      .map(({ discovery_id }) => discovery_id),
+  );
+  const loadedPageIds = new Set(
+    story.loadedPhoneIndex()?.pages.map(({ id }) => id) ?? [],
+  );
+  for (const discovery of projection.discoveries) {
+    const known =
+      discovery.kind === "location"
+        ? locationIds.has(discovery.id)
+        : discovery.kind === "beat"
+          ? beatIds.has(discovery.id)
+          : discovery.kind === "event"
+            ? eventIds.has(discovery.id)
+            : existingPages.has(discovery.id) || loadedPageIds.has(discovery.id);
+    if (!known) throw new Error("UNKNOWN_DISCOVERY");
+  }
+  for (const memory of projection.memories) {
+    if (!characters.has(memory.characterId)) throw new Error("CHARACTER_NOT_FOUND");
+    if (
+      memory.sourceCharacterId &&
+      !characters.has(memory.sourceCharacterId)
+    ) {
+      throw new Error("MEMORY_SOURCE_NOT_FOUND");
+    }
+    if (!locationIds.has(memory.locationId)) throw new Error("UNKNOWN_LOCATION");
+    const initial =
+      memory.turn === 0 && memory.eventId.startsWith(`initial:${memory.characterId}:`);
+    if (!initial && memory.turn !== expectedTurn + 1) {
+      throw new Error("INVALID_MEMORY_TURN");
+    }
+  }
+  const eventIdsInResult = result.events.map(({ id }) => id);
+  if (new Set(eventIdsInResult).size !== eventIdsInResult.length) {
+    throw new Error("DUPLICATE_WORLD_EVENT");
+  }
+  for (const event of result.events) {
+    if (event.type === "player.moved") {
+      if (!locationIds.has(event.from) || !locationIds.has(event.to)) {
+        throw new Error("UNKNOWN_LOCATION");
+      }
+    } else if (event.type === "player.spoke") {
+      if (!characters.has(event.characterId)) throw new Error("CHARACTER_NOT_FOUND");
+    } else if (event.type === "player.inspected") {
+      if (
+        !locationIds.has(event.targetId) &&
+        !characters.has(event.targetId) &&
+        !items.has(event.targetId)
+      ) {
+        throw new Error("UNKNOWN_EVENT_TARGET");
+      }
+    } else if (event.type === "player.waited") {
+      if (!locationIds.has(event.locationId)) throw new Error("UNKNOWN_LOCATION");
+    } else if (event.type === "item.changed") {
+      if (!items.has(event.itemId)) throw new Error("ITEM_NOT_FOUND");
+    } else if (event.type === "phone.used") {
+      if (
+        event.action !== "search" &&
+        !characters.has(event.target)
+      ) {
+        throw new Error("CHARACTER_NOT_FOUND");
+      }
+    } else if (event.type === "character.waited") {
+      if (!characters.has(event.actorId)) throw new Error("CHARACTER_NOT_FOUND");
+      if (!locationIds.has(event.locationId)) throw new Error("UNKNOWN_LOCATION");
+    } else if (event.type === "character.moved") {
+      if (!characters.has(event.actorId)) throw new Error("CHARACTER_NOT_FOUND");
+      if (!locationIds.has(event.from) || !locationIds.has(event.to)) {
+        throw new Error("UNKNOWN_LOCATION");
+      }
+    } else if (event.type === "character.spoke") {
+      if (!characters.has(event.actorId)) throw new Error("CHARACTER_NOT_FOUND");
+    } else {
+      if (!locationIds.has(event.locationId)) throw new Error("UNKNOWN_LOCATION");
+      if (event.actorIds.some((id) => !characters.has(id))) {
+        throw new Error("CHARACTER_NOT_FOUND");
+      }
+      if (event.source === "beat") {
+        if (!beatIds.has(event.eventId)) throw new Error("UNKNOWN_BEAT");
+        const beat = story.loadedBeat(event.eventId);
+        if (
+          !beat ||
+          event.summary !== (beat.narrative[0] ?? beat.id) ||
+          !isDeepStrictEqual(event.narrative, beat.narrative)
+        ) {
+          throw new Error("INVALID_STORY_EVENT");
+        }
+      } else {
+        if (!eventIds.has(event.eventId)) throw new Error("UNKNOWN_EVENT");
+        const authored = story.loadedEvent(event.eventId);
+        if (
+          !authored ||
+          event.summary !== authored.summary ||
+          !isDeepStrictEqual(event.narrative, authored.narrative)
+        ) {
+          throw new Error("INVALID_STORY_EVENT");
+        }
+      }
+    }
+  }
 }
 
 export interface TurnCommitProjection {

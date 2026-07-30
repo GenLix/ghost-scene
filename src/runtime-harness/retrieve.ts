@@ -119,6 +119,22 @@ function actionIds(action: PlayerAction): string[] {
   }
 }
 
+export function turnMemoryTags(
+  action: PlayerAction,
+  locationId: string,
+  phaseId: string,
+  candidateBeatIds: string[],
+  candidateEventIds: string[],
+): string[] {
+  return uniqueIds([
+    ...actionIds(action),
+    locationId,
+    phaseId,
+    ...candidateBeatIds,
+    ...candidateEventIds,
+  ]);
+}
+
 function actionIsLocallyPerceptible(action: PlayerAction): boolean {
   return action.type !== "phone.search" &&
     action.type !== "phone.call" &&
@@ -250,13 +266,13 @@ async function retrieveWorldSliceWithoutTrace(
     }
   }
   const affectedCharacterIds = uniqueIds(affectedIds);
-  const memoryTags = uniqueIds([
-    ...actionIds(input.action),
+  const memoryTags = turnMemoryTags(
+    input.action,
     run.currentLocationId,
     run.phaseId,
-    ...candidateBeatIds,
-    ...candidateEventIds,
-  ]);
+    candidateBeatIds,
+    candidateEventIds,
+  );
   const characters: WorldSlice["characters"] = [];
   for (const characterId of affectedCharacterIds) {
     const definition = await input.story.loadCharacter(characterId);
@@ -272,7 +288,6 @@ async function retrieveWorldSliceWithoutTrace(
       definition,
       state,
       memories: [
-        ...initialization.memories,
         ...retrieveMemories(input.db, {
           runId: run.id,
           characterId,
@@ -280,6 +295,7 @@ async function retrieveWorldSliceWithoutTrace(
           locationId: state.locationId,
           limit: MEMORY_LIMIT,
         }),
+        ...initialization.memories,
       ].slice(0, MEMORY_LIMIT),
       needsInitialization: !initialization.initialized,
     });

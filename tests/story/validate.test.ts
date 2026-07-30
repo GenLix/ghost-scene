@@ -255,6 +255,20 @@ test("recovery events must consistently represent their blocked flag and goal", 
       "INCONSISTENT_RECOVERY_EVENT",
     );
   }
+
+  const repeatableAlternateRoot = copyFixture();
+  const repeatableAlternatePath = join(
+    repeatableAlternateRoot,
+    "story/index.json",
+  );
+  const repeatableAlternateStory = readJson(repeatableAlternatePath);
+  repeatableAlternateStory.events.find(
+    (event: any) => event.id === "culprit_remains_bound",
+  ).repeatable = true;
+  writeJson(repeatableAlternatePath, repeatableAlternateStory);
+  expect(
+    (await validateStory(repeatableAlternateRoot)).map(({ code }) => code),
+  ).toContain("REPEATABLE_ALTERNATE_EVENT");
 });
 
 test("validates compact initial item holders and authored trigger references", async () => {

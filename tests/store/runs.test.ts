@@ -15,6 +15,7 @@ import {
   loadCommittedRequest,
   loadRun,
   restartRun,
+  type TurnCommitProjection,
 } from "../../src/store/runs";
 
 async function fixture() {
@@ -300,13 +301,20 @@ test("projected commits validate before writing and roll back unknown memory own
   const { story, db } = await fixture();
   const run = await getOrCreateRun(db, "projection", story);
   const result: TurnResult = { turn: 1, narrative: [], events: [] };
-  const baseProjection = {
+  const baseProjection: TurnCommitProjection = {
     currentLocationId: run.currentLocationId,
     phaseId: run.phaseId,
     flags: {},
     stagnationCount: 0,
     recoveryCounts: {},
-    characters: [],
+    characters: Object.entries(run.characterLocations).map(
+      ([characterId, locationId]) => ({
+        characterId,
+        locationId,
+        values: {},
+        initialized: false,
+      }),
+    ),
     items: [],
     discoveries: [],
     memories: [],
@@ -320,6 +328,7 @@ test("projected commits validate before writing and roll back unknown memory own
       0,
       result,
       { ...baseProjection, stagnationCount: -1 },
+      story,
     ),
   ).toThrow("INVALID_TURN_PROJECTION");
   expect(loadRun(db, run.id).turn).toBe(0);
@@ -340,7 +349,7 @@ test("projected commits validate before writing and roll back unknown memory own
           tags: [],
         },
       ],
-    }),
+    }, story),
   ).toThrow("CHARACTER_NOT_FOUND");
   expect(loadRun(db, run.id).turn).toBe(0);
   expect(
@@ -353,4 +362,48 @@ test("projected commits validate before writing and roll back unknown memory own
       .query("SELECT count(*) AS count FROM memories WHERE run_id = ?")
       .get(run.id),
   ).toEqual({ count: 0 });
+
+  const invalidAuthorities: Array<{
+    requestId: string;
+    projection: TurnCommitProjection;
+    error: string;
+  }> = [
+    {
+      requestId: "bad-location",
+      projection: { ...baseProjection, currentLocationId: "not-a-location" },
+      error: "UNKNOWN_LOCATION",
+    },
+    {
+      requestId: "bad-phase",
+      projection: { ...baseProjection, phaseId: "not-a-phase" },
+      error: "UNKNOWN_PHASE",
+    },
+    {
+      requestId: "bad-ending",
+      projection: { ...baseProjection, endingId: "not-an-ending" },
+      error: "UNKNOWN_ENDING",
+    },
+    {
+      requestId: "bad-event",
+      projection: {
+        ...baseProjection,
+        discoveries: [{ kind: "event", id: "not-an-event" }],
+      },
+      error: "UNKNOWN_DISCOVERY",
+    },
+  ];
+  for (const invalid of invalidAuthorities) {
+    expect(() =>
+      commitTurn(
+        db,
+        run.id,
+        invalid.requestId,
+        0,
+        result,
+        invalid.projection,
+        story,
+      ),
+    ).toThrow(invalid.error);
+    expect(loadRun(db, run.id).turn).toBe(0);
+  }
 });

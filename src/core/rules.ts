@@ -27,6 +27,11 @@ export interface RuleContext {
   };
 }
 
+export interface NpcRuleContext {
+  characterId: string;
+  location: LocationDefinition;
+}
+
 const valid: ValidationResult = { ok: true };
 
 function invalid(code: string): ValidationResult {
@@ -191,6 +196,46 @@ export function applyAction(context: RuleContext, action: PlayerAction): WorldEv
         },
       ];
   }
+}
+
+export function validateNpcAction(
+  context: NpcRuleContext,
+  action: PlayerAction,
+): ValidationResult {
+  if (action.type === "wait") return valid;
+  if (action.type === "move") {
+    return context.location.exits.includes(action.to)
+      ? valid
+      : invalid("NPC_LOCATION_NOT_ADJACENT");
+  }
+  return invalid("NPC_ACTION_NOT_ALLOWED");
+}
+
+export function applyNpcAction(
+  context: NpcRuleContext,
+  action: PlayerAction,
+  eventId: string,
+): WorldEvent {
+  const validation = validateNpcAction(context, action);
+  if (!validation.ok) throw new Error(validation.code);
+  if (action.type === "wait") {
+    return {
+      id: eventId,
+      type: "character.waited",
+      actorId: context.characterId,
+      locationId: context.location.id,
+    };
+  }
+  if (action.type === "move") {
+    return {
+      id: eventId,
+      type: "character.moved",
+      actorId: context.characterId,
+      from: context.location.id,
+      to: action.to,
+    };
+  }
+  throw new Error("NPC_ACTION_NOT_ALLOWED");
 }
 
 export function conditionsMatch(snapshot: RunSnapshot, conditions: Condition[]): boolean {

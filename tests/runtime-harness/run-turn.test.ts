@@ -208,7 +208,14 @@ test("different runs are not serialized", async () => {
 });
 
 test("fixed phone search is local, normalized, bounded, and condition checked", async () => {
-  const { story, db, run } = await fixture();
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.endings = [];
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "phone-search", story);
   let modelCalls = 0;
   const model: JsonModel = async <T>() => {
     modelCalls += 1;
@@ -339,14 +346,16 @@ test("remote phone NPC receives only its own state, memories, and actual locatio
     action: { type: "phone.call", characterId: "lin_qiu" },
     model,
   });
-  expect(inputs).toHaveLength(1);
-  expect(inputs[0]).toMatchObject({
+  const linInput = inputs.find((candidate) =>
+    JSON.stringify(candidate).includes('"id":"lin_qiu"'),
+  );
+  expect(linInput).toMatchObject({
     character: { id: "lin_qiu" },
     state: { characterId: "lin_qiu", locationId: "ancestral_hall" },
     location: { id: "ancestral_hall" },
   });
-  expect(JSON.stringify(inputs[0])).not.toContain("chief_only");
-  expect(JSON.stringify(inputs[0])).not.toContain('"id":"village_gate","name"');
+  expect(JSON.stringify(linInput)).not.toContain("chief_only");
+  expect(JSON.stringify(linInput)).not.toContain('"id":"village_gate","name"');
 });
 
 test("all NPC calls are private and parallel, and no model call runs in a transaction", async () => {
@@ -391,7 +400,11 @@ test("malformed NPC proposal, commit failure, and turn conflict persist no engin
       model: async <T>(request: ModelRequest<T>) =>
         ({
           characterId: (request.input as { character: { id: string } }).character.id,
-          proposedAction: { type: "wait" },
+          proposedAction: {
+            type: "talk",
+            characterId: "chief",
+            text: "unsupported",
+          },
         }) as T,
     }),
   ).rejects.toThrow("NPC_ACTION_NOT_ALLOWED");
@@ -590,6 +603,10 @@ test("phone search returns no locked or unmatched authored page and never calls 
       { type: "flag", id: "archive_unlocked", equals: true },
     ];
   });
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.endings = [];
+  });
   const story = await StoryRepository.open(root);
   const db = openDatabase(":memory:");
   const run = await getOrCreateRun(db, "locked-search", story);
@@ -746,9 +763,7 @@ test("configured stagnation and phase-entry events fire once without Director mo
     runId: phaseRun.id,
     requestId: "phase-entry",
     action: { type: "phone.search", query: "天气" },
-    model: async () => {
-      throw new Error("model must not be called");
-    },
+    model: quietModel,
   });
   expect(loadRun(phaseDb, phaseRun.id)).toMatchObject({
     phaseId: "investigation",
@@ -815,4 +830,478 @@ test("NPC speech is public while belief remains private to its owner", async () 
       )
       .all(run.id),
   ).toEqual([{ character_id: "chief", summary: "Keep the secret." }]);
+});
+
+test("NPC movement is resolved in stable actor order and committed with perceptions", async () => {
+  const { story, db, run } = await fixture();
+  const result = await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "npc-move",
+    action: { type: "wait" },
+    model: async <T>(request: ModelRequest<T>) => {
+      const characterId = (request.input as { character: { id: string } }).character.id;
+      return {
+        characterId,
+        ...(characterId === "chief"
+          ? { proposedAction: { type: "move", to: "ancestral_hall" } }
+          : {}),
+      } as T;
+    },
+  });
+  expect(loadRun(db, run.id).characterLocations.chief).toBe("ancestral_hall");
+  expect(result.events).toContainEqual({
+    id: `${run.id}:1:npc:chief`,
+    type: "character.moved",
+    actorId: "chief",
+    from: "village_gate",
+    to: "ancestral_hall",
+  });
+  expect(
+    db
+      .query(
+        "SELECT character_id, location_id FROM memories WHERE run_id = ? AND event_id = ? ORDER BY character_id",
+      )
+      .all(run.id, `${run.id}:1:npc:chief`),
+  ).toContainEqual({
+    character_id: "chief",
+    location_id: "ancestral_hall",
+  });
+});
+
+test("beat fixed point recomputes after every stable beat", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    index.phases.push({ id: "investigation" });
+    index.endings = [];
+    index.beats = [
+      {
+        id: "a_advance",
+        file: "story/beats/a_advance.json",
+        phaseId: "opening",
+        requiredFlags: [],
+      },
+      {
+        id: "b_stale",
+        file: "story/beats/b_stale.json",
+        phaseId: "opening",
+        requiredFlags: [],
+      },
+    ];
+  });
+  writeFileSync(
+    join(root, "story/beats/a_advance.json"),
+    JSON.stringify({
+      id: "a_advance",
+      conditions: [],
+      effects: [{ type: "advance_phase", phaseId: "investigation" }],
+      narrative: ["阶段改变。"],
+    }),
+  );
+  writeFileSync(
+    join(root, "story/beats/b_stale.json"),
+    JSON.stringify({
+      id: "b_stale",
+      conditions: [],
+      effects: [{ type: "set_flag", id: "stale_beat_ran", value: true }],
+      narrative: ["不应发生。"],
+    }),
+  );
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "stale-beat", story);
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "turn",
+    action: { type: "wait" },
+    model: quietModel,
+  });
+  expect(loadRun(db, run.id)).toMatchObject({
+    phaseId: "investigation",
+    flags: {},
+  });
+  expect(
+    db
+      .query(
+        "SELECT discovery_id FROM discoveries WHERE run_id = ? AND kind = 'beat'",
+      )
+      .all(run.id),
+  ).toEqual([{ discovery_id: "a_advance" }]);
+});
+
+test("a selected event invalidated by an earlier selected event aborts the whole turn", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.endings = [];
+    index.recoveryGoals = [];
+    index.events = ["a_close", "b_requires_open"].map((id) => ({
+      id,
+      file: `story/events/${id}.json`,
+      phaseId: "opening",
+      requiredFlags: ["gate_open"],
+      actorIds: [],
+      forced: false,
+      blockedGoalTags: [],
+      trigger: { type: "stagnation", afterTurns: 1 },
+    }));
+  });
+  writeFileSync(
+    join(root, "story/events/a_close.json"),
+    JSON.stringify({
+      id: "a_close",
+      summary: "关闭入口。",
+      actorIds: [],
+      conditions: [{ type: "flag", id: "gate_open", equals: true }],
+      effects: [{ type: "set_flag", id: "gate_open", value: false }],
+      narrative: [],
+    }),
+  );
+  writeFileSync(
+    join(root, "story/events/b_requires_open.json"),
+    JSON.stringify({
+      id: "b_requires_open",
+      summary: "需要入口开启。",
+      actorIds: [],
+      conditions: [{ type: "flag", id: "gate_open", equals: true }],
+      effects: [{ type: "set_flag", id: "stale_event_ran", value: true }],
+      narrative: [],
+    }),
+  );
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "stale-event", story);
+  db.query("UPDATE runs SET flags_json = '{\"gate_open\":true}' WHERE id = ?").run(
+    run.id,
+  );
+  const before = tableSnapshot(db);
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "turn",
+      action: { type: "wait" },
+      model: async <T>(request: ModelRequest<T>) =>
+        (request.purpose === "director"
+          ? {
+              eventIds: ["a_close", "b_requires_open"],
+              awakenCharacterIds: [],
+              reasonCode: "stalled",
+            }
+          : {
+              characterId: (request.input as { character: { id: string } }).character.id,
+            }) as T,
+    }),
+  ).rejects.toThrow("EVENT_BECAME_INELIGIBLE");
+  expect(tableSnapshot(db)).toEqual(before);
+});
+
+test("all eligible generic forced events fire deterministically without Director choice", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.endings = [];
+    index.recoveryGoals = [];
+    index.events = ["forced_a", "forced_b"].map((id) => ({
+      id,
+      file: `story/events/${id}.json`,
+      phaseId: "opening",
+      requiredFlags: [],
+      actorIds: [],
+      forced: true,
+      blockedGoalTags: [],
+    }));
+  });
+  for (const id of ["forced_a", "forced_b"]) {
+    writeFileSync(
+      join(root, `story/events/${id}.json`),
+      JSON.stringify({
+        id,
+        summary: id,
+        actorIds: [],
+        conditions: [],
+        effects: [{ type: "set_flag", id, value: true }],
+        narrative: [id],
+      }),
+    );
+  }
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "forced", story);
+  let directorCalls = 0;
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "turn",
+    action: { type: "phone.search", query: "none" },
+    model: async <T>(request: ModelRequest<T>) => {
+      if (request.purpose === "director") directorCalls += 1;
+      return {
+        characterId: (request.input as { character: { id: string } }).character.id,
+      } as T;
+    },
+  });
+  expect(directorCalls).toBe(0);
+  expect(loadRun(db, run.id).flags).toMatchObject({
+    forced_a: true,
+    forced_b: true,
+  });
+});
+
+test("insufficient unseen recovery capacity takes the alternate, while repeatable recovery can retry", async () => {
+  const insufficientRoot = copiedFixture();
+  editJson(insufficientRoot, "story/index.json", (index) => {
+    index.recoveryGoals[0].maxRecoveryAttempts = 3;
+  });
+  const insufficientStory = await StoryRepository.open(insufficientRoot);
+  const insufficientDb = openDatabase(":memory:");
+  const insufficientRun = await getOrCreateRun(
+    insufficientDb,
+    "insufficient",
+    insufficientStory,
+  );
+  insufficientDb
+    .query("UPDATE runs SET flags_json = '{\"culprit_bound\":true}' WHERE id = ?")
+    .run(insufficientRun.id);
+  const recoveryModel: JsonModel = async <T>(request: ModelRequest<T>) =>
+    (request.purpose === "director"
+      ? {
+          eventIds: ["power_cut_escape"],
+          awakenCharacterIds: ["chief"],
+          reasonCode: "blocked_goal",
+        }
+      : {
+          characterId: (request.input as { character: { id: string } }).character.id,
+        }) as T;
+  for (const requestId of ["one", "two", "alternate"]) {
+    await runTurn({
+      db: insufficientDb,
+      story: insufficientStory,
+      runId: insufficientRun.id,
+      requestId,
+      action: { type: "wait" },
+      model: recoveryModel,
+    });
+  }
+  expect(loadRun(insufficientDb, insufficientRun.id).flags.bound_route_active).toBe(
+    true,
+  );
+
+  const repeatRoot = copiedFixture();
+  editJson(repeatRoot, "story/index.json", (index) => {
+    index.events.find((event: any) => event.id === "power_cut_escape").repeatable =
+      true;
+    index.recoveryGoals[0].recoveryEventIds = ["power_cut_escape"];
+    index.recoveryGoals[0].maxRecoveryAttempts = 2;
+  });
+  const repeatStory = await StoryRepository.open(repeatRoot);
+  const repeatDb = openDatabase(":memory:");
+  const repeatRun = await getOrCreateRun(repeatDb, "repeat", repeatStory);
+  repeatDb
+    .query("UPDATE runs SET flags_json = '{\"culprit_bound\":true}' WHERE id = ?")
+    .run(repeatRun.id);
+  for (const requestId of ["retry-1", "retry-2", "alternate"]) {
+    await runTurn({
+      db: repeatDb,
+      story: repeatStory,
+      runId: repeatRun.id,
+      requestId,
+      action: { type: "wait" },
+      model: recoveryModel,
+    });
+  }
+  expect(loadRun(repeatDb, repeatRun.id).flags.bound_route_active).toBe(true);
+  expect(
+    repeatDb
+      .query(
+        "SELECT recovery_counts_json FROM run_engine_state WHERE run_id = ?",
+      )
+      .get(repeatRun.id),
+  ).toEqual({ recovery_counts_json: '{"culprit_reaches_victim":2}' });
+});
+
+test("current direct perception and tagged owner memory survive a full initial-memory window", async () => {
+  const root = copiedFixture();
+  editJson(root, "world/village_gate.json", (location) => {
+    location.visibleCharacterIds = ["chief"];
+  });
+  editJson(root, "characters/lin_qiu.json", (character) => {
+    character.initialMemories = Array.from({ length: 20 }, (_, index) => ({
+      summary: `initial-${index}`,
+      importance: 90,
+      tags: ["initial"],
+    }));
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "memory-window", story);
+  const memoryId = crypto.randomUUID();
+  db.query(
+    "INSERT INTO memories VALUES (?, ?, 'lin_qiu', 'tagged', 'experienced', NULL, 0, 'ancestral_hall', 'owner-tagged-low', 1)",
+  ).run(memoryId, run.id);
+  db.query("INSERT INTO memory_tags VALUES (?, 'lin_qiu')").run(memoryId);
+  const inputs: Record<string, any> = {};
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "talk",
+    action: { type: "talk", characterId: "lin_qiu", text: "direct words" },
+    model: async <T>(request: ModelRequest<T>) => {
+      const npc = request.input as { character: { id: string }; memories: unknown[] };
+      inputs[npc.character.id] = npc;
+      return { characterId: npc.character.id } as T;
+    },
+  });
+  expect(JSON.stringify(inputs.lin_qiu.memories)).toContain("direct words");
+  expect(JSON.stringify(inputs.lin_qiu.memories)).toContain("owner-tagged-low");
+  expect(JSON.stringify(inputs.chief?.memories ?? [])).not.toContain(
+    "owner-tagged-low",
+  );
+  expect(
+    db
+      .query(
+        "SELECT count(*) AS count FROM memories WHERE run_id = ? AND character_id = 'lin_qiu' AND event_id LIKE '%:root'",
+      )
+      .get(run.id),
+  ).toEqual({ count: 1 });
+});
+
+test("remote speech stays private and phone message memory retains opaque text", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.endings = [];
+  });
+  editJson(root, "world/ancestral_hall.json", (location) => {
+    location.visibleCharacterIds = ["lin_qiu", "chief"];
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "remote-private", story);
+  db.query("UPDATE characters SET location_id = 'ancestral_hall' WHERE run_id = ?").run(
+    run.id,
+  );
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "message",
+    action: {
+      type: "phone.message",
+      characterId: "lin_qiu",
+      text: "opaque remote message",
+    },
+    model: async <T>(request: ModelRequest<T>) => ({
+      characterId: (request.input as { character: { id: string } }).character.id,
+      speech: "remote reply",
+    }) as T,
+  });
+  expect(
+    db
+      .query(
+        "SELECT character_id FROM memories WHERE run_id = ? AND event_id LIKE '%:speech:%' ORDER BY character_id",
+      )
+      .all(run.id),
+  ).toEqual([{ character_id: "lin_qiu" }]);
+  expect(
+    db
+      .query<{ summary: string }, [string]>(
+        "SELECT summary FROM memories WHERE run_id = ? AND character_id = 'lin_qiu' AND event_id LIKE '%:root'",
+      )
+      .get(run.id)?.summary,
+  ).toContain("opaque remote message");
+});
+
+test("phone search persists only canonical query and rejects pathological raw padding", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.endings = [];
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "canonical", story);
+  const result = await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "canonical",
+    action: { type: "phone.search", query: "  祠堂  " },
+    model: quietModel,
+  });
+  expect(result.events[0]).toMatchObject({ target: "祠堂" });
+  const before = tableSnapshot(db);
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "padding",
+      action: { type: "phone.search", query: " ".repeat(100_000) },
+      model: quietModel,
+    }),
+  ).rejects.toThrow("SEARCH_QUERY_TOO_LONG");
+  expect(tableSnapshot(db)).toEqual(before);
+});
+
+test("corrupt counters and state JSON fail before any model call", async () => {
+  for (const corrupt of [-1, 1.5, "bad"]) {
+    const { story, db, run } = await fixture();
+    db.run("PRAGMA ignore_check_constraints = ON");
+    db.query(
+      "UPDATE run_engine_state SET stagnation_count = ? WHERE run_id = ?",
+    ).run(corrupt, run.id);
+    db.run("PRAGMA ignore_check_constraints = OFF");
+    let calls = 0;
+    await expect(
+      runTurn({
+        db,
+        story,
+        runId: run.id,
+        requestId: "corrupt",
+        action: { type: "wait" },
+        model: async <T>() => {
+          calls += 1;
+          return {} as T;
+        },
+      }),
+    ).rejects.toThrow("INVALID_STAGNATION_COUNT");
+    expect(calls).toBe(0);
+  }
+
+  for (const table of ["characters", "items"] as const) {
+    const { story, db, run } = await fixture();
+    if (table === "items") {
+      db.query(
+        "INSERT INTO items (run_id, item_id, holder_type, holder_id, state_json) VALUES (?, 'bad-item', 'player', 'player', '[]')",
+      ).run(run.id);
+    } else {
+      db.query(
+        "UPDATE characters SET state_json = '[]' WHERE run_id = ? AND character_id = 'chief'",
+      ).run(run.id);
+    }
+    let calls = 0;
+    await expect(
+      runTurn({
+        db,
+        story,
+        runId: run.id,
+        requestId: "bad-state",
+        action: { type: "wait" },
+        model: async <T>() => {
+          calls += 1;
+          return {} as T;
+        },
+      }),
+    ).rejects.toThrow(
+      table === "items" ? "INVALID_ITEM_STATE" : "INVALID_CHARACTER_STATE",
+    );
+    expect(calls).toBe(0);
+  }
 });

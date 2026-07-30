@@ -68,8 +68,25 @@ export type WorldEvent =
       target: string;
       text: string;
     }
-  | { id: string; type: "character.spoke"; actorId: string; text: string }
-  | { id: string; type: "story.event"; eventId: string; actorIds: string[] };
+  | { id: string; type: "character.waited"; actorId: string; locationId: string }
+  | { id: string; type: "character.moved"; actorId: string; from: string; to: string }
+  | {
+      id: string;
+      type: "character.spoke";
+      actorId: string;
+      text: string;
+      channel: "local" | "phone.call" | "phone.message";
+    }
+  | {
+      id: string;
+      type: "story.event";
+      source: "beat" | "event";
+      eventId: string;
+      actorIds: string[];
+      locationId: string;
+      summary: string;
+      narrative: string[];
+    };
 
 export type ValidationResult = { ok: true } | { ok: false; code: string };
 

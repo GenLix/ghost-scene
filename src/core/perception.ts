@@ -72,15 +72,26 @@ function eventDetails(event: WorldEvent): { summary: string; tags: string[]; imp
     case "phone.used":
       tags.push(event.actorId);
       tags.push(event.action, event.target);
-      detail = `${event.actorId} used phone to ${event.action} ${event.target}`;
+      detail =
+        event.action === "message"
+          ? `${event.actorId} messaged ${event.target}: ${event.text}`
+          : `${event.actorId} used phone to ${event.action} ${event.target}`;
+      break;
+    case "character.waited":
+      tags.push(event.actorId, event.locationId);
+      detail = `${event.actorId} waited at ${event.locationId}`;
+      break;
+    case "character.moved":
+      tags.push(event.actorId, event.from, event.to);
+      detail = `${event.actorId} moved from ${event.from} to ${event.to}`;
       break;
     case "character.spoke":
-      tags.push(event.actorId);
+      tags.push(event.actorId, event.channel);
       detail = `${event.actorId} said: ${event.text}`;
       break;
     case "story.event":
-      tags.push(event.eventId, ...event.actorIds);
-      detail = `story event ${event.eventId} involved ${event.actorIds.join(", ")}`;
+      tags.push(event.eventId, event.source, event.locationId, ...event.actorIds);
+      detail = `${event.summary}: ${event.narrative.join(" ")}`;
       importance = 90;
       break;
   }
