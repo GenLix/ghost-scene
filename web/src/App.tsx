@@ -1,7 +1,19 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 
 import type { GameView, PlayerAction } from "../../src/contracts";
 import type { GameApi, TurnEnvelope } from "./api";
+import { InventoryPanel } from "./InventoryPanel";
+import { MapPanel } from "./MapPanel";
+import { NotebookPanel } from "./NotebookPanel";
+import { PhonePanel } from "./PhonePanel";
+
+type TabId = "scene" | "map" | "inventory" | "phone" | "notebook";
 
 function TurnButton({
   children,
@@ -31,9 +43,11 @@ export function App({ api }: { api: GameApi }) {
   const [retry, setRetry] = useState<TurnEnvelope>();
   const [talkingTo, setTalkingTo] = useState<string>();
   const [draft, setDraft] = useState("");
+  const [activeTab, setActiveTab] = useState<TabId>("scene");
   const locked = useRef(false);
   const sceneHeading = useRef<HTMLHeadingElement>(null);
   const previousScene = useRef<string | undefined>(undefined);
+  const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
 
   useEffect(() => {
     api
@@ -50,10 +64,16 @@ export function App({ api }: { api: GameApi }) {
       previousScene.current !== undefined &&
       previousScene.current !== view.scene.id
     ) {
-      sceneHeading.current?.focus();
+      if (activeTab === "scene") sceneHeading.current?.focus();
     }
     previousScene.current = view?.scene.id;
-  }, [view]);
+  }, [activeTab, view]);
+
+  useEffect(() => {
+    if (activeTab !== "phone" || view?.phone) return;
+    setActiveTab("scene");
+    requestAnimationFrame(() => tabRefs.current.scene?.focus());
+  }, [activeTab, view?.phone]);
 
   async function submitEnvelope(envelope: TurnEnvelope): Promise<void> {
     if (
@@ -85,21 +105,44 @@ export function App({ api }: { api: GameApi }) {
   }
 
   async function restart(): Promise<void> {
-    if (locked.current) return;
+    if (locked.current || !view) return;
+    const oldRunId = view.runId;
     locked.current = true;
     setBusy(true);
     setError(undefined);
     try {
-      setView(await api.restart());
-      setRetry(undefined);
-      setTalkingTo(undefined);
-      setDraft("");
+      acceptRestart(await api.restart(), oldRunId);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "REQUEST_FAILED");
+      const message =
+        reason instanceof Error ? reason.message : "REQUEST_FAILED";
+      try {
+        const reconciled = await api.load();
+        if (reconciled.runId !== oldRunId) {
+          acceptRestart(reconciled, oldRunId);
+          return;
+        }
+      } catch {
+        // The original restart error is the actionable one.
+      }
+      setError(message);
     } finally {
       locked.current = false;
       setBusy(false);
     }
+  }
+
+  function acceptRestart(next: GameView, oldRunId: string): void {
+    setView(next);
+    if (next.runId !== oldRunId) {
+      try {
+        localStorage.removeItem(`ghost.mapGuesses.${oldRunId}`);
+      } catch {
+        // A storage failure must not hide the authoritative restarted view.
+      }
+    }
+    setRetry(undefined);
+    setTalkingTo(undefined);
+    setDraft("");
   }
 
   if (!view) {
@@ -130,6 +173,31 @@ export function App({ api }: { api: GameApi }) {
     if (!selected) return;
     submit({ type: "talk", characterId: selected.id, text: draft });
   };
+  const tabs: Array<{ id: TabId; label: string }> = [
+    { id: "scene", label: "场景" },
+    { id: "map", label: "地图" },
+    { id: "inventory", label: "背包" },
+    ...(view.phone ? [{ id: "phone" as const, label: "手机" }] : []),
+    { id: "notebook", label: "笔记" },
+  ];
+
+  function activateTab(id: TabId, focus = false): void {
+    setActiveTab(id);
+    if (focus) requestAnimationFrame(() => tabRefs.current[id]?.focus());
+  }
+
+  function navigateTabs(event: KeyboardEvent<HTMLButtonElement>): void {
+    const index = tabs.findIndex(({ id }) => id === activeTab);
+    let next = index;
+    if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+    else if (event.key === "ArrowLeft") {
+      next = (index - 1 + tabs.length) % tabs.length;
+    } else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = tabs.length - 1;
+    else return;
+    event.preventDefault();
+    activateTab(tabs[next]!.id, true);
+  }
 
   return (
     <main aria-busy={busy} className="game-shell">
@@ -158,206 +226,191 @@ export function App({ api }: { api: GameApi }) {
         </p>
       )}
 
-      <section className="scene-panel" aria-labelledby="scene-title">
-        {view.scene.image && (
-          <img
-            src={view.scene.image}
-            alt={view.scene.name}
-            className="scene-image"
+      <div className="tabs" role="tablist" aria-label="游戏面板">
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            ref={(element) => {
+              tabRefs.current[tab.id] = element;
+            }}
+            id={`tab-${tab.id}`}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            aria-controls={`panel-${tab.id}`}
+            tabIndex={activeTab === tab.id ? 0 : -1}
+            onClick={() => activateTab(tab.id)}
+            onKeyDown={navigateTabs}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      <div
+        id="panel-scene"
+        role="tabpanel"
+        aria-labelledby="tab-scene"
+        hidden={activeTab !== "scene"}
+        className="workspace-panel scene-workspace"
+      >
+        <section className="scene-panel" aria-labelledby="scene-title">
+          {view.scene.image && (
+            <img
+              src={view.scene.image}
+              alt={view.scene.name}
+              className="scene-image"
+            />
+          )}
+          <h1 id="scene-title" ref={sceneHeading} tabIndex={-1}>
+            {view.scene.name}
+          </h1>
+          <p>{view.scene.description}</p>
+          {view.narrative.length > 0 && (
+            <div className="narrative" aria-live="polite">
+              {view.narrative.map((line, index) => (
+                <p key={`${view.turn}:${index}`}>{line}</p>
+              ))}
+            </div>
+          )}
+          {view.ending && (
+            <div className="ending">
+              <p>故事已抵达结局</p>
+              <h2>{view.ending.title}</h2>
+            </div>
+          )}
+        </section>
+
+        {!view.ending && (
+          <aside className="action-rail" aria-label="可执行行动">
+            <section>
+              <h2>去向</h2>
+              {view.exits.length === 0 ? (
+                <p>当前没有可前往的地点</p>
+              ) : (
+                view.exits.map((exit) => (
+                  <TurnButton
+                    key={exit.id}
+                    disabled={ordinaryDisabled}
+                    onClick={() => submit({ type: "move", to: exit.id })}
+                  >
+                    前往{exit.name}
+                  </TurnButton>
+                ))
+              )}
+              <TurnButton
+                disabled={ordinaryDisabled}
+                onClick={() => submit({ type: "wait" })}
+              >
+                等待
+              </TurnButton>
+              <TurnButton
+                disabled={ordinaryDisabled}
+                onClick={() => inspect(view.scene.id)}
+              >
+                查看{view.scene.name}
+              </TurnButton>
+            </section>
+
+            <section>
+              <h2>在场的人</h2>
+              {view.presentCharacters.length === 0 ? (
+                <p>这里没有其他人。</p>
+              ) : (
+                view.presentCharacters.map((character) => (
+                  <TurnButton
+                    key={character.id}
+                    disabled={ordinaryDisabled}
+                    onClick={() => {
+                      setTalkingTo(character.id);
+                      requestAnimationFrame(() =>
+                        document
+                          .querySelector<HTMLInputElement>("#conversation")
+                          ?.focus(),
+                      );
+                    }}
+                  >
+                    与{character.name}交谈
+                  </TurnButton>
+                ))
+              )}
+              {selected && (
+                <form onSubmit={talk} className="conversation">
+                  <label htmlFor="conversation">对{selected.name}说</label>
+                  <textarea
+                    id="conversation"
+                    value={draft}
+                    disabled={ordinaryDisabled}
+                    onChange={(event) => setDraft(event.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    data-turn-action
+                    disabled={ordinaryDisabled}
+                  >
+                    发送给{selected.name}
+                  </button>
+                </form>
+              )}
+            </section>
+          </aside>
+        )}
+      </div>
+
+      <div
+        id="panel-map"
+        role="tabpanel"
+        aria-labelledby="tab-map"
+        hidden={activeTab !== "map"}
+        className="workspace-panel"
+      >
+        <MapPanel
+          key={view.runId}
+          runId={view.runId}
+          confirmed={view.confirmedMap}
+        />
+      </div>
+
+      <div
+        id="panel-inventory"
+        role="tabpanel"
+        aria-labelledby="tab-inventory"
+        hidden={activeTab !== "inventory"}
+        className="workspace-panel"
+      >
+        <InventoryPanel
+          visibleItems={view.visibleItems}
+          inventory={view.inventory}
+          disabled={ordinaryDisabled}
+          onAction={submit}
+        />
+      </div>
+
+      {view.phone && (
+        <div
+          id="panel-phone"
+          role="tabpanel"
+          aria-labelledby="tab-phone"
+          hidden={activeTab !== "phone"}
+          className="workspace-panel"
+        >
+          <PhonePanel
+            phone={view.phone}
+            disabled={ordinaryDisabled}
+            onAction={submit}
           />
-        )}
-        <h1 id="scene-title" ref={sceneHeading} tabIndex={-1}>
-          {view.scene.name}
-        </h1>
-        <p>{view.scene.description}</p>
-        {view.narrative.length > 0 && (
-          <div className="narrative" aria-live="polite">
-            {view.narrative.map((line, index) => (
-              <p key={`${view.turn}:${index}`}>{line}</p>
-            ))}
-          </div>
-        )}
-        {view.ending && (
-          <div className="ending">
-            <p>故事已抵达结局</p>
-            <h2>{view.ending.title}</h2>
-          </div>
-        )}
-      </section>
-
-      {!view.ending && (
-        <aside className="action-rail" aria-label="可执行行动">
-          <section>
-            <h2>去向</h2>
-            {view.exits.length === 0 ? (
-              <p>当前没有可前往的地点</p>
-            ) : (
-              view.exits.map((exit) => (
-                <TurnButton
-                  key={exit.id}
-                  disabled={ordinaryDisabled}
-                  onClick={() => submit({ type: "move", to: exit.id })}
-                >
-                  前往{exit.name}
-                </TurnButton>
-              ))
-            )}
-            <TurnButton
-              disabled={ordinaryDisabled}
-              onClick={() => submit({ type: "wait" })}
-            >
-              等待
-            </TurnButton>
-            <TurnButton
-              disabled={ordinaryDisabled}
-              onClick={() => inspect(view.scene.id)}
-            >
-              查看{view.scene.name}
-            </TurnButton>
-          </section>
-
-          <section>
-            <h2>在场的人</h2>
-            {view.presentCharacters.length === 0 ? (
-              <p>这里没有其他人。</p>
-            ) : (
-              view.presentCharacters.map((character) => (
-                <TurnButton
-                  key={character.id}
-                  disabled={ordinaryDisabled}
-                  onClick={() => {
-                    setTalkingTo(character.id);
-                    requestAnimationFrame(() =>
-                      document
-                        .querySelector<HTMLInputElement>("#conversation")
-                        ?.focus(),
-                    );
-                  }}
-                >
-                  与{character.name}交谈
-                </TurnButton>
-              ))
-            )}
-            {selected && (
-              <form onSubmit={talk} className="conversation">
-                <label htmlFor="conversation">对{selected.name}说</label>
-                <textarea
-                  id="conversation"
-                  value={draft}
-                  disabled={ordinaryDisabled}
-                  onChange={(event) => setDraft(event.target.value)}
-                />
-                <button
-                  type="submit"
-                  data-turn-action
-                  disabled={ordinaryDisabled}
-                >
-                  发送给{selected.name}
-                </button>
-              </form>
-            )}
-          </section>
-
-          {view.visibleItems.length > 0 && (
-            <section>
-              <h2>眼前物品</h2>
-              {view.visibleItems.map((item) => (
-                <div className="item" key={item.id}>
-                  <h3>{item.name}</h3>
-                  {item.actions.includes("inspect") && (
-                    <TurnButton
-                      disabled={ordinaryDisabled}
-                      onClick={() => inspect(item.id)}
-                    >
-                      查看{item.name}
-                    </TurnButton>
-                  )}
-                  {item.actions.includes("take") && (
-                    <TurnButton
-                      disabled={ordinaryDisabled}
-                      onClick={() => submit({ type: "take", itemId: item.id })}
-                    >
-                      拾取{item.name}
-                    </TurnButton>
-                  )}
-                </div>
-              ))}
-            </section>
-          )}
-
-          {view.inventory.length > 0 && (
-            <section>
-              <h2>随身物品</h2>
-              {view.inventory.map((item) => (
-                <div className="item" key={item.id}>
-                  <h3>{item.name}</h3>
-                  {item.actions.includes("inspect") && (
-                    <TurnButton
-                      disabled={ordinaryDisabled}
-                      onClick={() => inspect(item.id)}
-                    >
-                      查看{item.name}
-                    </TurnButton>
-                  )}
-                  {item.actions.includes("drop") && (
-                    <TurnButton
-                      disabled={ordinaryDisabled}
-                      onClick={() => submit({ type: "drop", itemId: item.id })}
-                    >
-                      丢下{item.name}
-                    </TurnButton>
-                  )}
-                  {item.actions.includes("use") &&
-                    (item.useTargets ? (
-                      <form
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          const targetId = new FormData(event.currentTarget).get(
-                            "target",
-                          );
-                          if (typeof targetId === "string") {
-                            submit({ type: "use", itemId: item.id, targetId });
-                          }
-                        }}
-                      >
-                        <label>
-                          {item.name}的使用目标
-                          <select
-                            name="target"
-                            aria-label={`${item.name}的使用目标`}
-                            disabled={ordinaryDisabled}
-                          >
-                            {item.useTargets.map((target) => (
-                              <option key={target.id} value={target.id}>
-                                {target.name}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <button
-                          type="submit"
-                          data-turn-action
-                          disabled={
-                            ordinaryDisabled || item.useTargets.length === 0
-                          }
-                        >
-                          使用{item.name}
-                        </button>
-                      </form>
-                    ) : (
-                      <TurnButton
-                        disabled={ordinaryDisabled}
-                        onClick={() => submit({ type: "use", itemId: item.id })}
-                      >
-                        使用{item.name}
-                      </TurnButton>
-                    ))}
-                </div>
-              ))}
-            </section>
-          )}
-        </aside>
+        </div>
       )}
+
+      <div
+        id="panel-notebook"
+        role="tabpanel"
+        aria-labelledby="tab-notebook"
+        hidden={activeTab !== "notebook"}
+        className="workspace-panel"
+      >
+        <NotebookPanel />
+      </div>
 
       <footer>
         <button type="button" disabled={busy} onClick={() => void restart()}>

@@ -205,6 +205,7 @@ test("renders only server item affordances and targeted-use options", async ({
 
   await expect(page.getByRole("img", { name: "村口" })).toBeVisible();
   await expect(page.getByRole("button", { name: "查看村口" })).toBeVisible();
+  await page.getByRole("tab", { name: "背包" }).click();
   await expect(page.getByRole("button", { name: "查看石头" })).toBeVisible();
   await expect(page.getByRole("button", { name: "拾取石头" })).toBeVisible();
   await expect(page.getByRole("button", { name: "拾取封条" })).toHaveCount(0);
@@ -214,6 +215,279 @@ test("renders only server item affordances and targeted-use options", async ({
   const targets = page.getByRole("combobox", { name: "钥匙的使用目标" });
   await expect(targets.locator("option")).toHaveText(["石头"]);
   await expect(targets.locator('option[value="stone"]')).toHaveCount(1);
+});
+
+test("notebook survives reload and restart while only the old run map is cleared", async ({
+  page,
+}) => {
+  let oldRunId = "";
+  await page.route("**/api/game", async (route) => {
+    const response = await route.fetch();
+    const view = await response.json();
+    oldRunId ||= view.runId;
+    await route.fulfill({ response, json: view });
+  });
+  await page.goto("/");
+  const installationId = await page.evaluate(() =>
+    localStorage.getItem("ghost.installationId"),
+  );
+
+  await page.getByRole("tab", { name: "笔记" }).click();
+  await page.getByRole("textbox", { name: "调查笔记" }).fill("村长隐瞒了时间");
+  await page.reload();
+  await page.getByRole("tab", { name: "笔记" }).click();
+  await expect(page.getByRole("textbox", { name: "调查笔记" })).toHaveValue(
+    "村长隐瞒了时间",
+  );
+
+  await page.getByRole("tab", { name: "地图" }).click();
+  await page.getByRole("button", { name: "添加推测地点" }).click();
+  await page.getByRole("textbox", { name: "地点名称" }).fill("旧井");
+  await page.getByRole("button", { name: "保存地点" }).click();
+  await expect(page.getByText("旧井", { exact: true })).toBeVisible();
+  expect(
+    await page.evaluate((runId) => localStorage.getItem(`ghost.mapGuesses.${runId}`), oldRunId),
+  ).toContain("旧井");
+
+  await page.getByRole("button", { name: "重新开始" }).click();
+  await expect(page.getByText("回合 0")).toBeVisible();
+  await expect(page.getByText("旧井", { exact: true })).toHaveCount(0);
+  await page.getByRole("tab", { name: "笔记" }).click();
+  await expect(page.getByRole("textbox", { name: "调查笔记" })).toHaveValue(
+    "村长隐瞒了时间",
+  );
+  expect(
+    await page.evaluate((runId) => localStorage.getItem(`ghost.mapGuesses.${runId}`), oldRunId),
+  ).toBeNull();
+  expect(await page.evaluate(() => localStorage.getItem("ghost.notebook"))).toBe(
+    "村长隐瞒了时间",
+  );
+  expect(
+    await page.evaluate(() => localStorage.getItem("ghost.installationId")),
+  ).toBe(installationId);
+});
+
+test("speculative map edits stay local and corrupt stored guesses fail empty", async ({
+  page,
+}) => {
+  const envelopes: unknown[] = [];
+  let runId = "";
+  await page.route("**/api/game", async (route) => {
+    const response = await route.fetch();
+    const view = await response.json();
+    runId = view.runId;
+    await route.fulfill({ response, json: view });
+  });
+  await page.route("**/api/game/turn", async (route) => {
+    envelopes.push(route.request().postDataJSON());
+    await route.continue();
+  });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "地图" }).click();
+
+  await expect(
+    page.getByRole("region", { name: "确认地图" }),
+  ).toContainText("村口");
+  await expect(
+    page.getByRole("region", { name: "确认地图" }),
+  ).toContainText(/村口 ↔ 祠堂|祠堂 ↔ 村口/);
+  await expect(
+    page.getByRole("region", { name: "推测地图" }),
+  ).toBeVisible();
+
+  for (const name of ["旧井", "后山"]) {
+    await page.getByRole("button", { name: "添加推测地点" }).click();
+    await page.getByRole("textbox", { name: "地点名称" }).fill(name);
+    await page.getByRole("button", { name: "保存地点" }).click();
+  }
+  await page.getByRole("button", { name: "重命名后山" }).click();
+  await page.getByRole("textbox", { name: "新地点名称" }).fill("荒宅");
+  await page.getByRole("button", { name: "保存重命名" }).click();
+  await page.getByRole("combobox", { name: "推测连线起点" }).selectOption({
+    label: "旧井",
+  });
+  await page.getByRole("combobox", { name: "推测连线终点" }).selectOption({
+    label: "荒宅",
+  });
+  await page.getByRole("button", { name: "连接推测地点" }).click();
+  const speculativeEdge = page.getByText(/旧井 ↔ 荒宅|荒宅 ↔ 旧井/);
+  await expect(speculativeEdge).toBeVisible();
+  await expect(page.getByRole("button", { name: "前往旧井" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "删除旧井" }).click();
+  await expect(speculativeEdge).toHaveCount(0);
+  const guesses = await page.evaluate((id) => {
+    return JSON.parse(localStorage.getItem(`ghost.mapGuesses.${id}`) ?? "null");
+  }, runId);
+  expect(guesses.nodes).toHaveLength(1);
+  expect(guesses.nodes[0].name).toBe("荒宅");
+  expect(guesses.edges).toEqual([]);
+
+  await page.getByRole("tab", { name: "场景" }).click();
+  await page.getByRole("button", { name: "等待" }).click();
+  await expect.poll(() => envelopes.length).toBe(1);
+  expect(JSON.stringify(envelopes)).not.toContain("荒宅");
+
+  await page.evaluate((id) => {
+    localStorage.setItem(`ghost.mapGuesses.${id}`, "{broken");
+  }, runId);
+  await page.reload();
+  await page.getByRole("tab", { name: "地图" }).click();
+  await expect(page.getByText("还没有推测地点")).toBeVisible();
+});
+
+test("failed restart preserves local data and a lost committed response reconciles with one POST", async ({
+  page,
+}) => {
+  let restartPosts = 0;
+  let committedRunId = "";
+  await page.route("**/api/game/restart", async (route) => {
+    restartPosts += 1;
+    if (restartPosts === 1) {
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "MODEL_UNAVAILABLE" }),
+      });
+      return;
+    }
+    const response = await route.fetch();
+    committedRunId = (await response.json()).runId;
+    await route.abort("failed");
+  });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "笔记" }).click();
+  await page.getByRole("textbox", { name: "调查笔记" }).fill("保留这条");
+  await page.getByRole("tab", { name: "地图" }).click();
+  await page.getByRole("button", { name: "添加推测地点" }).click();
+  await page.getByRole("textbox", { name: "地点名称" }).fill("石桥");
+  await page.getByRole("button", { name: "保存地点" }).click();
+
+  await page.getByRole("button", { name: "重新开始" }).click();
+  await expect(page.getByRole("alert")).toContainText("MODEL_UNAVAILABLE");
+  await expect(page.getByText("石桥", { exact: true })).toBeVisible();
+  expect(restartPosts).toBe(1);
+
+  await page.getByRole("button", { name: "重新开始" }).click();
+  await expect.poll(() => committedRunId).not.toBe("");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByText("石桥", { exact: true })).toHaveCount(0);
+  await page.getByRole("tab", { name: "笔记" }).click();
+  await expect(page.getByRole("textbox", { name: "调查笔记" })).toHaveValue(
+    "保留这条",
+  );
+  expect(restartPosts).toBe(2);
+});
+
+test("phone is optional, uses only projected actions, and authored page reading is local", async ({
+  page,
+}) => {
+  const envelopes: any[] = [];
+  let firstGame = true;
+  await page.route("**/api/game", async (route) => {
+    const response = await route.fetch();
+    const view = await response.json();
+    await route.fulfill({
+      response,
+      json: firstGame
+        ? {
+            ...view,
+            phone: {
+              ...view.phone,
+              contacts: [{ id: "lin_qiu", name: "林秋", actions: ["call"] }],
+            },
+          }
+        : view,
+    });
+    firstGame = false;
+  });
+  await page.route("**/api/game/turn", async (route) => {
+    envelopes.push(route.request().postDataJSON());
+    await route.continue();
+  });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "手机" }).click();
+  await expect(page.getByRole("button", { name: "呼叫林秋" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "给林秋发消息" })).toHaveCount(0);
+  await page.getByRole("searchbox", { name: "手机搜索" }).fill("失踪");
+  await page.getByRole("button", { name: "搜索" }).click();
+  await expect(page.getByRole("button", { name: "打开失踪人口档案" })).toBeVisible();
+  expect(envelopes[0].action).toEqual({
+    type: "phone.search",
+    query: "失踪",
+  });
+  const turn = await page.getByLabel(/回合/).getAttribute("aria-label");
+  await page.getByRole("button", { name: "打开失踪人口档案" }).click();
+  await expect(
+    page.getByText("档案记载，失踪者最后一次被看见是在祠堂附近。"),
+  ).toBeVisible();
+  expect(envelopes).toHaveLength(1);
+  expect(await page.getByLabel(/回合/).getAttribute("aria-label")).toBe(turn);
+
+  const pageWithoutPhone = await page.context().newPage();
+  await newGame(pageWithoutPhone);
+  await pageWithoutPhone.route("**/api/game", async (route) => {
+    const response = await route.fetch();
+    const { phone: _phone, ...view } = await response.json();
+    await route.fulfill({ response, json: view });
+  });
+  await pageWithoutPhone.goto("/");
+  await expect(pageWithoutPhone.getByRole("tab", { name: "手机" })).toHaveCount(0);
+  await expect(pageWithoutPhone.getByRole("tabpanel", { name: "手机" })).toHaveCount(0);
+});
+
+test("tabs use roving keyboard focus and recover when the selected phone disappears", async ({
+  page,
+}) => {
+  await page.route("**/api/game/turn", async (route) => {
+    const response = await route.fetch();
+    const { phone: _phone, ...view } = await response.json();
+    await route.fulfill({ response, json: view });
+  });
+  await page.goto("/");
+  const tabs = page.getByRole("tab");
+  await expect(tabs).toHaveCount(5);
+  const scene = page.getByRole("tab", { name: "场景" });
+  const map = page.getByRole("tab", { name: "地图" });
+  const notebook = page.getByRole("tab", { name: "笔记" });
+  await expect(scene).toHaveAttribute("aria-selected", "true");
+  await expect(scene).toHaveAttribute("tabindex", "0");
+  await expect(map).toHaveAttribute("tabindex", "-1");
+  await scene.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(map).toBeFocused();
+  await expect(map).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("End");
+  await expect(notebook).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(scene).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(notebook).toBeFocused();
+  await expect(notebook).toHaveAttribute("aria-controls", "panel-notebook");
+  await expect(
+    page.getByRole("tabpanel", { name: "笔记" }),
+  ).toHaveAttribute("id", "panel-notebook");
+
+  await page.getByRole("tab", { name: "手机" }).click();
+  await page.getByRole("searchbox", { name: "手机搜索" }).fill("失踪");
+  await page.getByRole("button", { name: "搜索" }).click();
+  await expect(page.getByRole("tab", { name: "手机" })).toHaveCount(0);
+  await expect(scene).toBeFocused();
+  await expect(scene).toHaveAttribute("aria-selected", "true");
+});
+
+test("notebook remains editable when localStorage writes fail", async ({ page }) => {
+  await page.addInitScript(() => {
+    Storage.prototype.setItem = () => {
+      throw new Error("blocked");
+    };
+  });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "笔记" }).click();
+  const notebook = page.getByRole("textbox", { name: "调查笔记" });
+  await notebook.fill("仍可编辑");
+  await expect(notebook).toHaveValue("仍可编辑");
+  await expect(page.getByRole("status")).toContainText("未能保存");
 });
 
 test("uses status and alert semantics and keeps every control keyboard reachable", async ({
@@ -232,7 +506,9 @@ test("uses status and alert semantics and keeps every control keyboard reachable
   release();
   await navigation;
 
-  const controls = page.locator("button, input, select, textarea");
+  const controls = page.locator(
+    "button:visible, input:visible, select:visible, textarea:visible",
+  );
   for (const control of await controls.all()) {
     await expect(control).toBeVisible();
     expect(
@@ -260,7 +536,9 @@ test("an ending locks ordinary actions and leaves restart available", async ({
   await page.getByRole("button", { name: "等待" }).click();
 
   await expect(page.getByRole("heading", { name: "雾村真相" })).toBeVisible();
-  await expect(page.locator("[data-turn-action]")).toHaveCount(0);
+  for (const action of await page.locator("[data-turn-action]").all()) {
+    await expect(action).toBeDisabled();
+  }
   await expect(page.getByRole("button", { name: "重新开始" })).toBeEnabled();
   await page.getByRole("button", { name: "重新开始" }).click();
   await expect(page.getByRole("heading", { name: "村口" })).toBeVisible();

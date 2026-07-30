@@ -19,12 +19,14 @@ body {
 }
 
 button,
+input,
 textarea,
 select {
   font: inherit;
 }
 
 button,
+input,
 select,
 textarea {
   min-height: 44px;
@@ -74,6 +76,8 @@ button:disabled {
 
 .masthead,
 .notice,
+.tabs,
+.workspace-panel,
 footer {
   grid-column: 1 / -1;
 }
@@ -91,6 +95,10 @@ footer {
 
 .scene-panel,
 .action-rail section,
+.map-panels section,
+.inventory-panels section,
+.phone-panels section,
+.workspace-panel > section,
 .notice {
   border: 1px solid #625d55;
   border-radius: 6px;
@@ -128,23 +136,54 @@ footer {
   gap: 1rem;
 }
 
+.scene-workspace,
+.map-panels,
+.inventory-panels,
+.phone-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr);
+  gap: 1.25rem;
+}
+
+.tabs {
+  display: flex;
+  gap: 0.5rem;
+  overflow-x: auto;
+  border-bottom: 1px solid #625d55;
+  padding-bottom: 0.75rem;
+}
+
+.tabs button[aria-selected="true"] {
+  border-color: #e9ba83;
+  background: #66322d;
+}
+
+[hidden] {
+  display: none !important;
+}
+
 .action-rail section {
   padding: 1rem;
 }
 
-.action-rail button {
+.action-rail button,
+.inventory-panels button,
+.phone-panels button {
   width: 100%;
   margin-top: 0.5rem;
   text-align: left;
 }
 
 .conversation,
-.item form {
+.item form,
+.map-panels form,
+.phone-panels form {
   display: grid;
   gap: 0.5rem;
   margin-top: 0.75rem;
 }
 
+input,
 textarea,
 select {
   width: 100%;
@@ -166,6 +205,26 @@ textarea {
   padding-top: 1rem;
 }
 
+.guess-list {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0;
+  list-style: none;
+}
+
+.guess-list li {
+  display: grid;
+  gap: 0.5rem;
+  border-top: 1px solid #4f4b46;
+  padding-top: 0.75rem;
+}
+
+.phone-panels article {
+  border-top: 1px solid #4f4b46;
+  margin-top: 1rem;
+  padding-top: 1rem;
+}
+
 .error {
   border-color: #bd746b;
   color: #ffe5df;
@@ -181,8 +240,17 @@ textarea {
     grid-template-columns: 1fr;
   }
 
+  .scene-workspace,
+  .map-panels,
+  .inventory-panels,
+  .phone-panels {
+    grid-template-columns: 1fr;
+  }
+
   .masthead,
   .notice,
+  .tabs,
+  .workspace-panel,
   footer {
     grid-column: 1;
   }
