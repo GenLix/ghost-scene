@@ -160,7 +160,7 @@ test("reports a blocked actor whose alternate event does not exist", async () =>
 test("requires exactly one alternate target for each blocked actor", async () => {
   for (const blockedActor of [
     { characterId: "chief" },
-    { characterId: "chief", alternateBeatId: "opening", alternateEventId: "blocked_escape" },
+    { characterId: "chief", alternateBeatId: "opening", alternateEventId: "power_cut_escape" },
   ]) {
     const root = copyFixture();
     const beatPath = join(root, "story/beats/opening.json");
@@ -180,6 +180,81 @@ test("rejects a blocked actor that alternates to its own beat", async () => {
   writeJson(beatPath, beat);
 
   expect((await validateStory(root)).map(({ code }) => code)).toContain("SELF_ALTERNATE_BEAT");
+});
+
+test("rejects malformed or conflicting recovery goal declarations", async () => {
+  const valid = {
+    goalId: "culprit_reaches_victim",
+    blockedWhenFlag: "culprit_bound",
+    recoveryEventIds: ["power_cut_escape"],
+    maxRecoveryAttempts: 1,
+    alternateEventId: "culprit_remains_bound",
+  };
+  for (const recoveryGoals of [
+    [{ ...valid, maxRecoveryAttempts: 0 }],
+    [{ ...valid, alternateEventId: "power_cut_escape" }],
+  ]) {
+    const root = copyFixture();
+    const storyPath = join(root, "story/index.json");
+    const story = readJson(storyPath);
+    story.recoveryGoals = recoveryGoals;
+    writeJson(storyPath, story);
+    expect((await validateStory(root)).map(({ code }) => code)).toContain("INVALID_INDEX");
+  }
+
+  const missingRoot = copyFixture();
+  const missingPath = join(missingRoot, "story/index.json");
+  const missingStory = readJson(missingPath);
+  missingStory.recoveryGoals = [
+    {
+      ...valid,
+      recoveryEventIds: ["missing_recovery"],
+      alternateEventId: "missing_alternate",
+    },
+  ];
+  writeJson(missingPath, missingStory);
+  expect(
+    (await validateStory(missingRoot))
+      .filter(({ code }) => code === "UNKNOWN_EVENT")
+      .map(({ path }) => path),
+  ).toEqual([
+    "story/index.json#recoveryGoals/0/alternateEventId",
+    "story/index.json#recoveryGoals/0/recoveryEventIds/0",
+  ]);
+
+  const duplicateRoot = copyFixture();
+  const duplicatePath = join(duplicateRoot, "story/index.json");
+  const duplicateStory = readJson(duplicatePath);
+  duplicateStory.recoveryGoals = [valid, valid];
+  writeJson(duplicatePath, duplicateStory);
+  expect((await validateStory(duplicateRoot)).map(({ code }) => code)).toContain(
+    "DUPLICATE_ID",
+  );
+});
+
+test("recovery events must consistently represent their blocked flag and goal", async () => {
+  for (const [goalId, blockedWhenFlag] of [
+    ["wrong_goal", "culprit_bound"],
+    ["culprit_reaches_victim", "different_flag"],
+  ]) {
+    const root = copyFixture();
+    const storyPath = join(root, "story/index.json");
+    const story = readJson(storyPath);
+    story.recoveryGoals = [
+      {
+        goalId,
+        blockedWhenFlag,
+        recoveryEventIds: ["power_cut_escape"],
+        maxRecoveryAttempts: 1,
+        alternateEventId: "culprit_remains_bound",
+      },
+    ];
+    writeJson(storyPath, story);
+
+    expect((await validateStory(root)).map(({ code }) => code)).toContain(
+      "INCONSISTENT_RECOVERY_EVENT",
+    );
+  }
 });
 
 test("rejects a phone index reference when phone is disabled", async () => {
@@ -271,7 +346,7 @@ test("reports duplicate IDs and still parses every duplicate indexed file", asyn
     "phone/index.json#pages/1/id",
     "story/index.json#beats/1/id",
     "story/index.json#endings/1/id",
-    "story/index.json#events/1/id",
+    "story/index.json#events/3/id",
     "story/index.json#phases/1/id",
     "world/index.json#locations/2/id",
   ]);

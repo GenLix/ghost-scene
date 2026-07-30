@@ -1,6 +1,6 @@
 {
-  "id": "blocked_escape",
-  "summary": "被束缚的嫌疑人试图逃脱。",
+  "id": "power_cut_escape",
+  "summary": "断电后，被束缚的嫌疑人尝试割断绳索。",
   "actorIds": ["chief"],
   "conditions": [
     {
@@ -16,5 +16,5 @@
       "value": true
     }
   ],
-  "narrative": ["绳结突然绷紧，有人正在挣扎。"]
+  "narrative": ["灯火骤灭，黑暗中传来绳索摩擦木椅的声响。"]
 }

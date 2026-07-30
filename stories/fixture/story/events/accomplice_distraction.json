@@ -1,0 +1,20 @@
+{
+  "id": "accomplice_distraction",
+  "summary": "屋外的声响制造混乱，为嫌疑人争取逃脱机会。",
+  "actorIds": ["chief"],
+  "conditions": [
+    {
+      "type": "flag",
+      "id": "culprit_bound",
+      "equals": true
+    }
+  ],
+  "effects": [
+    {
+      "type": "set_flag",
+      "id": "distraction_attempted",
+      "value": true
+    }
+  ],
+  "narrative": ["屋外忽然传来瓦罐碎裂声，嫌疑人趁众人回头时挣动绳结。"]
+}

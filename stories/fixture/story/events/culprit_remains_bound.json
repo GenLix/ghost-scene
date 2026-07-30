@@ -1,0 +1,20 @@
+{
+  "id": "culprit_remains_bound",
+  "summary": "逃脱尝试全部失败，故事转入嫌疑人仍被控制的替代路线。",
+  "actorIds": ["chief"],
+  "conditions": [
+    {
+      "type": "flag",
+      "id": "culprit_bound",
+      "equals": true
+    }
+  ],
+  "effects": [
+    {
+      "type": "set_flag",
+      "id": "bound_route_active",
+      "value": true
+    }
+  ],
+  "narrative": ["绳结依旧牢固。无法脱身的嫌疑人沉默下来，调查只能从他的反应继续。"]
+}

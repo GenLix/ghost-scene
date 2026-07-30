@@ -65,7 +65,7 @@ test("talking at the gate loads only authoritative witnesses, private memories, 
   ]);
   expect(story.readTrace()).not.toContain("world/ancestral_hall.json");
   expect(story.readTrace()).not.toContain("story/beats/opening.json");
-  expect(story.readTrace()).not.toContain("story/events/blocked_escape.json");
+  expect(story.readTrace()).not.toContain("story/events/power_cut_escape.json");
   expect(story.readTrace().some((path) => path.startsWith("phone/"))).toBe(false);
 });
 
@@ -122,7 +122,7 @@ test("candidate filters are inclusive and forced actors wake only for eligible f
     index.events = [
       {
         id: "ordinary",
-        file: "story/events/blocked_escape.json",
+        file: "story/events/power_cut_escape.json",
         phaseId: "opening",
         locationId: "village_gate",
         requiredFlags: [],
@@ -132,7 +132,7 @@ test("candidate filters are inclusive and forced actors wake only for eligible f
       },
       {
         id: "forced_recovery",
-        file: "story/events/blocked_escape.json",
+        file: "story/events/power_cut_escape.json",
         phaseId: "opening",
         locationId: "village_gate",
         requiredFlags: ["culprit_bound"],
@@ -144,7 +144,7 @@ test("candidate filters are inclusive and forced actors wake only for eligible f
       },
       {
         id: "wrong_phase",
-        file: "story/events/blocked_escape.json",
+        file: "story/events/power_cut_escape.json",
         phaseId: "later",
         requiredFlags: [],
         actorIds: ["chief"],
@@ -231,7 +231,7 @@ test("retrieval fails closed before loading chunks for story mismatch or unknown
     index.events = [
       {
         id: "foreign_actor",
-        file: "story/events/blocked_escape.json",
+        file: "story/events/power_cut_escape.json",
         phaseId: "opening",
         requiredFlags: [],
         actorIds: ["not_in_story"],

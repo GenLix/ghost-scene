@@ -204,11 +204,38 @@ const EndingIndexEntrySchema = z
   })
   .strict();
 
+const RecoveryGoalIndexEntrySchema = z
+  .object({
+    goalId: NonEmptyString,
+    blockedWhenFlag: NonEmptyString,
+    recoveryEventIds: z.array(NonEmptyString).min(1),
+    maxRecoveryAttempts: z.number().int().positive(),
+    alternateEventId: NonEmptyString,
+  })
+  .strict()
+  .superRefine(({ recoveryEventIds, alternateEventId }, context) => {
+    if (new Set(recoveryEventIds).size !== recoveryEventIds.length) {
+      context.addIssue({
+        code: "custom",
+        message: "recovery event IDs must be unique",
+        path: ["recoveryEventIds"],
+      });
+    }
+    if (recoveryEventIds.includes(alternateEventId)) {
+      context.addIssue({
+        code: "custom",
+        message: "alternate event must not be a recovery event",
+        path: ["alternateEventId"],
+      });
+    }
+  });
+
 export const StoryIndexSchema = z
   .object({
     phases: z.array(z.object({ id: NonEmptyString }).strict()),
     beats: z.array(BeatIndexEntrySchema),
     events: z.array(EventIndexEntrySchema),
+    recoveryGoals: z.array(RecoveryGoalIndexEntrySchema).default([]),
     endings: z.array(EndingIndexEntrySchema).default([]),
   })
   .strict();

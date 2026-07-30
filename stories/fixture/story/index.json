@@ -15,14 +15,43 @@
   ],
   "events": [
     {
-      "id": "blocked_escape",
-      "file": "story/events/blocked_escape.json",
+      "id": "power_cut_escape",
+      "file": "story/events/power_cut_escape.json",
       "phaseId": "opening",
       "locationId": "village_gate",
       "requiredFlags": ["culprit_bound"],
       "actorIds": ["chief"],
       "forced": true,
       "blockedGoalTags": ["culprit_reaches_victim"]
+    },
+    {
+      "id": "accomplice_distraction",
+      "file": "story/events/accomplice_distraction.json",
+      "phaseId": "opening",
+      "locationId": "village_gate",
+      "requiredFlags": ["culprit_bound"],
+      "actorIds": ["chief"],
+      "forced": true,
+      "blockedGoalTags": ["culprit_reaches_victim"]
+    },
+    {
+      "id": "culprit_remains_bound",
+      "file": "story/events/culprit_remains_bound.json",
+      "phaseId": "opening",
+      "locationId": "village_gate",
+      "requiredFlags": ["culprit_bound"],
+      "actorIds": ["chief"],
+      "forced": true,
+      "blockedGoalTags": ["culprit_reaches_victim"]
+    }
+  ],
+  "recoveryGoals": [
+    {
+      "goalId": "culprit_reaches_victim",
+      "blockedWhenFlag": "culprit_bound",
+      "recoveryEventIds": ["power_cut_escape", "accomplice_distraction"],
+      "maxRecoveryAttempts": 2,
+      "alternateEventId": "culprit_remains_bound"
     }
   ],
   "endings": [

@@ -77,6 +77,13 @@ export async function validateStory(root: string): Promise<Diagnostic[]> {
   validateDuplicateIds(storyIndex?.phases ?? [], "story/index.json#phases", "phase", add);
   validateDuplicateIds(beatEntries, "story/index.json#beats", "beat", add);
   validateDuplicateIds(eventEntries, "story/index.json#events", "event", add);
+  validateDuplicateValues(
+    storyIndex?.recoveryGoals.map(({ goalId }) => goalId) ?? [],
+    "story/index.json#recoveryGoals",
+    "goalId",
+    "recovery goal",
+    add,
+  );
   validateDuplicateIds(endings, "story/index.json#endings", "ending", add);
 
   const locations = await inspectEntries(root, locationEntries, LocationSchema, "location", add);
@@ -415,6 +422,41 @@ function validateReferences(input: {
     validateEffects(value.effects, entry.file, locationIds, characterIds, phaseIds, endingIds, add);
   }
 
+  for (const [goalIndex, goal] of (storyIndex?.recoveryGoals ?? []).entries()) {
+    const goalPath = `story/index.json#recoveryGoals/${goalIndex}`;
+    for (const [eventIndex, eventId] of [
+      ...goal.recoveryEventIds,
+      goal.alternateEventId,
+    ].entries()) {
+      const path =
+        eventIndex < goal.recoveryEventIds.length
+          ? `${goalPath}/recoveryEventIds/${eventIndex}`
+          : `${goalPath}/alternateEventId`;
+      if (!reference(eventIds, eventId, "UNKNOWN_EVENT", path, add)) continue;
+      const index = storyIndex!.events.findIndex((event) => event.id === eventId);
+      const entry = storyIndex!.events[index]!;
+      const chunk = events.find((event) => event.index === index)?.value;
+      const indexMatches =
+        entry.requiredFlags.includes(goal.blockedWhenFlag) &&
+        entry.blockedGoalTags.includes(goal.goalId);
+      const chunkMatches =
+        chunk === undefined ||
+        chunk.conditions.some(
+          (condition) =>
+            condition.type === "flag" &&
+            condition.id === goal.blockedWhenFlag &&
+            condition.equals,
+        );
+      if (!indexMatches || !chunkMatches) {
+        add(
+          "INCONSISTENT_RECOVERY_EVENT",
+          path,
+          `event ${eventId} must require flag ${goal.blockedWhenFlag} and goal ${goal.goalId}`,
+        );
+      }
+    }
+  }
+
   if (manifest?.capabilities.phone.enabled && phoneIndex) {
     const phonePath = manifest.capabilities.phone.index;
     phoneIndex.contacts.forEach((contact, index) =>
@@ -527,12 +569,28 @@ function validateDuplicateIds(
   kind: string,
   add: AddDiagnostic,
 ): void {
+  validateDuplicateValues(
+    entries.map(({ id }) => id),
+    path,
+    "id",
+    kind,
+    add,
+  );
+}
+
+function validateDuplicateValues(
+  values: string[],
+  path: string,
+  field: string,
+  kind: string,
+  add: AddDiagnostic,
+): void {
   const seen = new Set<string>();
-  entries.forEach((entry, index) => {
-    if (seen.has(entry.id)) {
-      add("DUPLICATE_ID", `${path}/${index}/id`, `duplicate ${kind} id ${entry.id}`);
+  values.forEach((value, index) => {
+    if (seen.has(value)) {
+      add("DUPLICATE_ID", `${path}/${index}/${field}`, `duplicate ${kind} id ${value}`);
     }
-    seen.add(entry.id);
+    seen.add(value);
   });
 }
 

@@ -25,7 +25,7 @@ test("entity loaders resolve indexed chunks once", async () => {
 
   expect((await story.loadLocation("village_gate")).id).toBe("village_gate");
   expect((await story.loadBeat("opening")).id).toBe("opening");
-  expect((await story.loadEvent("blocked_escape")).id).toBe("blocked_escape");
+  expect((await story.loadEvent("power_cut_escape")).id).toBe("power_cut_escape");
   await story.loadLocation("village_gate");
 
   expect(story.readTrace().filter((path) => path.endsWith("village_gate.json"))).toHaveLength(1);
