@@ -16,7 +16,38 @@ interface RunRow {
   flags_json: string;
 }
 
-const WorldEventSchema = z.discriminatedUnion("type", [
+const PhoneUsedEventSchema = z.discriminatedUnion("action", [
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("phone.used"),
+      actorId: z.literal("player"),
+      action: z.literal("search"),
+      target: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("phone.used"),
+      actorId: z.literal("player"),
+      action: z.literal("call"),
+      target: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("phone.used"),
+      actorId: z.literal("player"),
+      action: z.literal("message"),
+      target: z.string(),
+      text: z.string(),
+    })
+    .strict(),
+]);
+
+const WorldEventSchema = z.union([
   z
     .object({
       id: z.string(),
@@ -61,16 +92,7 @@ const WorldEventSchema = z.discriminatedUnion("type", [
       targetId: z.string().optional(),
     })
     .strict(),
-  z
-    .object({
-      id: z.string(),
-      type: z.literal("phone.used"),
-      actorId: z.literal("player"),
-      action: z.enum(["search", "call", "message"]),
-      target: z.string(),
-      text: z.string().optional(),
-    })
-    .strict(),
+  PhoneUsedEventSchema,
   z
     .object({
       id: z.string(),
@@ -99,7 +121,7 @@ function parseTurnResult(value: unknown): TurnResult {
   return result.data;
 }
 
-function snapshot(row: RunRow): RunSnapshot {
+function snapshot(db: Database, row: RunRow): RunSnapshot {
   const flags = JSON.parse(row.flags_json) as unknown;
   if (
     flags === null ||
@@ -119,6 +141,30 @@ function snapshot(row: RunRow): RunSnapshot {
     phaseId: row.phase_id,
     ...(row.ending_id === null ? {} : { endingId: row.ending_id }),
     flags: flags as Record<string, boolean>,
+    characterLocations: Object.fromEntries(
+      db
+        .query<{ character_id: string; location_id: string }, [string]>(
+          "SELECT character_id, location_id FROM characters WHERE run_id = ?",
+        )
+        .all(row.id)
+        .map(({ character_id, location_id }) => [character_id, location_id]),
+    ),
+    itemHolders: Object.fromEntries(
+      db
+        .query<
+          {
+            item_id: string;
+            holder_type: "player" | "location" | "character";
+            holder_id: string;
+          },
+          [string]
+        >("SELECT item_id, holder_type, holder_id FROM items WHERE run_id = ?")
+        .all(row.id)
+        .map(({ item_id, holder_type, holder_id }) => [
+          item_id,
+          { type: holder_type, id: holder_id },
+        ]),
+    ),
   };
 }
 
@@ -126,7 +172,7 @@ export function loadRun(db: Database, runId: string): RunSnapshot {
   requireId(runId, "RUN_ID_REQUIRED");
   const row = db.query<RunRow, [string]>("SELECT * FROM runs WHERE id = ?").get(runId);
   if (!row) throw new Error("RUN_NOT_FOUND");
-  return snapshot(row);
+  return snapshot(db, row);
 }
 
 function createRun(db: Database, installationId: string, story: StoryRepository): RunSnapshot {

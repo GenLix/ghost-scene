@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { TurnResult } from "../../src/contracts";
+import { conditionsMatch } from "../../src/core/rules";
 import { StoryRepository } from "../../src/story/repository";
 import { openDatabase } from "../../src/store/database";
 import {
@@ -46,6 +47,11 @@ test("reuses one active run and seeds compact character state without loading ch
   const second = await getOrCreateRun(db, "install-a", story);
 
   expect(second).toEqual(first);
+  expect(first.characterLocations).toEqual({
+    chief: "village_gate",
+    lin_qiu: "village_gate",
+  });
+  expect(first.itemHolders).toEqual({});
   expect(
     db
       .query(
@@ -67,6 +73,32 @@ test("reuses one active run and seeds compact character state without loading ch
   expect(
     db.query("SELECT count(*) AS count FROM runs WHERE installation_id = ?").get("install-a"),
   ).toEqual({ count: 1 });
+});
+
+test("loaded SQL world state satisfies character-location and item-holder conditions", async () => {
+  const { story, db } = await fixture();
+  const run = await getOrCreateRun(db, "install-a", story);
+  db.query("UPDATE characters SET location_id = 'ancestral_hall' WHERE run_id = ? AND character_id = 'chief'").run(
+    run.id,
+  );
+  db.query(
+    "INSERT INTO items (run_id, item_id, holder_type, holder_id) VALUES (?, 'key', 'player', 'player')",
+  ).run(run.id);
+
+  const loaded = loadRun(db, run.id);
+  expect(loaded.characterLocations).toEqual({
+    chief: "ancestral_hall",
+    lin_qiu: "village_gate",
+  });
+  expect(loaded.itemHolders).toEqual({
+    key: { type: "player", id: "player" },
+  });
+  expect(
+    conditionsMatch(loaded, [
+      { type: "location", characterId: "chief", locationId: "ancestral_hall" },
+      { type: "item_holder", itemId: "key", holderType: "player", holderId: "player" },
+    ]),
+  ).toBe(true);
 });
 
 test("refuses to reuse progress from a different story or story version", async () => {
@@ -187,6 +219,69 @@ test("invalid event payloads never advance or persist a turn", async () => {
   ).toThrow("INVALID_TURN_RESULT");
   expect(loadRun(db, run.id).turn).toBe(0);
   expect(loadCommittedRequest(db, run.id, "invalid")).toBeUndefined();
+});
+
+test("phone event persistence rejects action-incompatible text fields", async () => {
+  const invalidEvents = [
+    {
+      id: "event-1",
+      type: "phone.used",
+      actorId: "player",
+      action: "message",
+      target: "chief",
+    },
+    {
+      id: "event-1",
+      type: "phone.used",
+      actorId: "player",
+      action: "call",
+      target: "chief",
+      text: "not allowed",
+    },
+    {
+      id: "event-1",
+      type: "phone.used",
+      actorId: "player",
+      action: "search",
+      target: "missing person",
+      text: "not allowed",
+    },
+  ];
+
+  for (const [index, event] of invalidEvents.entries()) {
+    const { story, db } = await fixture();
+    const run = await getOrCreateRun(db, `install-${index}`, story);
+    expect(() =>
+      commitTurn(db, run.id, "invalid-phone", 0, {
+        turn: 1,
+        narrative: [],
+        events: [event],
+      } as unknown as TurnResult),
+    ).toThrow("INVALID_TURN_RESULT");
+    expect(loadRun(db, run.id).turn).toBe(0);
+  }
+});
+
+test("legal phone message event round-trips with its opaque text", async () => {
+  const { story, db } = await fixture();
+  const run = await getOrCreateRun(db, "install-a", story);
+  const result: TurnResult = {
+    turn: 1,
+    narrative: [],
+    events: [
+      {
+        id: "event-1",
+        type: "phone.used",
+        actorId: "player",
+        action: "message",
+        target: "chief",
+        text: "你在哪里",
+      },
+    ],
+  };
+
+  commitTurn(db, run.id, "message", 0, result);
+  expect(loadCommittedRequest(db, run.id, "message")).toEqual(result);
 });
 
 test("malformed stored request JSON throws the stable validation error", async () => {

@@ -22,8 +22,8 @@ export interface RunSnapshot {
   phaseId: string;
   endingId?: string;
   flags: Record<string, boolean>;
-  characterLocations?: Record<string, string>;
-  itemHolders?: Record<string, { type: "player" | "location" | "character"; id: string }>;
+  characterLocations: Record<string, string>;
+  itemHolders: Record<string, { type: "player" | "location" | "character"; id: string }>;
 }
 
 export interface CharacterState {
@@ -58,13 +58,15 @@ export type WorldEvent =
       action: "take" | "drop" | "use";
       targetId?: string;
     }
+  | { id: string; type: "phone.used"; actorId: "player"; action: "search"; target: string }
+  | { id: string; type: "phone.used"; actorId: "player"; action: "call"; target: string }
   | {
       id: string;
       type: "phone.used";
       actorId: "player";
-      action: "search" | "call" | "message";
+      action: "message";
       target: string;
-      text?: string;
+      text: string;
     }
   | { id: string; type: "story.event"; eventId: string; actorIds: string[] };
 

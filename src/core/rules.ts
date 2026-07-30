@@ -202,10 +202,10 @@ export function conditionsMatch(snapshot: RunSnapshot, conditions: Condition[]):
         return (
           (condition.characterId === "player"
             ? snapshot.currentLocationId
-            : snapshot.characterLocations?.[condition.characterId]) === condition.locationId
+            : snapshot.characterLocations[condition.characterId]) === condition.locationId
         );
       case "item_holder": {
-        const holder = snapshot.itemHolders?.[condition.itemId];
+        const holder = snapshot.itemHolders[condition.itemId];
         return holder?.type === condition.holderType && holder.id === condition.holderId;
       }
       default:
