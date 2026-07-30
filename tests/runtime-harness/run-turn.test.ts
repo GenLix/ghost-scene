@@ -71,7 +71,7 @@ test("invalid action and model failure leave every authoritative table unchanged
       story,
       runId: run.id,
       requestId: "invalid",
-      action: { type: "move", to: "ancestral_hall" },
+      action: { type: "move", to: "burial_ground" },
       model: quietModel,
     }),
   ).rejects.toThrow("UNKNOWN_OR_UNREACHABLE_LOCATION");
@@ -281,9 +281,6 @@ test("move triggers a destination beat once and records source and destination w
   const story = await StoryRepository.open(root);
   const db = openDatabase(":memory:");
   const run = await getOrCreateRun(db, "move", story);
-  db.query(
-    "INSERT INTO discoveries VALUES (?, 'location', 'ancestral_hall')",
-  ).run(run.id);
   db.query(
     "UPDATE characters SET location_id = 'ancestral_hall' WHERE run_id = ? AND character_id = 'lin_qiu'",
   ).run(run.id);

@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "bun --watch src/server.ts",
-    "build": "bun build src/server.ts --outdir dist/server --target bun",
-    "test": "bun test",
+    "build": "bun build src/server.ts --outdir dist/server --target bun && bunx vite build --config web/vite.config.ts",
+    "test": "bun test --path-ignore-patterns='tests/e2e/**'",
     "story:check": "bun src/story/cli.ts stories/fixture",
     "check": "./scripts/check.sh"
   },

@@ -4,7 +4,7 @@
   "version": "1",
   "initialLocationId": "village_gate",
   "initialPhaseId": "opening",
-  "initialConfirmedLocationIds": ["village_gate"],
+  "initialConfirmedLocationIds": ["village_gate", "ancestral_hall"],
   "capabilities": {
     "map": true,
     "inventory": true,

@@ -278,7 +278,7 @@ test("GET creates and reuses one run and returns only a whitelist game view", as
       name: "村口",
       description: "浓雾压在村口的石牌坊上。",
     },
-    exits: [],
+    exits: [{ id: "ancestral_hall", name: "祠堂" }],
     presentCharacters: [
       { id: "chief", name: "村长" },
       { id: "lin_qiu", name: "林秋" },
@@ -286,8 +286,11 @@ test("GET creates and reuses one run and returns only a whitelist game view", as
     visibleItems: [],
     inventory: [],
     confirmedMap: {
-      nodes: [{ id: "village_gate", name: "村口" }],
-      edges: [],
+      nodes: [
+        { id: "ancestral_hall", name: "祠堂" },
+        { id: "village_gate", name: "村口" },
+      ],
+      edges: [["ancestral_hall", "village_gate"]],
     },
     phone: {
       contacts: [

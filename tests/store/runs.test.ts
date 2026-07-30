@@ -114,7 +114,10 @@ test("reuses one active run and seeds compact character state without loading ch
         "SELECT discovery_id FROM discoveries WHERE run_id = ? AND kind = 'location' ORDER BY discovery_id",
       )
       .all(first.id),
-  ).toEqual([{ discovery_id: "village_gate" }]);
+  ).toEqual([
+    { discovery_id: "ancestral_hall" },
+    { discovery_id: "village_gate" },
+  ]);
   expect(story.readTrace()).toEqual(traceBefore);
   expect(
     db.query("SELECT count(*) AS count FROM runs WHERE installation_id = ?").get("install-a"),

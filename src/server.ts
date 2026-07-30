@@ -1,5 +1,5 @@
-import { dirname } from "node:path";
-import { mkdir } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { mkdir, realpath, stat } from "node:fs/promises";
 import { z } from "zod";
 
 import type { JsonModel, ModelRequest } from "./ai/call-json";
@@ -91,6 +91,41 @@ function methodNotAllowed(allow: string): Response {
       allow,
     },
   });
+}
+
+async function staticResponse(
+  request: Request,
+  root: string,
+): Promise<Response> {
+  if (request.method !== "GET") return errorResponse("NOT_FOUND", 404);
+  let requested: string;
+  try {
+    requested = decodeURIComponent(new URL(request.url).pathname);
+  } catch {
+    return errorResponse("NOT_FOUND", 404);
+  }
+  const candidate = resolve(
+    root,
+    requested === "/" ? "index.html" : requested.slice(1),
+  );
+  try {
+    const [canonicalRoot, canonicalFile] = await Promise.all([
+      realpath(root),
+      realpath(candidate),
+    ]);
+    const contained = relative(canonicalRoot, canonicalFile);
+    if (
+      contained === "" ||
+      contained.startsWith("..") ||
+      isAbsolute(contained) ||
+      !(await stat(canonicalFile)).isFile()
+    ) {
+      return errorResponse("NOT_FOUND", 404);
+    }
+    return new Response(Bun.file(canonicalFile));
+  } catch {
+    return errorResponse("NOT_FOUND", 404);
+  }
 }
 
 function installationId(request: Request): string {
@@ -200,10 +235,12 @@ export function createHandler({
   db,
   story,
   model,
+  staticRoot = "dist/web",
 }: {
   db: Database;
   story: StoryRepository;
   model: JsonModel;
+  staticRoot?: string;
 }): (request: Request) => Promise<Response> {
   const safeModel: JsonModel = async <T>(
     request: ModelRequest<T>,
@@ -239,6 +276,9 @@ export function createHandler({
       } catch {
         return errorResponse("NOT_FOUND", 404);
       }
+    }
+    if (path !== "/api" && !path.startsWith("/api/")) {
+      return staticResponse(request, staticRoot);
     }
 
     const gameRoute =
