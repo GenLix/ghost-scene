@@ -417,6 +417,49 @@ function validateReferences(input: {
     } else if (item.initialHolder.type === "character") {
       reference(characterIds, item.initialHolder.id, "UNKNOWN_CHARACTER", path, add);
     }
+    for (const [targetIndex, targetId] of (item.useTargets ?? []).entries()) {
+      if (
+        !locationIds.has(targetId) &&
+        !characterIds.has(targetId) &&
+        !itemIds.has(targetId)
+      ) {
+        add(
+          "UNKNOWN_ITEM_USE_TARGET",
+          `${manifest?.itemsFile ?? "items.json"}#items/${index}/useTargets/${targetIndex}`,
+          `unknown item use target ${targetId}`,
+        );
+      }
+    }
+    for (const [outcomeIndex, outcome] of item.useOutcomes.entries()) {
+      const outcomePath = `${manifest?.itemsFile ?? "items.json"}#items/${index}/useOutcomes/${outcomeIndex}`;
+      if (
+        outcome.targetId !== undefined &&
+        !item.useTargets?.includes(outcome.targetId)
+      ) {
+        add(
+          "INVALID_ITEM_USE_TARGET",
+          `${outcomePath}/targetId`,
+          `item outcome target ${outcome.targetId} must be present in useTargets`,
+        );
+      }
+      validateConditions(
+        outcome.conditions,
+        outcomePath,
+        locationIds,
+        characterIds,
+        itemIds,
+        add,
+      );
+      validateEffects(
+        outcome.effects,
+        outcomePath,
+        locationIds,
+        characterIds,
+        phaseIds,
+        endingIds,
+        add,
+      );
+    }
   }
 
   for (const [index, entry] of (storyIndex?.beats ?? []).entries()) {
@@ -497,6 +540,13 @@ function validateReferences(input: {
         }
       }
     }
+    if (entry.trigger?.type === "random" && entry.forced) {
+      add(
+        "RANDOM_EVENT_FORCED",
+        `${path}/forced`,
+        `random event ${entry.id} cannot be forced`,
+      );
+    }
   }
   for (const { entry, value } of events) {
     value.actorIds.forEach((id, index) =>
@@ -519,6 +569,13 @@ function validateReferences(input: {
       if (!reference(eventIds, eventId, "UNKNOWN_EVENT", path, add)) continue;
       const index = storyIndex!.events.findIndex((event) => event.id === eventId);
       const entry = storyIndex!.events[index]!;
+      if (entry.trigger?.type === "random") {
+        add(
+          "RANDOM_EVENT_RECOVERY",
+          path,
+          `random event ${eventId} cannot be used by a recovery goal`,
+        );
+      }
       if (
         eventIndex === goal.recoveryEventIds.length &&
         entry.repeatable
@@ -650,7 +707,8 @@ function validateDirectorCandidateGroups(
   if (!storyIndex || !worldIndex) return;
   for (const phase of storyIndex.phases) {
     const phaseEvents = storyIndex.events.filter(
-      (event) => event.phaseId === phase.id,
+      (event) =>
+        event.phaseId === phase.id && event.trigger?.type !== "random",
     );
     for (const location of worldIndex.locations) {
       const count = phaseEvents.filter(

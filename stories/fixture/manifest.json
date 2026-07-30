@@ -14,5 +14,24 @@
     }
   },
   "itemsFile": "items.json",
-  "assets": ["assets/fixture.svg"]
+  "initialItemHolders": [
+    {
+      "itemId": "rope",
+      "holder": {
+        "type": "location",
+        "id": "ancestral_hall"
+      }
+    },
+    {
+      "itemId": "evidence",
+      "holder": {
+        "type": "location",
+        "id": "ancestral_hall"
+      }
+    }
+  ],
+  "assets": [
+    "assets/village-gate.svg",
+    "assets/ancestral-hall.svg"
+  ]
 }

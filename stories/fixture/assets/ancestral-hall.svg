@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" role="img" aria-labelledby="title">
+  <title id="title">雾村祠堂</title>
+  <rect width="960" height="540" fill="#160f0e"/>
+  <path d="M115 216L480 72l365 144-45 28H160Z" fill="#35201b"/>
+  <rect x="170" y="225" width="620" height="230" fill="#241613"/>
+  <rect x="235" y="250" width="72" height="205" fill="#42261f"/>
+  <rect x="653" y="250" width="72" height="205" fill="#42261f"/>
+  <rect x="390" y="250" width="180" height="150" fill="#0d0a09"/>
+  <circle cx="480" cy="320" r="24" fill="#e8b45c"/>
+  <circle cx="480" cy="320" r="68" fill="#d88432" opacity=".12"/>
+  <text x="480" y="500" fill="#e7d7c0" font-size="44" text-anchor="middle" font-family="serif">雾村 · 祠堂</text>
+</svg>

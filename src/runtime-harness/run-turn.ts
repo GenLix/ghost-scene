@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 
-import type { JsonModel } from "../ai/call-json";
+import type { JsonModel, ModelRequest } from "../ai/call-json";
 import type {
   MemoryRecord,
   PlayerAction,
@@ -34,11 +34,14 @@ import {
   loadCommittedRequest,
   loadRun,
   loadRunEngineState,
+  loadRunRandomState,
   previewCharacterInitialization,
   type TurnCommitProjection,
 } from "../store/runs";
-import { planDirectorTurn } from "./director";
+import { planDirectorTurn, type DirectorInput } from "./director";
+import type { TurnMetrics, TurnMetricsSink } from "./metrics";
 import { decideNpc } from "./npc";
+import type { NpcInput } from "./npc";
 import {
   retrieveWorldSlice,
   turnMemoryTags,
@@ -52,6 +55,7 @@ export interface RunTurnInput {
   requestId: string;
   action: PlayerAction;
   model: JsonModel;
+  metricsSink?: TurnMetricsSink;
 }
 
 interface ProjectedWorld {
@@ -62,12 +66,91 @@ interface ProjectedWorld {
   discoveredPageIds: Set<string>;
   stagnationCount: number;
   recoveryCounts: Record<string, number>;
+  randomState: { seed: number; cursor: number };
 }
 
 // ponytail: single-process run lock; replace with a database lease only if the engine runs in multiple processes.
 const runQueues = new Map<string, Promise<void>>();
 const MAX_RAW_SEARCH_CODE_POINTS = 1_024;
 const MAX_RAW_SEARCH_BYTES = 4_096;
+
+function errorCode(error: unknown): string {
+  return error instanceof Error ? error.message : "UNKNOWN_ERROR";
+}
+
+function measuredModel(
+  model: JsonModel,
+  metrics: TurnMetrics,
+  characterId: string | undefined,
+  markResponse: () => void,
+): JsonModel {
+  return async <T>(request: ModelRequest<T>): Promise<T> => {
+    const started = performance.now();
+    const inputBytes = new TextEncoder().encode(
+      JSON.stringify(request.input),
+    ).byteLength;
+    try {
+      const response = await model(request);
+      markResponse();
+      return response;
+    } finally {
+      metrics.modelCalls.push({
+        purpose: request.purpose,
+        ...(characterId === undefined ? {} : { characterId }),
+        inputBytes,
+        durationMs: performance.now() - started,
+      });
+    }
+  };
+}
+
+async function planDirectorWithMetrics(
+  input: DirectorInput,
+  model: JsonModel,
+  metrics: TurnMetrics,
+) {
+  let responded = false;
+  try {
+    return await planDirectorTurn(
+      input,
+      measuredModel(model, metrics, undefined, () => {
+        responded = true;
+      }),
+    );
+  } catch (error) {
+    if (responded) {
+      metrics.rejectedProposals.push({
+        source: "director",
+        code: errorCode(error),
+      });
+    }
+    throw error;
+  }
+}
+
+async function decideNpcWithMetrics(
+  input: NpcInput,
+  model: JsonModel,
+  metrics: TurnMetrics,
+) {
+  let responded = false;
+  try {
+    return await decideNpc(
+      input,
+      measuredModel(model, metrics, input.character.id, () => {
+        responded = true;
+      }),
+    );
+  } catch (error) {
+    if (responded) {
+      metrics.rejectedProposals.push({
+        source: "npc",
+        code: errorCode(error),
+      });
+    }
+    throw error;
+  }
+}
 
 function requireText(value: string, code: string): void {
   if (typeof value !== "string" || value.trim().length === 0) {
@@ -175,6 +258,7 @@ function projectWorld(db: Database, run: RunSnapshot): ProjectedWorld {
     discoveredPageIds: discoveries(db, run.id, "page"),
     stagnationCount: engine.stagnationCount,
     recoveryCounts: { ...engine.recoveryCounts },
+    randomState: { ...loadRunRandomState(db, run.id) },
   };
 }
 
@@ -265,6 +349,34 @@ function projectPlayerAction(world: ProjectedWorld, action: PlayerAction): void 
   }
   world.stagnationCount =
     action.type === "wait" ? world.stagnationCount + 1 : 0;
+}
+
+function applyItemUseOutcome(
+  story: StoryRepository,
+  world: ProjectedWorld,
+  context: RuleContext,
+  action: PlayerAction,
+  narrative: string[],
+  seenMutations: Map<string, string>,
+): void {
+  if (action.type !== "use") return;
+  const item = context.itemDefinitions.get(action.itemId);
+  if (!item) throw new Error("ITEM_NOT_FOUND");
+  const matching = item.useOutcomes.filter(
+    (outcome) =>
+      outcome.targetId === action.targetId &&
+      conditionsMatch(world.run, outcome.conditions),
+  );
+  if (matching.length > 1) throw new Error("AMBIGUOUS_ITEM_USE_OUTCOME");
+  const outcome = matching[0];
+  if (!outcome) return;
+  applyMutations(
+    story,
+    world,
+    applyEffects(world.run, outcome.effects),
+    seenMutations,
+  );
+  narrative.push(...outcome.narrative);
 }
 
 function indexMatches(
@@ -458,7 +570,7 @@ async function eligibleEventDefinitions(
   entries: EventEntry[],
 ): Promise<Array<{ entry: EventEntry; definition: EventDefinition }>> {
   const eligible: Array<{ entry: EventEntry; definition: EventDefinition }> = [];
-  for (const entry of entries.sort((left, right) =>
+  for (const entry of [...entries].sort((left, right) =>
     compareIds(left.id, right.id),
   )) {
     if (
@@ -475,11 +587,63 @@ async function eligibleEventDefinitions(
   return eligible;
 }
 
+function nextRandomUint32(world: ProjectedWorld): number {
+  if (world.randomState.cursor >= 0xffff_ffff) {
+    throw new Error("RANDOM_CURSOR_EXHAUSTED");
+  }
+  const draw =
+    (Math.imul(world.randomState.seed, 1_664_525) +
+      1_013_904_223 +
+      Math.imul(world.randomState.cursor, 1_013_904_223)) >>>
+    0;
+  world.randomState.cursor += 1;
+  return draw;
+}
+
+async function planRandomEvent(
+  story: StoryRepository,
+  world: ProjectedWorld,
+): Promise<EventDefinition | undefined> {
+  const eligible: Array<{
+    definition: EventDefinition;
+    weight: number;
+  }> = [];
+  for (const entry of story.storyIndex.events) {
+    const trigger = entry.trigger;
+    if (
+      trigger?.type !== "random" ||
+      (!entry.repeatable && world.discoveredEventIds.has(entry.id)) ||
+      !indexMatches(entry, world.run, world.run.turn + 1)
+    ) {
+      continue;
+    }
+    const definition = await story.loadEvent(entry.id);
+    if (conditionsMatch(world.run, definition.conditions)) {
+      eligible.push({ definition, weight: trigger.weight });
+    }
+  }
+  if (eligible.length === 0) return undefined;
+
+  const totalWeight = eligible.reduce(
+    (total, { weight }) => total + BigInt(weight),
+    0n,
+  );
+  const ticket =
+    (BigInt(nextRandomUint32(world)) * totalWeight) / 0x1_0000_0000n;
+  let boundary = 0n;
+  for (const candidate of eligible) {
+    boundary += BigInt(candidate.weight);
+    if (ticket < boundary) return candidate.definition;
+  }
+  throw new Error("RANDOM_SELECTION_FAILED");
+}
+
 async function planStoryEvents(
   story: StoryRepository,
   world: ProjectedWorld,
   oldPhaseId: string,
   model: JsonModel,
+  metrics?: TurnMetrics,
 ): Promise<{
   definitions: EventDefinition[];
   awakenCharacterIds: string[];
@@ -497,7 +661,10 @@ async function planStoryEvents(
     (entry.trigger.type === "stagnation" &&
       world.stagnationCount >= entry.trigger.afterTurns);
   const genericEntries = story.storyIndex.events.filter(
-    (entry) => !recoveryIds.has(entry.id) && triggerMatches(entry),
+    (entry) =>
+      !recoveryIds.has(entry.id) &&
+      entry.trigger?.type !== "random" &&
+      triggerMatches(entry),
   );
   const forced = await eligibleEventDefinitions(
     story,
@@ -520,17 +687,21 @@ async function planStoryEvents(
     const recoveryEntries = story.storyIndex.events.filter((entry) =>
       blockedGoal.recoveryEventIds.includes(entry.id),
     );
-    const eligibleRecovery = await eligibleEventDefinitions(
+    const eligibleRecoveryCapacity = await eligibleEventDefinitions(
       story,
       world,
       recoveryEntries,
     );
+    const eligibleRecovery = eligibleRecoveryCapacity.filter(({ entry }) =>
+      triggerMatches(entry),
+    );
     if (
       failedRecoveryCount >= blockedGoal.maxRecoveryAttempts ||
-      eligibleRecovery.length === 0
+      eligibleRecoveryCapacity.length === 0
     ) {
       if (
         alternateEntry &&
+        triggerMatches(alternateEntry) &&
         !world.discoveredEventIds.has(alternateEntry.id)
       ) {
         const alternate = await eligibleEventDefinitions(
@@ -545,21 +716,21 @@ async function planStoryEvents(
           );
         }
       }
-    } else {
-      const plan = await planDirectorTurn(
-        {
-          trigger: "blocked_goal",
-          failedRecoveryCount,
-          maxRecoveryAttempts: blockedGoal.maxRecoveryAttempts,
-          eligibleEvents: eligibleRecovery.map(({ definition }) => ({
-            id: definition.id,
-            summary: definition.summary,
-            actorIds: definition.actorIds,
-          })),
-          alternateEventId: blockedGoal.alternateEventId,
-        },
-        model,
-      );
+    } else if (eligibleRecovery.length > 0) {
+      const directorInput: DirectorInput = {
+        trigger: "blocked_goal",
+        failedRecoveryCount,
+        maxRecoveryAttempts: blockedGoal.maxRecoveryAttempts,
+        eligibleEvents: eligibleRecovery.map(({ definition }) => ({
+          id: definition.id,
+          summary: definition.summary,
+          actorIds: definition.actorIds,
+        })),
+        alternateEventId: blockedGoal.alternateEventId,
+      };
+      const plan = metrics
+        ? await planDirectorWithMetrics(directorInput, model, metrics)
+        : await planDirectorTurn(directorInput, model);
       if (plan.eventIds.length !== 1) throw new Error("INVALID_RECOVERY_PLAN");
       const choice = eligibleRecovery.find(
         ({ definition }) => definition.id === plan.eventIds[0],
@@ -592,19 +763,19 @@ async function planStoryEvents(
       ),
     );
     if (trigger !== "none" && choices.length > 0) {
-      const plan = await planDirectorTurn(
-        {
-          trigger,
-          failedRecoveryCount: 0,
-          maxRecoveryAttempts: 1,
-          eligibleEvents: choices.map(({ definition }) => ({
-            id: definition.id,
-            summary: definition.summary,
-            actorIds: definition.actorIds,
-          })),
-        },
-        model,
-      );
+      const directorInput: DirectorInput = {
+        trigger,
+        failedRecoveryCount: 0,
+        maxRecoveryAttempts: 1,
+        eligibleEvents: choices.map(({ definition }) => ({
+          id: definition.id,
+          summary: definition.summary,
+          actorIds: definition.actorIds,
+        })),
+      };
+      const plan = metrics
+        ? await planDirectorWithMetrics(directorInput, model, metrics)
+        : await planDirectorTurn(directorInput, model);
       for (const eventId of plan.eventIds) {
         const choice = choices.find(
           ({ definition }) => definition.id === eventId,
@@ -843,9 +1014,10 @@ function allItemProjection(
     }));
 }
 
-async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
-  const existing = loadCommittedRequest(input.db, input.runId, input.requestId);
-  if (existing) return existing;
+async function executeTurnCore(
+  input: RunTurnInput,
+  metrics?: TurnMetrics,
+): Promise<TurnResult> {
   const run = loadRun(input.db, input.runId);
   if (
     run.storyId !== input.story.manifest.id ||
@@ -881,6 +1053,14 @@ async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
     await eventWitnesses(input.story, world.run, events[0]!),
   );
   const seenMutations = new Map<string, string>();
+  applyItemUseOutcome(
+    input.story,
+    world,
+    context,
+    action,
+    narrative,
+    seenMutations,
+  );
   await applyEligibleBeats(
     input.story,
     world,
@@ -889,13 +1069,19 @@ async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
     events,
     stagedPerceptions,
   );
+  const randomDefinition = await planRandomEvent(input.story, world);
   const director = await planStoryEvents(
     input.story,
     world,
     oldPhaseId,
     input.model,
+    metrics,
   );
-  for (const definition of director.definitions) {
+  const storyDefinitions = [
+    ...(randomDefinition ? [randomDefinition] : []),
+    ...director.definitions,
+  ];
+  for (const definition of storyDefinitions) {
     const entry = input.story.storyIndex.events.find(
       ({ id }) => id === definition.id,
     );
@@ -944,9 +1130,12 @@ async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
       perceivedCharacterIds.has(id),
     ),
     ...director.awakenCharacterIds,
-    ...director.definitions.flatMap(({ actorIds }) => actorIds),
+    ...storyDefinitions.flatMap(({ actorIds }) => actorIds),
     ...stagedPerceptions.map(({ characterId }) => characterId),
   ]);
+  if (metrics) {
+    metrics.affectedCharacterIds = [...affectedCharacterIds].sort(compareIds);
+  }
   const memoryTags = turnMemoryTags(
     action,
     world.run.currentLocationId,
@@ -955,7 +1144,7 @@ async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
     [
       ...new Set([
         ...slice.candidateEventIds,
-        ...director.definitions.map(({ id }) => id),
+        ...storyDefinitions.map(({ id }) => id),
       ]),
     ],
   );
@@ -977,21 +1166,35 @@ async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
         ),
       ),
   );
-  const decisions = await Promise.all(
-    npcs.map((npc) =>
-      decideNpc(
-        {
-          character: npc.definition,
-          state: npc.state,
-          memories: npc.memories,
-          location: npc.location,
-          playerAction: action,
-          allowedActions: npc.allowedActions,
-        },
-        input.model,
+  const npcInput = (npc: (typeof npcs)[number]): NpcInput => ({
+    character: npc.definition,
+    state: npc.state,
+    memories: npc.memories,
+    location: npc.location,
+    playerAction: action,
+    allowedActions: npc.allowedActions,
+  });
+  let decisions: Array<Awaited<ReturnType<typeof decideNpc>>>;
+  if (metrics) {
+    const decisionResults = await Promise.allSettled(
+      npcs.map((npc) =>
+        decideNpcWithMetrics(npcInput(npc), input.model, metrics),
       ),
-    ),
-  );
+    );
+    const rejectedDecision = decisionResults.find(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    if (rejectedDecision) throw rejectedDecision.reason;
+    decisions = decisionResults.map(
+      (result) => (result as PromiseFulfilledResult<
+        Awaited<ReturnType<typeof decideNpc>>
+      >).value,
+    );
+  } else {
+    decisions = await Promise.all(
+      npcs.map((npc) => decideNpc(npcInput(npc), input.model)),
+    );
+  }
 
   const stagedMemories: MemoryRecord[] = [
     ...npcs.flatMap(({ initialMemories }) => initialMemories),
@@ -1004,7 +1207,13 @@ async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
       { characterId: decision.characterId, location: npc.location },
       decision.proposedAction,
     );
-    if (!validation.ok) throw new Error(validation.code);
+    if (!validation.ok) {
+      metrics?.rejectedProposals.push({
+        source: "npc",
+        code: validation.code,
+      });
+      throw new Error(validation.code);
+    }
     const event = applyNpcAction(
       { characterId: decision.characterId, location: npc.location },
       decision.proposedAction,
@@ -1085,7 +1294,7 @@ async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
       .filter(({ needsInitialization }) => needsInitialization)
       .map(({ definition }) => definition.id),
   );
-  return commitTurn(
+  const committed = commitTurn(
     input.db,
     run.id,
     input.requestId,
@@ -1100,6 +1309,7 @@ async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
       flags: world.run.flags,
       stagnationCount: world.stagnationCount,
       recoveryCounts: world.recoveryCounts,
+      randomState: world.randomState,
       characters: allCharacterProjection(input.db, world, initializedIds),
       items: allItemProjection(input.db, world),
       discoveries: [
@@ -1124,6 +1334,57 @@ async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
     },
     input.story,
   );
+  if (metrics) {
+    const memoryIdsByCharacter: Record<string, string[]> = {};
+    for (const memory of stagedMemories) {
+      (memoryIdsByCharacter[memory.characterId] ??= []).push(memory.id);
+    }
+    metrics.memoryIdsByCharacter = memoryIdsByCharacter;
+  }
+  return committed;
+}
+
+async function emitMetrics(
+  sink: TurnMetricsSink | undefined,
+  metrics: TurnMetrics,
+): Promise<void> {
+  if (!sink) return;
+  try {
+    await sink(metrics);
+  } catch {
+    // Optional observations never participate in game authority.
+  }
+}
+
+async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
+  const existing = loadCommittedRequest(input.db, input.runId, input.requestId);
+  if (existing) return existing;
+  if (!input.metricsSink) return executeTurnCore(input);
+
+  const started = performance.now();
+  const metrics: TurnMetrics = {
+    affectedCharacterIds: [],
+    memoryIdsByCharacter: {},
+    storyChunksRead: [],
+    modelCalls: [],
+    rejectedProposals: [],
+    totalDurationMs: 0,
+  };
+  const captured = await input.story.captureReads(async () => {
+    try {
+      return {
+        ok: true as const,
+        value: await executeTurnCore(input, metrics),
+      };
+    } catch (error) {
+      return { ok: false as const, error };
+    }
+  });
+  metrics.storyChunksRead = captured.reads;
+  metrics.totalDurationMs = performance.now() - started;
+  await emitMetrics(input.metricsSink, metrics);
+  if (!captured.value.ok) throw captured.value.error;
+  return captured.value.value;
 }
 
 export async function runTurn(input: RunTurnInput): Promise<TurnResult> {

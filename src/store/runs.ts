@@ -24,6 +24,8 @@ interface RunRow {
   flags_json: string;
 }
 
+const UINT32_MAX = 0xffff_ffff;
+
 const PhoneUsedEventSchema = z.discriminatedUnion("action", [
   z
     .object({
@@ -161,6 +163,12 @@ const TurnCommitProjectionSchema = z
     flags: z.record(z.string(), z.boolean()),
     stagnationCount: z.number().int().nonnegative(),
     recoveryCounts: z.record(z.string(), z.number().int().nonnegative()),
+    randomState: z
+      .object({
+        seed: z.number().int().min(0).max(UINT32_MAX),
+        cursor: z.number().int().min(0).max(UINT32_MAX),
+      })
+      .strict(),
     characters: z.array(
       z
         .object({
@@ -214,6 +222,12 @@ const TurnCommitProjectionSchema = z
 
 function requireId(value: string, code: string): void {
   if (value.trim().length === 0) throw new Error(code);
+}
+
+function requireUint32(value: number, code: string): void {
+  if (!Number.isInteger(value) || value < 0 || value > UINT32_MAX) {
+    throw new Error(code);
+  }
 }
 
 function parseTurnResult(value: unknown): TurnResult {
@@ -319,6 +333,41 @@ export function loadRunEngineState(
   };
 }
 
+function fallbackRandomSeed(runId: string): number {
+  let hash = 0x811c_9dc5;
+  for (const byte of new TextEncoder().encode(runId)) {
+    hash ^= byte;
+    hash = Math.imul(hash, 0x0100_0193) >>> 0;
+  }
+  return hash;
+}
+
+export interface RunRandomState {
+  seed: number;
+  cursor: number;
+}
+
+export function loadRunRandomState(
+  db: Database,
+  runId: string,
+): RunRandomState {
+  requireId(runId, "RUN_ID_REQUIRED");
+  const row = db
+    .query<{ seed: number; cursor: number }, [string]>(
+      "SELECT seed, cursor FROM run_random_state WHERE run_id = ?",
+    )
+    .get(runId);
+  if (!row) {
+    if (!db.query("SELECT 1 FROM runs WHERE id = ?").get(runId)) {
+      throw new Error("RUN_NOT_FOUND");
+    }
+    return { seed: fallbackRandomSeed(runId), cursor: 0 };
+  }
+  requireUint32(row.seed, "INVALID_RANDOM_SEED");
+  requireUint32(row.cursor, "INVALID_RANDOM_CURSOR");
+  return row;
+}
+
 export function loadRun(db: Database, runId: string): RunSnapshot {
   requireId(runId, "RUN_ID_REQUIRED");
   const row = db.query<RunRow, [string]>("SELECT * FROM runs WHERE id = ?").get(runId);
@@ -330,9 +379,16 @@ function createRun(
   db: Database,
   installationId: string,
   story: StoryRepository,
+  randomSeed?: number,
 ): RunSnapshot {
+  if (randomSeed !== undefined) {
+    requireUint32(randomSeed, "INVALID_RANDOM_SEED");
+  }
   const id = crypto.randomUUID();
   const manifest = story.manifest;
+  const seed =
+    randomSeed ??
+    crypto.getRandomValues(new Uint32Array(1))[0]!;
   db.query(
     "INSERT INTO runs (id, installation_id, story_id, story_version, current_location_id, phase_id) VALUES (?, ?, ?, ?, ?, ?)",
   ).run(
@@ -344,6 +400,9 @@ function createRun(
     manifest.initialPhaseId,
   );
   db.query("INSERT INTO run_engine_state (run_id) VALUES (?)").run(id);
+  db.query(
+    "INSERT INTO run_random_state (run_id, seed, cursor) VALUES (?, ?, 0)",
+  ).run(id, seed);
   const insertCharacter = db.query(
     "INSERT INTO characters (run_id, character_id, location_id, initialized) VALUES (?, ?, ?, 0)",
   );
@@ -369,8 +428,12 @@ export async function getOrCreateRun(
   db: Database,
   installationId: string,
   story: StoryRepository,
+  randomSeed?: number,
 ): Promise<RunSnapshot> {
   requireId(installationId, "INSTALLATION_ID_REQUIRED");
+  if (randomSeed !== undefined) {
+    requireUint32(randomSeed, "INVALID_RANDOM_SEED");
+  }
   const existing = db
     .query<{ id: string; story_id: string; story_version: string }, [string]>(
       "SELECT id, story_id, story_version FROM runs WHERE installation_id = ?",
@@ -383,6 +446,12 @@ export async function getOrCreateRun(
     ) {
       throw new Error("STORY_MISMATCH");
     }
+    if (
+      randomSeed !== undefined &&
+      loadRunRandomState(db, existing.id).seed !== randomSeed
+    ) {
+      throw new Error("RANDOM_SEED_MISMATCH");
+    }
     return loadRun(db, existing.id);
   }
   return db
@@ -392,12 +461,18 @@ export async function getOrCreateRun(
           "SELECT id, story_id, story_version FROM runs WHERE installation_id = ?",
         )
         .get(installationId);
-      if (!raced) return createRun(db, installationId, story);
+      if (!raced) return createRun(db, installationId, story, randomSeed);
       if (
         raced.story_id !== story.manifest.id ||
         raced.story_version !== story.manifest.version
       ) {
         throw new Error("STORY_MISMATCH");
+      }
+      if (
+        randomSeed !== undefined &&
+        loadRunRandomState(db, raced.id).seed !== randomSeed
+      ) {
+        throw new Error("RANDOM_SEED_MISMATCH");
       }
       return loadRun(db, raced.id);
     })
@@ -408,12 +483,16 @@ export async function restartRun(
   db: Database,
   installationId: string,
   story: StoryRepository,
+  randomSeed?: number,
 ): Promise<RunSnapshot> {
   requireId(installationId, "INSTALLATION_ID_REQUIRED");
+  if (randomSeed !== undefined) {
+    requireUint32(randomSeed, "INVALID_RANDOM_SEED");
+  }
   return db
     .transaction(() => {
       db.query("DELETE FROM runs WHERE installation_id = ?").run(installationId);
-      return createRun(db, installationId, story);
+      return createRun(db, installationId, story, randomSeed);
     })
     .immediate();
 }
@@ -623,6 +702,21 @@ export function commitTurn(
         runId,
         safeProjection.stagnationCount,
         JSON.stringify(safeProjection.recoveryCounts),
+      );
+      const stored = db
+        .query<{ seed: number }, [string]>(
+          "SELECT seed FROM run_random_state WHERE run_id = ?",
+        )
+        .get(runId);
+      if (stored && stored.seed !== safeProjection.randomState.seed) {
+        throw new Error("RANDOM_SEED_MISMATCH");
+      }
+      db.query(
+        "INSERT INTO run_random_state (run_id, seed, cursor) VALUES (?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET cursor = excluded.cursor",
+      ).run(
+        runId,
+        safeProjection.randomState.seed,
+        safeProjection.randomState.cursor,
       );
       commitProjection(db, runId, safeProjection);
     }
@@ -1006,6 +1100,7 @@ export interface TurnCommitProjection {
   flags: Record<string, boolean>;
   stagnationCount: number;
   recoveryCounts: Record<string, number>;
+  randomState: RunRandomState;
   characters: Array<CharacterState & { initialized: boolean }>;
   items: Array<{
     itemId: string;

@@ -1,0 +1,23 @@
+{
+  "id": "truth_revealed",
+  "conditions": [
+    {
+      "type": "flag",
+      "id": "bound_route_active",
+      "equals": true
+    },
+    {
+      "type": "item_holder",
+      "itemId": "evidence",
+      "holderType": "player",
+      "holderId": "player"
+    }
+  ],
+  "effects": [
+    {
+      "type": "reach_ending",
+      "endingId": "truth"
+    }
+  ],
+  "narrative": ["账册记录了失踪者的名字与村长的签字。雾村隐瞒多年的真相终于有了证据。"]
+}

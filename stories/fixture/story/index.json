@@ -9,8 +9,32 @@
       "id": "opening",
       "file": "story/beats/opening.json",
       "phaseId": "opening",
-      "locationId": "village_gate",
+      "locationId": "ancestral_hall",
       "requiredFlags": []
+    },
+    {
+      "id": "resolve_power_escape",
+      "file": "story/beats/resolve_power_escape.json",
+      "phaseId": "opening",
+      "locationId": "ancestral_hall",
+      "requiredFlags": ["power_pending"],
+      "requiresBeatIds": ["opening"]
+    },
+    {
+      "id": "resolve_distraction_escape",
+      "file": "story/beats/resolve_distraction_escape.json",
+      "phaseId": "opening",
+      "locationId": "ancestral_hall",
+      "requiredFlags": ["distraction_pending"],
+      "requiresBeatIds": ["opening"]
+    },
+    {
+      "id": "truth_revealed",
+      "file": "story/beats/truth_revealed.json",
+      "phaseId": "opening",
+      "locationId": "ancestral_hall",
+      "requiredFlags": ["bound_route_active"],
+      "requiresBeatIds": ["opening"]
     }
   ],
   "events": [
@@ -18,31 +42,71 @@
       "id": "power_cut_escape",
       "file": "story/events/power_cut_escape.json",
       "phaseId": "opening",
-      "locationId": "village_gate",
+      "locationId": "ancestral_hall",
       "requiredFlags": ["culprit_bound"],
       "actorIds": ["chief"],
-      "forced": true,
-      "blockedGoalTags": ["culprit_reaches_victim"]
+      "forced": false,
+      "blockedGoalTags": ["culprit_reaches_victim"],
+      "trigger": {
+        "type": "stagnation",
+        "afterTurns": 1
+      }
     },
     {
       "id": "accomplice_distraction",
       "file": "story/events/accomplice_distraction.json",
       "phaseId": "opening",
-      "locationId": "village_gate",
+      "locationId": "ancestral_hall",
       "requiredFlags": ["culprit_bound"],
       "actorIds": ["chief"],
-      "forced": true,
-      "blockedGoalTags": ["culprit_reaches_victim"]
+      "forced": false,
+      "blockedGoalTags": ["culprit_reaches_victim"],
+      "trigger": {
+        "type": "stagnation",
+        "afterTurns": 1
+      }
     },
     {
       "id": "culprit_remains_bound",
       "file": "story/events/culprit_remains_bound.json",
       "phaseId": "opening",
-      "locationId": "village_gate",
+      "locationId": "ancestral_hall",
       "requiredFlags": ["culprit_bound"],
       "actorIds": ["chief"],
-      "forced": true,
-      "blockedGoalTags": ["culprit_reaches_victim"]
+      "forced": false,
+      "blockedGoalTags": ["culprit_reaches_victim"],
+      "trigger": {
+        "type": "stagnation",
+        "afterTurns": 1
+      }
+    },
+    {
+      "id": "mist_bell",
+      "file": "story/events/mist_bell.json",
+      "phaseId": "opening",
+      "locationId": "village_gate",
+      "requiredFlags": [],
+      "actorIds": [],
+      "forced": false,
+      "blockedGoalTags": [],
+      "trigger": {
+        "type": "random",
+        "weight": 1
+      }
+    },
+    {
+      "id": "crow_shadow",
+      "file": "story/events/crow_shadow.json",
+      "phaseId": "opening",
+      "locationId": "village_gate",
+      "requiredFlags": [],
+      "actorIds": [],
+      "forced": false,
+      "blockedGoalTags": [],
+      "trigger": {
+        "type": "random",
+        "weight": 1
+      }
     }
   ],
   "recoveryGoals": [
@@ -58,7 +122,7 @@
     {
       "id": "truth",
       "title": "雾村真相",
-      "requiresBeatIds": ["opening"]
+      "requiresBeatIds": ["opening", "truth_revealed"]
     }
   ]
 }

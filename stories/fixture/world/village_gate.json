@@ -2,6 +2,7 @@
   "id": "village_gate",
   "name": "村口",
   "description": "浓雾压在村口的石牌坊上。",
+  "image": "assets/village-gate.svg",
   "exits": ["ancestral_hall"],
   "visibleCharacterIds": ["lin_qiu", "chief"],
   "itemIds": []

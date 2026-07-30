@@ -1,1 +1,100 @@
-[]
+[
+  {
+    "id": "rope",
+    "name": "麻绳",
+    "description": "一段足以束缚成年人的粗麻绳。",
+    "initialHolder": {
+      "type": "location",
+      "id": "ancestral_hall"
+    },
+    "actions": ["inspect", "take", "drop", "use"],
+    "useTargets": ["chief"],
+    "useOutcomes": [
+      {
+        "targetId": "chief",
+        "conditions": [
+          {
+            "type": "flag",
+            "id": "culprit_bound",
+            "equals": true
+          },
+          {
+            "type": "flag",
+            "id": "power_pending",
+            "equals": true
+          }
+        ],
+        "effects": [
+          {
+            "type": "set_flag",
+            "id": "power_pending",
+            "value": false
+          },
+          {
+            "type": "set_flag",
+            "id": "power_countered",
+            "value": true
+          }
+        ],
+        "narrative": ["你摸黑压住椅背，重新收紧了被割松的绳结。"]
+      },
+      {
+        "targetId": "chief",
+        "conditions": [
+          {
+            "type": "flag",
+            "id": "culprit_bound",
+            "equals": true
+          },
+          {
+            "type": "flag",
+            "id": "distraction_pending",
+            "equals": true
+          }
+        ],
+        "effects": [
+          {
+            "type": "set_flag",
+            "id": "distraction_pending",
+            "value": false
+          },
+          {
+            "type": "set_flag",
+            "id": "distraction_countered",
+            "value": true
+          }
+        ],
+        "narrative": ["你没有被屋外的声响引开，始终盯住村长并扣紧绳索。"]
+      },
+      {
+        "targetId": "chief",
+        "conditions": [
+          {
+            "type": "flag",
+            "id": "culprit_bound",
+            "equals": false
+          }
+        ],
+        "effects": [
+          {
+            "type": "set_flag",
+            "id": "culprit_bound",
+            "value": true
+          }
+        ],
+        "narrative": ["你用麻绳将村长牢牢绑在祠堂的木椅上。"]
+      }
+    ]
+  },
+  {
+    "id": "evidence",
+    "name": "染血账册",
+    "description": "供桌夹层里露出一本边角发黑的旧账册。",
+    "initialHolder": {
+      "type": "location",
+      "id": "ancestral_hall"
+    },
+    "actions": ["inspect", "take"],
+    "useOutcomes": []
+  }
+]

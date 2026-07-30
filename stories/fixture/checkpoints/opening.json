@@ -1,0 +1,55 @@
+{
+  "story": {
+    "id": "fixture",
+    "version": "1"
+  },
+  "run": {
+    "turn": 0,
+    "currentLocationId": "village_gate",
+    "phaseId": "opening",
+    "endingId": null,
+    "flags": {}
+  },
+  "engine": {
+    "stagnationCount": 0,
+    "recoveryCounts": {}
+  },
+  "random": {
+    "seed": 1,
+    "cursor": 0
+  },
+  "characters": {
+    "chief": {
+      "locationId": "village_gate",
+      "initialized": false,
+      "state": {}
+    },
+    "lin_qiu": {
+      "locationId": "village_gate",
+      "initialized": false,
+      "state": {}
+    }
+  },
+  "items": {
+    "rope": {
+      "holder": {
+        "type": "location",
+        "id": "ancestral_hall"
+      },
+      "state": {}
+    },
+    "evidence": {
+      "holder": {
+        "type": "location",
+        "id": "ancestral_hall"
+      },
+      "state": {}
+    }
+  },
+  "discoveries": {
+    "locations": ["village_gate", "ancestral_hall"],
+    "beats": [],
+    "events": [],
+    "pages": []
+  }
+}

@@ -7,12 +7,27 @@
       "type": "flag",
       "id": "culprit_bound",
       "equals": true
+    },
+    {
+      "type": "flag",
+      "id": "power_countered",
+      "equals": true
+    },
+    {
+      "type": "flag",
+      "id": "distraction_countered",
+      "equals": false
     }
   ],
   "effects": [
     {
       "type": "set_flag",
       "id": "distraction_attempted",
+      "value": true
+    },
+    {
+      "type": "set_flag",
+      "id": "distraction_pending",
       "value": true
     }
   ],

@@ -241,7 +241,7 @@ test("routes enforce methods, hide notebook, and preserve health without install
     new Request("http://test/api/game/restart", {
       headers: headers(installationId),
     }),
-    new Request("http://test/api/story/assets/fixture.svg", {
+    new Request("http://test/api/story/assets/village-gate.svg", {
       method: "POST",
     }),
   ]) {
@@ -277,6 +277,7 @@ test("GET creates and reuses one run and returns only a whitelist game view", as
       id: "village_gate",
       name: "村口",
       description: "浓雾压在村口的石牌坊上。",
+      image: "/api/story/assets/village-gate.svg",
     },
     exits: [{ id: "ancestral_hall", name: "祠堂" }],
     presentCharacters: [
@@ -338,7 +339,10 @@ test("turn returns a fresh view, is idempotent under concurrency, and never retu
   const installationId = crypto.randomUUID();
   const requestId = crypto.randomUUID();
   const makeRequest = () =>
-    turn(installationId, requestId, { type: "wait" });
+    turn(installationId, requestId, {
+      type: "move",
+      to: "ancestral_hall",
+    });
   const [left, right] = await Promise.all([
     handler(makeRequest()),
     handler(makeRequest()),
@@ -352,9 +356,10 @@ test("turn returns a fresh view, is idempotent under concurrency, and never retu
   expect(leftView).toEqual(rightView);
   expect(sequential).toEqual(leftView);
   expect(leftView.turn).toBe(1);
-  expect(leftView.ending).toEqual({ id: "truth", title: "雾村真相" });
+  expect(leftView.ending).toBeUndefined();
+  expect(leftView.scene.id).toBe("ancestral_hall");
   expect(leftView.narrative).toEqual([
-    "你在浓雾中抵达村口，祠堂的灯还亮着。",
+    "你推开祠堂木门，村长紧跟进来，长明灯将两人的影子拉得很长。",
   ]);
   expect(leftText).not.toContain('"events"');
   expect(
@@ -709,7 +714,7 @@ test("asset route serves only allowlisted assets and normalizes every failure to
     manifest.assets.push("assets/missing.svg");
   });
   editJson(root, "world/village_gate.json", (location) => {
-    location.image = "assets/fixture.svg";
+    location.image = "assets/village-gate.svg";
   });
   const { handler } = await fixture(root);
   const view = await json(
@@ -719,9 +724,9 @@ test("asset route serves only allowlisted assets and normalizes every failure to
       }),
     ),
   );
-  expect(view.scene.image).toBe("/api/story/assets/fixture.svg");
+  expect(view.scene.image).toBe("/api/story/assets/village-gate.svg");
   const asset = await handler(
-    new Request("http://test/api/story/assets/fixture.svg"),
+    new Request("http://test/api/story/assets/village-gate.svg"),
   );
   expect(asset.status).toBe(200);
   expect(asset.headers.get("content-type")).toContain("image/svg+xml");

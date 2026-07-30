@@ -71,14 +71,14 @@ test("aggregates and sorts an unreachable ending and missing asset", async () =>
   expect(diagnostics.map(({ path }) => path)).toEqual([
     "assets/missing.svg",
     "story/index.json#endings/0/requiresBeatIds/0",
-    "story/beats/opening.json#effects/0",
+    "story/beats/truth_revealed.json#effects/0",
     "story/index.json#endings/never",
   ]);
 });
 
 test("an ending is unreachable when its required beat never reaches it", async () => {
   const root = copyFixture();
-  const beatPath = join(root, "story/beats/opening.json");
+  const beatPath = join(root, "story/beats/truth_revealed.json");
   const beat = readJson(beatPath);
   beat.effects = [];
   writeJson(beatPath, beat);
@@ -305,6 +305,62 @@ test("validates compact initial item holders and authored trigger references", a
   );
 });
 
+test("validates authored item use outcome targets, conditions, and effects", async () => {
+  const root = copyFixture();
+  const itemsPath = join(root, "items.json");
+  const items = readJson(itemsPath);
+  items[0].useOutcomes[0].targetId = "not-authored";
+  items[0].useOutcomes[0].conditions = [
+    {
+      type: "location",
+      characterId: "missing-character",
+      locationId: "missing-location",
+    },
+    {
+      type: "item_holder",
+      itemId: "missing-item",
+      holderType: "character",
+      holderId: "missing-holder",
+    },
+  ];
+  items[0].useOutcomes[0].effects = [
+    {
+      type: "move_character",
+      characterId: "missing-character",
+      locationId: "missing-location",
+    },
+    { type: "advance_phase", phaseId: "missing-phase" },
+    { type: "reach_ending", endingId: "missing-ending" },
+  ];
+  items[0].useTargets.push("missing-use-target");
+  writeJson(itemsPath, items);
+
+  const codes = (await validateStory(root)).map(({ code }) => code);
+  expect(codes).toContain("INVALID_ITEM_USE_TARGET");
+  expect(codes).toContain("UNKNOWN_ITEM_USE_TARGET");
+  expect(codes).toContain("UNKNOWN_CHARACTER");
+  expect(codes).toContain("UNKNOWN_LOCATION");
+  expect(codes).toContain("UNKNOWN_ITEM");
+  expect(codes).toContain("UNKNOWN_PHASE");
+  expect(codes).toContain("UNKNOWN_ENDING");
+});
+
+test("random events cannot be forced or referenced by recovery goals", async () => {
+  const root = copyFixture();
+  const storyPath = join(root, "story/index.json");
+  const story = readJson(storyPath);
+  const power = story.events.find(
+    (event: any) => event.id === "power_cut_escape",
+  );
+  power.trigger = { type: "random", weight: 1 };
+  power.forced = true;
+  writeJson(storyPath, story);
+
+  const codes = (await validateStory(root)).map(({ code }) => code);
+  expect(codes).toContain("RANDOM_EVENT_FORCED");
+  expect(codes).toContain("RANDOM_EVENT_RECOVERY");
+});
+
 test("event indexes and chunks enforce Director actor and summary limits", async () => {
   const indexRoot = copyFixture();
   const indexPath = join(indexRoot, "story/index.json");
@@ -363,7 +419,7 @@ test("reports an oversized phase and location Director candidate group", async (
       code: "TOO_MANY_DIRECTOR_CANDIDATES",
       path: "story/index.json#events",
       message:
-        "phase opening at location village_gate has 33 potential Director events; maximum is 32",
+        "phase opening at location ancestral_hall has 33 potential Director events; maximum is 32",
     },
   ]);
 });
@@ -414,6 +470,22 @@ test("disabled-phone recovery preserves unrelated strict-schema errors", async (
     unexpected: true,
   };
   writeJson(manifestPath, manifest);
+  for (const relative of [
+    "world/village_gate.json",
+    "world/ancestral_hall.json",
+  ]) {
+    const path = join(root, relative);
+    const location = readJson(path);
+    delete location.image;
+    location.itemIds = [];
+    writeJson(path, location);
+  }
+  const truthPath = join(root, "story/beats/truth_revealed.json");
+  const truth = readJson(truthPath);
+  truth.conditions = truth.conditions.filter(
+    (condition: any) => condition.type !== "item_holder",
+  );
+  writeJson(truthPath, truth);
 
   expect((await validateStory(root)).map(({ code }) => code)).toEqual([
     "INVALID_STORY",
@@ -481,9 +553,9 @@ test("reports duplicate IDs and still parses every duplicate indexed file", asyn
     "characters/index.json#characters/2/id",
     "items.json#items/1/id",
     "phone/index.json#pages/1/id",
-    "story/index.json#beats/1/id",
+    "story/index.json#beats/4/id",
     "story/index.json#endings/1/id",
-    "story/index.json#events/3/id",
+    "story/index.json#events/5/id",
     "story/index.json#phases/1/id",
     "world/index.json#locations/2/id",
   ]);

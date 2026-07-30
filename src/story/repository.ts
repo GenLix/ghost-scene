@@ -71,9 +71,14 @@ export class StoryRepository {
   async captureReads<T>(
     operation: () => Promise<T>,
   ): Promise<{ value: T; reads: string[] }> {
+    const parent = this.readCapture.getStore();
     const captured: Array<{ order: number; path: string }> = [];
-    const value = await this.readCapture.run(captured, operation);
-    return { value, reads: this.paths(captured) };
+    try {
+      const value = await this.readCapture.run(captured, operation);
+      return { value, reads: this.paths(captured) };
+    } finally {
+      parent?.push(...captured);
+    }
   }
 
   loadLocation(id: string): Promise<LocationDefinition> {

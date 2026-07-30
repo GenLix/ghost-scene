@@ -2,7 +2,8 @@
   "id": "ancestral_hall",
   "name": "祠堂",
   "description": "祠堂里只有长明灯照着蒙尘的牌位。",
+  "image": "assets/ancestral-hall.svg",
   "exits": ["village_gate"],
-  "visibleCharacterIds": [],
-  "itemIds": []
+  "visibleCharacterIds": ["chief"],
+  "itemIds": ["rope", "evidence"]
 }

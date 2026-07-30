@@ -56,7 +56,7 @@ test("talking at the gate loads only authoritative witnesses, private memories, 
       memories.every((memory) => memory.characterId === definition.id),
     ),
   ).toBe(true);
-  expect(slice.candidateBeatIds).toEqual(["opening"]);
+  expect(slice.candidateBeatIds).toEqual([]);
   expect(slice.candidateEventIds).toEqual([]);
   expect(slice.storyReads).toEqual([
     "world/village_gate.json",

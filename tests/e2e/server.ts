@@ -5,11 +5,18 @@ import { StoryRepository } from "../../src/story/repository";
 
 const model: JsonModel = async <T>(request: ModelRequest<T>) =>
   (request.purpose === "director"
-    ? {
-        eventIds: [],
-        awakenCharacterIds: [],
-        reasonCode: "none",
-      }
+    ? (() => {
+        const input = request.input as {
+          trigger: "none" | "stalled" | "blocked_goal" | "phase_entry";
+          eligibleEvents: Array<{ id: string; actorIds: string[] }>;
+        };
+        const selected = input.eligibleEvents[0];
+        return {
+          eventIds: selected ? [selected.id] : [],
+          awakenCharacterIds: selected?.actorIds ?? [],
+          reasonCode: input.trigger,
+        };
+      })()
     : {
         characterId: String(
           (request.input as { character: { id: string } }).character.id,

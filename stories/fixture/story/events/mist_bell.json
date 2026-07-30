@@ -1,0 +1,8 @@
+{
+  "id": "mist_bell",
+  "summary": "浓雾深处传来无人敲动的铜铃声。",
+  "actorIds": [],
+  "conditions": [],
+  "effects": [],
+  "narrative": ["雾里响起一声铜铃，回音却来自相反的方向。"]
+}

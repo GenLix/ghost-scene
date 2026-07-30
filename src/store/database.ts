@@ -17,6 +17,11 @@ CREATE TABLE IF NOT EXISTS run_engine_state (
   stagnation_count INTEGER NOT NULL DEFAULT 0 CHECK (stagnation_count >= 0),
   recovery_counts_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(recovery_counts_json))
 );
+CREATE TABLE IF NOT EXISTS run_random_state (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  seed INTEGER NOT NULL CHECK (seed >= 0 AND seed <= 4294967295),
+  cursor INTEGER NOT NULL DEFAULT 0 CHECK (cursor >= 0 AND cursor <= 4294967295)
+);
 CREATE TABLE IF NOT EXISTS characters (
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   character_id TEXT NOT NULL,

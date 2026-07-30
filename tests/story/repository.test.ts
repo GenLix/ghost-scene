@@ -59,8 +59,16 @@ test("items and allowlisted assets load lazily through the repository", async ()
   expect(story.readTrace().some((path) => path === "items.json")).toBe(false);
   expect(story.readTrace().some((path) => path.startsWith("assets/"))).toBe(false);
 
-  expect(await story.loadItems()).toEqual([]);
-  expect(await (await story.loadAsset("assets/fixture.svg")).text()).toContain("<svg");
+  expect((await story.loadItems()).map(({ id }) => id)).toEqual([
+    "rope",
+    "evidence",
+  ]);
+  expect(
+    (await story.loadItems()).find(({ id }) => id === "rope")?.useOutcomes,
+  ).toHaveLength(3);
+  expect(
+    await (await story.loadAsset("assets/village-gate.svg")).text(),
+  ).toContain("<svg");
   await story.loadItems();
   expect(story.readTrace().filter((path) => path === "items.json")).toHaveLength(1);
 

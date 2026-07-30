@@ -1,0 +1,632 @@
+import { expect, test } from "bun:test";
+import type { Database } from "bun:sqlite";
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { JsonModel, ModelRequest } from "../../src/ai/call-json";
+import { runTurn } from "../../src/runtime-harness/run-turn";
+import { openDatabase } from "../../src/store/database";
+import {
+  getOrCreateRun,
+  loadRun,
+  loadRunRandomState,
+} from "../../src/store/runs";
+import { StoryRepository } from "../../src/story/repository";
+
+const quietModel: JsonModel = async <T>(request: ModelRequest<T>) =>
+  ({
+    characterId: String(
+      (request.input as { character?: { id?: string } }).character?.id,
+    ),
+  }) as T;
+
+function copiedFixture(): string {
+  const root = mkdtempSync(join(tmpdir(), "ghost-vertical-story-"));
+  cpSync("stories/fixture", root, { recursive: true });
+  return root;
+}
+
+function editJson(
+  root: string,
+  relative: string,
+  edit: (value: any) => void,
+): void {
+  const path = join(root, relative);
+  const value = JSON.parse(readFileSync(path, "utf8"));
+  edit(value);
+  writeFileSync(path, JSON.stringify(value));
+}
+
+function authoritativeSnapshot(db: Database): Record<string, unknown[]> {
+  return Object.fromEntries(
+    [
+      "runs",
+      "run_engine_state",
+      "run_random_state",
+      "characters",
+      "memories",
+      "memory_tags",
+      "items",
+      "turn_requests",
+      "discoveries",
+    ].map((table) => [
+      table,
+      db.query(`SELECT * FROM ${table} ORDER BY rowid`).all(),
+    ]),
+  );
+}
+
+async function itemOutcomeFixture(
+  useOutcomes: Array<Record<string, unknown>>,
+): Promise<{
+  db: Database;
+  runId: string;
+  story: StoryRepository;
+}> {
+  const root = copiedFixture();
+  editJson(root, "manifest.json", (manifest) => {
+    manifest.initialItemHolders = [
+      {
+        itemId: "rope",
+        holder: { type: "location", id: "village_gate" },
+      },
+    ];
+  });
+  editJson(root, "world/village_gate.json", (location) => {
+    location.itemIds = ["rope"];
+  });
+  editJson(root, "items.json", (items) => {
+    items.push({
+      id: "rope",
+      name: "麻绳",
+      description: "一段结实的麻绳。",
+      initialHolder: { type: "location", id: "village_gate" },
+      actions: ["take", "use"],
+      useTargets: ["chief"],
+      useOutcomes,
+    });
+  });
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.events = [];
+    index.recoveryGoals = [];
+    index.endings = [];
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, crypto.randomUUID(), story);
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "take-rope",
+    action: { type: "take", itemId: "rope" },
+    model: quietModel,
+  });
+  return { db, runId: run.id, story };
+}
+
+test("exactly one authored item use outcome applies effects and narrative", async () => {
+  const { db, runId, story } = await itemOutcomeFixture([
+    {
+      targetId: "chief",
+      conditions: [{ type: "flag", id: "culprit_bound", equals: false }],
+      effects: [
+        { type: "set_flag", id: "culprit_bound", value: true },
+      ],
+      narrative: ["你用麻绳将村长牢牢绑在木椅上。"],
+    },
+  ]);
+
+  const result = await runTurn({
+    db,
+    story,
+    runId,
+    requestId: "bind-chief",
+    action: { type: "use", itemId: "rope", targetId: "chief" },
+    model: quietModel,
+  });
+
+  expect(loadRun(db, runId).flags.culprit_bound).toBe(true);
+  expect(result.narrative).toContain("你用麻绳将村长牢牢绑在木椅上。");
+});
+
+test("zero matching item outcomes is legal and inert", async () => {
+  const { db, runId, story } = await itemOutcomeFixture([
+    {
+      targetId: "chief",
+      conditions: [{ type: "flag", id: "culprit_bound", equals: true }],
+      effects: [{ type: "set_flag", id: "unexpected", value: true }],
+      narrative: ["不应出现"],
+    },
+  ]);
+
+  const result = await runTurn({
+    db,
+    story,
+    runId,
+    requestId: "inert-use",
+    action: { type: "use", itemId: "rope", targetId: "chief" },
+    model: quietModel,
+  });
+
+  expect(loadRun(db, runId).flags.unexpected).toBeUndefined();
+  expect(result.narrative).not.toContain("不应出现");
+});
+
+test("multiple matching item outcomes fail closed and roll back every table", async () => {
+  const matching = {
+    targetId: "chief",
+    conditions: [] as Array<Record<string, unknown>>,
+    effects: [{ type: "set_flag", id: "ambiguous", value: true }],
+    narrative: ["冲突"],
+  };
+  const { db, runId, story } = await itemOutcomeFixture([matching, matching]);
+  const before = authoritativeSnapshot(db);
+
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId,
+      requestId: "ambiguous-use",
+      action: { type: "use", itemId: "rope", targetId: "chief" },
+      model: quietModel,
+    }),
+  ).rejects.toThrow("AMBIGUOUS_ITEM_USE_OUTCOME");
+
+  expect(authoritativeSnapshot(db)).toEqual(before);
+});
+
+async function randomFixture(seed: number): Promise<{
+  db: Database;
+  runId: string;
+  story: StoryRepository;
+}> {
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.recoveryGoals = [];
+    index.endings = [];
+    index.events = [
+      {
+        id: "mist_bell",
+        file: "story/events/mist_bell.json",
+        phaseId: "opening",
+        locationId: "village_gate",
+        requiredFlags: [],
+        actorIds: [],
+        forced: false,
+        blockedGoalTags: [],
+        trigger: { type: "random", weight: 1 },
+      },
+      {
+        id: "crow_shadow",
+        file: "story/events/crow_shadow.json",
+        phaseId: "opening",
+        locationId: "village_gate",
+        requiredFlags: [],
+        actorIds: [],
+        forced: false,
+        blockedGoalTags: [],
+        trigger: { type: "random", weight: 1 },
+      },
+      {
+        id: "hall_only",
+        file: "story/events/missing-hall-only.json",
+        phaseId: "opening",
+        locationId: "ancestral_hall",
+        requiredFlags: [],
+        actorIds: [],
+        forced: false,
+        blockedGoalTags: [],
+        trigger: { type: "random", weight: 10 },
+      },
+    ];
+  });
+  for (const id of ["mist_bell", "crow_shadow"]) {
+    writeFileSync(
+      join(root, `story/events/${id}.json`),
+      JSON.stringify({
+        id,
+        summary: id,
+        actorIds: [],
+        conditions: [],
+        effects: [],
+        narrative: [id],
+      }),
+    );
+  }
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, crypto.randomUUID(), story, seed);
+  return { db, runId: run.id, story };
+}
+
+async function drawRandomSequence(seed: number): Promise<{
+  ids: string[];
+  cursor: number;
+  directorCalls: number;
+}> {
+  const { db, runId, story } = await randomFixture(seed);
+  const ids: string[] = [];
+  let directorCalls = 0;
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    if (request.purpose === "director") {
+      directorCalls += 1;
+      throw new Error("random event reached Director");
+    }
+    return {
+      characterId: (request.input as { character: { id: string } }).character.id,
+    } as T;
+  };
+  for (const requestId of ["random-1", "random-2"]) {
+    const result = await runTurn({
+      db,
+      story,
+      runId,
+      requestId,
+      action: { type: "wait" },
+      model,
+    });
+    for (const event of result.events) {
+      if (event.type === "story.event" && event.source === "event") {
+        ids.push(event.eventId);
+      }
+    }
+  }
+  return {
+    ids,
+    cursor: loadRunRandomState(db, runId).cursor,
+    directorCalls,
+  };
+}
+
+test("persisted uint32 seed and cursor replay weighted random events without Director", async () => {
+  const first = await drawRandomSequence(0);
+  const replay = await drawRandomSequence(0);
+  const different = await drawRandomSequence(0x8000_0000);
+
+  expect(first).toEqual(replay);
+  expect(first.ids).toHaveLength(2);
+  expect(first.cursor).toBe(2);
+  expect(first.directorCalls).toBe(0);
+  expect(different.ids[0]).not.toBe(first.ids[0]);
+});
+
+test("failed and idempotent turns do not consume another random draw", async () => {
+  const { db, runId, story } = await randomFixture(7);
+  const before = authoritativeSnapshot(db);
+
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId,
+      requestId: "random-retry",
+      action: { type: "wait" },
+      model: async <T>() => ({ invented: true }) as T,
+    }),
+  ).rejects.toThrow("NPC_DECISION_INVALID");
+  expect(authoritativeSnapshot(db)).toEqual(before);
+  expect(loadRunRandomState(db, runId).cursor).toBe(0);
+
+  const committed = await runTurn({
+    db,
+    story,
+    runId,
+    requestId: "random-retry",
+    action: { type: "wait" },
+    model: quietModel,
+  });
+  const retry = await runTurn({
+    db,
+    story,
+    runId,
+    requestId: "random-retry",
+    action: { type: "wait" },
+    model: async () => {
+      throw new Error("idempotent retry called model");
+    },
+  });
+
+  expect(retry).toEqual(committed);
+  expect(loadRunRandomState(db, runId).cursor).toBe(1);
+});
+
+test("an older run derives random state read-only and inserts it only on a successful turn", async () => {
+  const { db, runId, story } = await randomFixture(9);
+  db.query("DELETE FROM run_random_state WHERE run_id = ?").run(runId);
+
+  const fallback = loadRunRandomState(db, runId);
+  expect(loadRunRandomState(db, runId)).toEqual(fallback);
+  expect(
+    db
+      .query("SELECT 1 FROM run_random_state WHERE run_id = ?")
+      .get(runId),
+  ).toBeNull();
+
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId,
+      requestId: "old-failed",
+      action: { type: "wait" },
+      model: async () => {
+        throw new Error("offline");
+      },
+    }),
+  ).rejects.toThrow("offline");
+  expect(
+    db
+      .query("SELECT 1 FROM run_random_state WHERE run_id = ?")
+      .get(runId),
+  ).toBeNull();
+
+  await runTurn({
+    db,
+    story,
+    runId,
+    requestId: "old-success",
+    action: { type: "wait" },
+    model: quietModel,
+  });
+  expect(loadRunRandomState(db, runId)).toEqual({
+    seed: fallback.seed,
+    cursor: 1,
+  });
+});
+
+test("development checkpoints cover world and random state without entering repository reads", async () => {
+  const opening = JSON.parse(
+    readFileSync("stories/fixture/checkpoints/opening.json", "utf8"),
+  );
+  const bound = JSON.parse(
+    readFileSync("stories/fixture/checkpoints/culprit-bound.json", "utf8"),
+  );
+  expect(opening).toMatchObject({
+    run: { turn: 0, currentLocationId: "village_gate" },
+    engine: { stagnationCount: 0 },
+    random: { seed: 1, cursor: 0 },
+    characters: { chief: { locationId: "village_gate" } },
+    items: { rope: { holder: { type: "location" } } },
+    discoveries: { beats: [], events: [] },
+  });
+  expect(bound).toMatchObject({
+    run: {
+      turn: 3,
+      currentLocationId: "ancestral_hall",
+      flags: { culprit_bound: true },
+    },
+    engine: {
+      recoveryCounts: { culprit_reaches_victim: 0 },
+    },
+    random: { seed: 1, cursor: 0 },
+    characters: { chief: { locationId: "ancestral_hall" } },
+    items: { rope: { holder: { type: "player", id: "player" } } },
+    discoveries: { beats: ["opening"], events: [] },
+  });
+
+  const story = await StoryRepository.open("stories/fixture");
+  expect(story.readTrace().some((path) => path.startsWith("checkpoints/"))).toBe(
+    false,
+  );
+});
+
+function storyEventIds(result: Awaited<ReturnType<typeof runTurn>>): string[] {
+  const ids: string[] = [];
+  for (const event of result.events) {
+    if (event.type === "story.event" && event.source === "event") {
+      ids.push(event.eventId);
+    }
+  }
+  return ids;
+}
+
+async function fixtureRun(seed = 11) {
+  const story = await StoryRepository.open("stories/fixture");
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, crypto.randomUUID(), story, seed);
+  const observedMemoryOwners: Array<{
+    characterId: string;
+    memoryCharacterIds: string[];
+  }> = [];
+  let directorCalls = 0;
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    if (request.purpose === "director") {
+      directorCalls += 1;
+      const input = request.input as {
+        trigger: string;
+        eligibleEvents: Array<{ id: string; actorIds: string[] }>;
+      };
+      const selected = input.eligibleEvents[0];
+      return {
+        eventIds: selected ? [selected.id] : [],
+        awakenCharacterIds: selected?.actorIds ?? [],
+        reasonCode: input.trigger,
+      } as T;
+    }
+    const input = request.input as {
+      character: { id: string };
+      memories: Array<{ characterId: string }>;
+    };
+    observedMemoryOwners.push({
+      characterId: input.character.id,
+      memoryCharacterIds: input.memories.map(({ characterId }) => characterId),
+    });
+    return { characterId: input.character.id } as T;
+  };
+  return {
+    db,
+    runId: run.id,
+    story,
+    model,
+    observedMemoryOwners,
+    getDirectorCalls: () => directorCalls,
+  };
+}
+
+async function turn(
+  game: Awaited<ReturnType<typeof fixtureRun>>,
+  requestId: string,
+  action: Parameters<typeof runTurn>[0]["action"],
+) {
+  return runTurn({
+    db: game.db,
+    story: game.story,
+    runId: game.runId,
+    requestId,
+    action,
+    model: game.model,
+  });
+}
+
+test("fixture completes the bound counter alternate evidence path through public turns", async () => {
+  const game = await fixtureRun();
+
+  await turn(game, "enter-hall", {
+    type: "move",
+    to: "ancestral_hall",
+  });
+  expect(loadRun(game.db, game.runId)).toMatchObject({
+    turn: 1,
+    currentLocationId: "ancestral_hall",
+    characterLocations: { chief: "ancestral_hall" },
+  });
+
+  await turn(game, "take-rope", { type: "take", itemId: "rope" });
+  expect(loadRun(game.db, game.runId).itemHolders.rope).toEqual({
+    type: "player",
+    id: "player",
+  });
+
+  await turn(game, "bind", {
+    type: "use",
+    itemId: "rope",
+    targetId: "chief",
+  });
+  expect(loadRun(game.db, game.runId).flags).toMatchObject({
+    culprit_bound: true,
+  });
+
+  const power = await turn(game, "power", { type: "wait" });
+  expect(storyEventIds(power)).toEqual(["power_cut_escape"]);
+  expect(loadRun(game.db, game.runId).flags).toMatchObject({
+    culprit_bound: true,
+    power_pending: true,
+  });
+
+  const powerCounter = await turn(game, "counter-power", {
+    type: "use",
+    itemId: "rope",
+    targetId: "chief",
+  });
+  expect(storyEventIds(powerCounter)).toEqual([]);
+  expect(loadRun(game.db, game.runId).flags).toMatchObject({
+    culprit_bound: true,
+    power_pending: false,
+    power_countered: true,
+  });
+
+  const distraction = await turn(game, "distraction", { type: "wait" });
+  expect(storyEventIds(distraction)).toEqual(["accomplice_distraction"]);
+  expect(loadRun(game.db, game.runId).flags).toMatchObject({
+    culprit_bound: true,
+    distraction_pending: true,
+  });
+
+  const distractionCounter = await turn(game, "counter-distraction", {
+    type: "use",
+    itemId: "rope",
+    targetId: "chief",
+  });
+  expect(storyEventIds(distractionCounter)).toEqual([]);
+  expect(loadRun(game.db, game.runId).flags).toMatchObject({
+    culprit_bound: true,
+    distraction_pending: false,
+    distraction_countered: true,
+  });
+
+  const alternate = await turn(game, "alternate", { type: "wait" });
+  expect(storyEventIds(alternate)).toEqual(["culprit_remains_bound"]);
+  expect(loadRun(game.db, game.runId).flags.bound_route_active).toBe(true);
+
+  await turn(game, "take-evidence", {
+    type: "take",
+    itemId: "evidence",
+  });
+  const completed = loadRun(game.db, game.runId);
+  expect(completed.endingId).toBe("truth");
+  expect(completed.itemHolders.evidence).toEqual({
+    type: "player",
+    id: "player",
+  });
+  expect(
+    game.db
+      .query<{ discovery_id: string }, [string]>(
+        "SELECT discovery_id FROM discoveries WHERE run_id = ? AND kind = 'event' ORDER BY rowid",
+      )
+      .all(game.runId)
+      .map(({ discovery_id }) => discovery_id),
+  ).toEqual([
+    "power_cut_escape",
+    "accomplice_distraction",
+    "culprit_remains_bound",
+  ]);
+  expect(
+    game.db
+      .query<{ recovery_counts_json: string }, [string]>(
+        "SELECT recovery_counts_json FROM run_engine_state WHERE run_id = ?",
+      )
+      .get(game.runId),
+  ).toEqual({
+    recovery_counts_json: '{"culprit_reaches_victim":2}',
+  });
+  expect(loadRunRandomState(game.db, game.runId)).toEqual({
+    seed: 11,
+    cursor: 0,
+  });
+  expect(game.getDirectorCalls()).toBe(0);
+  for (const observation of game.observedMemoryOwners) {
+    expect(new Set(observation.memoryCharacterIds)).toEqual(
+      new Set([observation.characterId]),
+    );
+  }
+});
+
+test("uncountered pending escape resolves before Director can preserve the bound route", async () => {
+  const game = await fixtureRun();
+  await turn(game, "enter-hall", {
+    type: "move",
+    to: "ancestral_hall",
+  });
+  await turn(game, "take-rope", { type: "take", itemId: "rope" });
+  await turn(game, "bind", {
+    type: "use",
+    itemId: "rope",
+    targetId: "chief",
+  });
+  expect(storyEventIds(await turn(game, "power", { type: "wait" }))).toEqual([
+    "power_cut_escape",
+  ]);
+
+  const escaped = await turn(game, "ignore-power", { type: "wait" });
+  const run = loadRun(game.db, game.runId);
+  expect(run.flags).toMatchObject({
+    culprit_bound: false,
+    power_pending: false,
+    culprit_escaped: true,
+  });
+  expect(run.characterLocations.chief).toBe("village_gate");
+  expect(storyEventIds(escaped)).not.toContain("culprit_remains_bound");
+  expect(
+    game.db
+      .query(
+        "SELECT 1 FROM discoveries WHERE run_id = ? AND kind = 'event' AND discovery_id = 'culprit_remains_bound'",
+      )
+      .get(game.runId),
+  ).toBeNull();
+  expect(game.getDirectorCalls()).toBe(0);
+});

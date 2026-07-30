@@ -183,7 +183,7 @@ test("renders only server item affordances and targeted-use options", async ({
         ...view,
         scene: {
           ...view.scene,
-          image: "/api/story/assets/fixture.svg",
+          image: "/api/story/assets/village-gate.svg",
         },
         visibleItems: [
           { id: "stone", name: "石头", actions: ["inspect", "take"] },
@@ -529,11 +529,33 @@ test("uses status and alert semantics and keeps every control keyboard reachable
   await expect(page.getByText("回合 1")).toBeVisible();
 });
 
-test("an ending locks ordinary actions and leaves restart available", async ({
+test("completes the authored bound counter evidence path and locks the ending", async ({
   page,
 }) => {
   await page.goto("/");
+  await page.getByRole("button", { name: "前往祠堂" }).click();
+  await page.getByRole("tab", { name: "背包" }).click();
+  await page.getByRole("button", { name: "拾取麻绳" }).click();
+  await page.getByRole("button", { name: "使用麻绳" }).click();
+
+  await page.getByRole("tab", { name: "场景" }).click();
   await page.getByRole("button", { name: "等待" }).click();
+  await expect(page.getByText(/灯火骤灭/)).toBeVisible();
+  await page.getByRole("tab", { name: "背包" }).click();
+  await page.getByRole("button", { name: "使用麻绳" }).click();
+
+  await page.getByRole("tab", { name: "场景" }).click();
+  await page.getByRole("button", { name: "等待" }).click();
+  await expect(page.getByText(/瓦罐碎裂/)).toBeVisible();
+  await page.getByRole("tab", { name: "背包" }).click();
+  await page.getByRole("button", { name: "使用麻绳" }).click();
+
+  await page.getByRole("tab", { name: "场景" }).click();
+  await page.getByRole("button", { name: "等待" }).click();
+  await expect(page.getByText(/绳结依旧牢固/)).toBeVisible();
+  await page.getByRole("tab", { name: "背包" }).click();
+  await page.getByRole("button", { name: "拾取染血账册" }).click();
+  await page.getByRole("tab", { name: "场景" }).click();
 
   await expect(page.getByRole("heading", { name: "雾村真相" })).toBeVisible();
   for (const action of await page.locator("[data-turn-action]").all()) {

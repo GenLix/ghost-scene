@@ -1,0 +1,33 @@
+{
+  "id": "resolve_power_escape",
+  "conditions": [
+    {
+      "type": "flag",
+      "id": "power_pending",
+      "equals": true
+    }
+  ],
+  "effects": [
+    {
+      "type": "set_flag",
+      "id": "power_pending",
+      "value": false
+    },
+    {
+      "type": "set_flag",
+      "id": "culprit_bound",
+      "value": false
+    },
+    {
+      "type": "set_flag",
+      "id": "culprit_escaped",
+      "value": true
+    },
+    {
+      "type": "move_character",
+      "characterId": "chief",
+      "locationId": "village_gate"
+    }
+  ],
+  "narrative": ["你迟疑了一瞬。黑暗中绳索落地，村长撞开侧门逃回雾里。"]
+}

@@ -18,6 +18,7 @@ const coin: ItemDefinition = {
   description: "一枚冰冷的铜钱。",
   initialHolder: { type: "location", id: "village_gate" },
   actions: ["inspect", "take"],
+  useOutcomes: [],
 };
 
 const key: ItemDefinition = {
@@ -27,6 +28,7 @@ const key: ItemDefinition = {
   initialHolder: { type: "player", id: "player" },
   actions: ["inspect", "drop", "use"],
   useTargets: ["chief", "side_door"],
+  useOutcomes: [],
 };
 
 function gateContext(): RuleContext {

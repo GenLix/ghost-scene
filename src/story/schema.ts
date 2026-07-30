@@ -129,6 +129,18 @@ export const ItemSchema = z
     initialHolder: HolderSchema,
     actions: z.array(z.enum(["inspect", "take", "drop", "use"])),
     useTargets: z.array(NonEmptyString).min(1).optional(),
+    useOutcomes: z
+      .array(
+        z
+          .object({
+            targetId: NonEmptyString.optional(),
+            conditions: z.array(ConditionSchema),
+            effects: z.array(EffectSchema),
+            narrative: z.array(NonEmptyString),
+          })
+          .strict(),
+      )
+      .default([]),
   })
   .strict();
 
@@ -231,6 +243,12 @@ const EventIndexEntrySchema = StoryChunkIndexEntrySchema.extend({
         .object({
           type: z.literal("blocked_goal"),
           goalId: NonEmptyString,
+        })
+        .strict(),
+      z
+        .object({
+          type: z.literal("random"),
+          weight: z.number().int().positive(),
         })
         .strict(),
     ])

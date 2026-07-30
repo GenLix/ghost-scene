@@ -214,6 +214,7 @@ async function retrieveWorldSliceWithoutTrace(
   );
   const candidateEvents = input.story.storyIndex.events.filter(
     (entry) =>
+      entry.trigger?.type !== "random" &&
       indexEntryMatches(entry, run) &&
       entry.blockedGoalTags.every((tag) => blockedGoalTags.has(tag)),
   );

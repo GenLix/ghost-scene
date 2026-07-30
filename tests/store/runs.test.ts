@@ -14,6 +14,7 @@ import {
   getOrCreateRun,
   loadCommittedRequest,
   loadRun,
+  loadRunRandomState,
   restartRun,
   type TurnCommitProjection,
 } from "../../src/store/runs";
@@ -27,7 +28,15 @@ async function fixture() {
 
 function childRowCounts(db: Database, runId: string): Record<string, number> {
   return Object.fromEntries(
-    ["characters", "memories", "items", "turn_requests", "discoveries"].map((table) => [
+    [
+      "run_engine_state",
+      "run_random_state",
+      "characters",
+      "memories",
+      "items",
+      "turn_requests",
+      "discoveries",
+    ].map((table) => [
       table,
       Number(
         db
@@ -45,6 +54,7 @@ function tableSnapshot(db: Database): Record<string, unknown[]> {
     [
       "runs",
       "run_engine_state",
+      "run_random_state",
       "characters",
       "memories",
       "memory_tags",
@@ -59,6 +69,7 @@ function tableSnapshot(db: Database): Record<string, unknown[]> {
 }
 
 function baseProjection(
+  db: Database,
   run: Awaited<ReturnType<typeof getOrCreateRun>>,
 ): TurnCommitProjection {
   return {
@@ -67,6 +78,7 @@ function baseProjection(
     flags: {},
     stagnationCount: 0,
     recoveryCounts: {},
+    randomState: loadRunRandomState(db, run.id),
     characters: Object.entries(run.characterLocations).map(
       ([characterId, locationId]) => ({
         characterId,
@@ -97,7 +109,10 @@ test("reuses one active run and seeds compact character state without loading ch
     chief: "village_gate",
     lin_qiu: "village_gate",
   });
-  expect(first.itemHolders).toEqual({});
+  expect(first.itemHolders).toEqual({
+    evidence: { type: "location", id: "ancestral_hall" },
+    rope: { type: "location", id: "ancestral_hall" },
+  });
   expect(
     db
       .query(
@@ -124,6 +139,51 @@ test("reuses one active run and seeds compact character state without loading ch
   ).toEqual({ count: 1 });
 });
 
+test("run random seeds are uint32, explicit only at creation, and restartable", async () => {
+  const { story, db } = await fixture();
+  const run = await getOrCreateRun(db, "seeded", story, 17);
+  expect(loadRunRandomState(db, run.id)).toEqual({ seed: 17, cursor: 0 });
+  expect((await getOrCreateRun(db, "seeded", story, 17)).id).toBe(run.id);
+  await expect(
+    getOrCreateRun(db, "seeded", story, 18),
+  ).rejects.toThrow("RANDOM_SEED_MISMATCH");
+  expect(loadRunRandomState(db, run.id)).toEqual({ seed: 17, cursor: 0 });
+
+  for (const invalid of [-1, 0x1_0000_0000, 1.5]) {
+    await expect(
+      getOrCreateRun(db, `invalid-${invalid}`, story, invalid),
+    ).rejects.toThrow("INVALID_RANDOM_SEED");
+  }
+
+  const replacement = await restartRun(db, "seeded", story, 23);
+  expect(replacement.id).not.toBe(run.id);
+  expect(loadRunRandomState(db, replacement.id)).toEqual({
+    seed: 23,
+    cursor: 0,
+  });
+});
+
+test("a projected turn cannot rewrite its persisted random seed", async () => {
+  const { story, db } = await fixture();
+  const run = await getOrCreateRun(db, "seed-conflict", story, 31);
+  const projection = baseProjection(db, run);
+  projection.randomState = { seed: 32, cursor: 1 };
+  const before = tableSnapshot(db);
+
+  expect(() =>
+    commitTurn(
+      db,
+      run.id,
+      "seed-conflict",
+      0,
+      { turn: 1, narrative: [], events: [] },
+      projection,
+      story,
+    ),
+  ).toThrow("RANDOM_SEED_MISMATCH");
+  expect(tableSnapshot(db)).toEqual(before);
+});
+
 test("loaded SQL world state satisfies character-location and item-holder conditions", async () => {
   const { story, db } = await fixture();
   const run = await getOrCreateRun(db, "install-a", story);
@@ -140,7 +200,9 @@ test("loaded SQL world state satisfies character-location and item-holder condit
     lin_qiu: "village_gate",
   });
   expect(loaded.itemHolders).toEqual({
+    evidence: { type: "location", id: "ancestral_hall" },
     key: { type: "player", id: "player" },
+    rope: { type: "location", id: "ancestral_hall" },
   });
   expect(
     conditionsMatch(loaded, [
@@ -193,7 +255,7 @@ test("restart atomically replaces the run and cascades all old world state", asy
   );
   db.query("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)").run(memoryId, "temporary");
   db.query(
-    "INSERT INTO items (run_id, item_id, holder_type, holder_id, state_json) VALUES (?, 'rope', 'player', 'player', '{}')",
+    "INSERT INTO items (run_id, item_id, holder_type, holder_id, state_json) VALUES (?, 'temporary', 'player', 'player', '{}')",
   ).run(old.id);
   db.query(
     "INSERT INTO turn_requests (run_id, request_id, result_json) VALUES (?, 'old-request', ?)",
@@ -207,6 +269,8 @@ test("restart atomically replaces the run and cascades all old world state", asy
   expect(replacement.id).not.toBe(old.id);
   expect(replacement.turn).toBe(0);
   expect(childRowCounts(db, old.id)).toEqual({
+    run_engine_state: 0,
+    run_random_state: 0,
     characters: 0,
     memories: 0,
     items: 0,
@@ -349,7 +413,7 @@ test("projected commits validate before writing and roll back unknown memory own
   const { story, db } = await fixture();
   const run = await getOrCreateRun(db, "projection", story);
   const result: TurnResult = { turn: 1, narrative: [], events: [] };
-  const projection = baseProjection(run);
+  const projection = baseProjection(db, run);
 
   expect(() =>
     commitTurn(
@@ -479,7 +543,7 @@ test("projected commits reject tampered authored story-event fields before every
         testCase.requestId,
         0,
         { turn: 1, narrative: [], events: [event] },
-        baseProjection(run),
+        baseProjection(db, run),
         story,
       ),
     ).toThrow("INVALID_STORY_EVENT");
@@ -536,7 +600,7 @@ test("projected commits compare database entity sets with the static story autho
         corruption.requestId,
         0,
         { turn: 1, narrative: [], events: [] },
-        baseProjection(corrupted),
+        baseProjection(db, corrupted),
         story,
       ),
     ).toThrow(corruption.expectedError);
@@ -548,7 +612,7 @@ test("projected commits reject orphan and unauthored initial memories atomically
   {
     const { story, db } = await fixture();
     const run = await getOrCreateRun(db, "orphan-memory", story);
-    const projection = baseProjection(run);
+    const projection = baseProjection(db, run);
     projection.memories = [
       {
         id: "orphan-memory",
@@ -593,7 +657,7 @@ test("projected commits reject orphan and unauthored initial memories atomically
     const { story, db } = await fixture();
     const run = await getOrCreateRun(db, "fake-initial-memory", story);
     await story.loadCharacter("lin_qiu");
-    const projection = baseProjection(run);
+    const projection = baseProjection(db, run);
     projection.characters = projection.characters.map((character) =>
       character.characterId === "lin_qiu"
         ? { ...character, initialized: true }

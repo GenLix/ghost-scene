@@ -1,0 +1,33 @@
+{
+  "id": "resolve_distraction_escape",
+  "conditions": [
+    {
+      "type": "flag",
+      "id": "distraction_pending",
+      "equals": true
+    }
+  ],
+  "effects": [
+    {
+      "type": "set_flag",
+      "id": "distraction_pending",
+      "value": false
+    },
+    {
+      "type": "set_flag",
+      "id": "culprit_bound",
+      "value": false
+    },
+    {
+      "type": "set_flag",
+      "id": "culprit_escaped",
+      "value": true
+    },
+    {
+      "type": "move_character",
+      "characterId": "chief",
+      "locationId": "village_gate"
+    }
+  ],
+  "narrative": ["你被屋外的响动引开视线。回头时只剩散开的绳圈，村长已经逃入浓雾。"]
+}

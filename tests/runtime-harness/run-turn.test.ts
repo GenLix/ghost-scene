@@ -26,6 +26,7 @@ function tableSnapshot(db: Database): Record<string, unknown[]> {
     [
       "runs",
       "run_engine_state",
+      "run_random_state",
       "characters",
       "memories",
       "memory_tags",
@@ -59,6 +60,40 @@ function editJson(
   const value = JSON.parse(readFileSync(path, "utf8"));
   edit(value);
   writeFileSync(path, JSON.stringify(value));
+}
+
+function configureSimpleRecovery(root: string): void {
+  const recoveryIds = new Set([
+    "power_cut_escape",
+    "accomplice_distraction",
+    "culprit_remains_bound",
+  ]);
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.endings = [];
+    index.events = index.events
+      .filter((event: any) => recoveryIds.has(event.id))
+      .map((event: any) => {
+        const simplified = {
+          ...event,
+          locationId: "village_gate",
+          forced: false,
+        };
+        delete simplified.trigger;
+        return simplified;
+      });
+  });
+  for (const id of recoveryIds) {
+    editJson(root, `story/events/${id}.json`, (event) => {
+      event.conditions = [
+        {
+          type: "flag",
+          id: "culprit_bound",
+          equals: true,
+        },
+      ];
+    });
+  }
 }
 
 test("invalid action and model failure leave every authoritative table unchanged", async () => {
@@ -211,6 +246,8 @@ test("fixed phone search is local, normalized, bounded, and condition checked", 
   const root = copiedFixture();
   editJson(root, "story/index.json", (index) => {
     index.beats = [];
+    index.events = [];
+    index.recoveryGoals = [];
     index.endings = [];
   });
   const story = await StoryRepository.open(root);
@@ -459,7 +496,11 @@ test("malformed NPC proposal, commit failure, and turn conflict persist no engin
 });
 
 test("blocked-goal recovery attempts advance across turns and use the alternate once", async () => {
-  const { story, db, run } = await fixture();
+  const root = copiedFixture();
+  configureSimpleRecovery(root);
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "simple-recovery", story);
   db.query("UPDATE runs SET flags_json = '{\"culprit_bound\":true}' WHERE id = ?").run(
     run.id,
   );
@@ -514,7 +555,11 @@ test("blocked-goal recovery attempts advance across turns and use the alternate 
 });
 
 test("invalid Director output rolls back projected beats, recovery, initialization, and memories", async () => {
-  const { story, db, run } = await fixture();
+  const root = copiedFixture();
+  configureSimpleRecovery(root);
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "bad-director", story);
   db.query("UPDATE runs SET flags_json = '{\"culprit_bound\":true}' WHERE id = ?").run(
     run.id,
   );
@@ -602,6 +647,8 @@ test("phone search returns no locked or unmatched authored page and never calls 
   });
   editJson(root, "story/index.json", (index) => {
     index.beats = [];
+    index.events = [];
+    index.recoveryGoals = [];
     index.endings = [];
   });
   const story = await StoryRepository.open(root);
@@ -787,7 +834,7 @@ test("conflicting authored mutations fail closed before any model or write", asy
       story,
       runId: run.id,
       requestId: "conflict",
-      action: { type: "wait" },
+      action: { type: "move", to: "ancestral_hall" },
       model: async <T>() => {
         calls += 1;
         return {} as T;
@@ -1142,6 +1189,7 @@ test("all eligible generic forced events fire deterministically without Director
 
 test("insufficient unseen recovery capacity takes the alternate, while repeatable recovery can retry", async () => {
   const insufficientRoot = copiedFixture();
+  configureSimpleRecovery(insufficientRoot);
   editJson(insufficientRoot, "story/index.json", (index) => {
     index.recoveryGoals[0].maxRecoveryAttempts = 3;
   });
@@ -1180,6 +1228,7 @@ test("insufficient unseen recovery capacity takes the alternate, while repeatabl
   );
 
   const repeatRoot = copiedFixture();
+  configureSimpleRecovery(repeatRoot);
   editJson(repeatRoot, "story/index.json", (index) => {
     index.events.find((event: any) => event.id === "power_cut_escape").repeatable =
       true;

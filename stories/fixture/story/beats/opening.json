@@ -3,9 +3,15 @@
   "conditions": [],
   "effects": [
     {
-      "type": "reach_ending",
-      "endingId": "truth"
+      "type": "move_character",
+      "characterId": "chief",
+      "locationId": "ancestral_hall"
+    },
+    {
+      "type": "set_flag",
+      "id": "hall_entered",
+      "value": true
     }
   ],
-  "narrative": ["你在浓雾中抵达村口，祠堂的灯还亮着。"]
+  "narrative": ["你推开祠堂木门，村长紧跟进来，长明灯将两人的影子拉得很长。"]
 }

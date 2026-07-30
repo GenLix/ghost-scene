@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" role="img" aria-labelledby="title">
+  <title id="title">雾村村口</title>
+  <rect width="960" height="540" fill="#172024"/>
+  <circle cx="735" cy="108" r="58" fill="#d9d2b4" opacity=".38"/>
+  <path d="M0 330 Q190 265 390 335 T960 310 V540 H0Z" fill="#27363a"/>
+  <path d="M268 390V176h34v214M658 390V176h34v214M232 176h496v34H232Z" fill="#111719"/>
+  <path d="M315 210h330l-46 42H361Z" fill="#20292b"/>
+  <g fill="#c9d0ca" opacity=".14">
+    <ellipse cx="155" cy="205" rx="220" ry="72"/>
+    <ellipse cx="690" cy="278" rx="310" ry="92"/>
+  </g>
+  <text x="480" y="470" fill="#ece7d8" font-size="44" text-anchor="middle" font-family="serif">雾村 · 村口</text>
+</svg>
