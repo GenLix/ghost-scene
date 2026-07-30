@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { z } from "zod";
 
 import type { RunSnapshot, TurnResult } from "../contracts";
 import type { StoryRepository } from "../story/repository";
@@ -15,8 +16,78 @@ interface RunRow {
   flags_json: string;
 }
 
+const WorldEventSchema = z.discriminatedUnion("type", [
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("player.moved"),
+      actorId: z.literal("player"),
+      from: z.string(),
+      to: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("player.spoke"),
+      actorId: z.literal("player"),
+      characterId: z.string(),
+      text: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("player.waited"),
+      actorId: z.literal("player"),
+      locationId: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("item.changed"),
+      actorId: z.string(),
+      itemId: z.string(),
+      action: z.enum(["take", "drop", "use"]),
+      targetId: z.string().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("phone.used"),
+      actorId: z.literal("player"),
+      action: z.enum(["search", "call", "message"]),
+      target: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("story.event"),
+      eventId: z.string(),
+      actorIds: z.array(z.string()),
+    })
+    .strict(),
+]);
+
+const TurnResultSchema = z
+  .object({
+    turn: z.number().int().nonnegative(),
+    narrative: z.array(z.string()),
+    events: z.array(WorldEventSchema),
+  })
+  .strict();
+
 function requireId(value: string, code: string): void {
   if (value.trim().length === 0) throw new Error(code);
+}
+
+function parseTurnResult(value: unknown): TurnResult {
+  const result = TurnResultSchema.safeParse(value);
+  if (!result.success) throw new Error("INVALID_TURN_RESULT");
+  return result.data;
 }
 
 function snapshot(row: RunRow): RunSnapshot {
@@ -86,9 +157,18 @@ export async function getOrCreateRun(
   return db
     .transaction(() => {
       const existing = db
-        .query<{ id: string }, [string]>("SELECT id FROM runs WHERE installation_id = ?")
+        .query<{ id: string; story_id: string; story_version: string }, [string]>(
+          "SELECT id, story_id, story_version FROM runs WHERE installation_id = ?",
+        )
         .get(installationId);
-      return existing ? loadRun(db, existing.id) : createRun(db, installationId, story);
+      if (!existing) return createRun(db, installationId, story);
+      if (
+        existing.story_id !== story.manifest.id ||
+        existing.story_version !== story.manifest.version
+      ) {
+        throw new Error("STORY_MISMATCH");
+      }
+      return loadRun(db, existing.id);
     })
     .immediate();
 }
@@ -135,16 +215,11 @@ export function loadCommittedRequest(
     )
     .get(runId, requestId);
   if (!row) return undefined;
-  const result = JSON.parse(row.result_json) as TurnResult;
-  if (
-    !Number.isInteger(result.turn) ||
-    !Array.isArray(result.narrative) ||
-    !result.narrative.every((line) => typeof line === "string") ||
-    !Array.isArray(result.events)
-  ) {
+  try {
+    return parseTurnResult(JSON.parse(row.result_json));
+  } catch {
     throw new Error("INVALID_TURN_RESULT");
   }
-  return result;
 }
 
 export function commitTurn(
@@ -157,7 +232,8 @@ export function commitTurn(
   requireId(runId, "RUN_ID_REQUIRED");
   requireId(requestId, "REQUEST_ID_REQUIRED");
   if (!Number.isInteger(expectedTurn) || expectedTurn < 0) throw new Error("INVALID_EXPECTED_TURN");
-  const resultJson = JSON.stringify(result);
+  const parsedResult = parseTurnResult(result);
+  const resultJson = JSON.stringify(parsedResult);
 
   db.transaction(() => {
     if (
@@ -169,7 +245,7 @@ export function commitTurn(
     ) {
       return;
     }
-    if (result.turn !== expectedTurn + 1) throw new Error("RESULT_TURN_MISMATCH");
+    if (parsedResult.turn !== expectedTurn + 1) throw new Error("RESULT_TURN_MISMATCH");
     const update = db
       .query("UPDATE runs SET turn = turn + 1 WHERE id = ? AND turn = ?")
       .run(runId, expectedTurn);

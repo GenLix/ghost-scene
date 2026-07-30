@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import type { TurnResult } from "../../src/contracts";
 import { StoryRepository } from "../../src/story/repository";
@@ -64,6 +67,30 @@ test("reuses one active run and seeds compact character state without loading ch
   expect(
     db.query("SELECT count(*) AS count FROM runs WHERE installation_id = ?").get("install-a"),
   ).toEqual({ count: 1 });
+});
+
+test("refuses to reuse progress from a different story or story version", async () => {
+  const { story, db } = await fixture();
+  const run = await getOrCreateRun(db, "install-a", story);
+  const root = mkdtempSync(join(tmpdir(), "ghost-store-story-"));
+  cpSync("stories/fixture", root, { recursive: true });
+  const manifestPath = join(root, "manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+
+  manifest.version = "2";
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  await expect(
+    getOrCreateRun(db, "install-a", await StoryRepository.open(root)),
+  ).rejects.toThrow("STORY_MISMATCH");
+
+  manifest.version = "1";
+  manifest.id = "other-story";
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  await expect(
+    getOrCreateRun(db, "install-a", await StoryRepository.open(root)),
+  ).rejects.toThrow("STORY_MISMATCH");
+
+  expect(loadRun(db, run.id)).toEqual(run);
 });
 
 test("restart atomically replaces the run and cascades all old world state", async () => {
@@ -145,4 +172,31 @@ test("turn conflicts roll back without writing a request", async () => {
   ).toThrow("TURN_CONFLICT");
   expect(loadRun(db, run.id).turn).toBe(0);
   expect(loadCommittedRequest(db, run.id, "stale")).toBeUndefined();
+});
+
+test("invalid event payloads never advance or persist a turn", async () => {
+  const { story, db } = await fixture();
+  const run = await getOrCreateRun(db, "install-a", story);
+
+  expect(() =>
+    commitTurn(db, run.id, "invalid", 0, {
+      turn: 1,
+      narrative: [],
+      events: [null],
+    } as unknown as TurnResult),
+  ).toThrow("INVALID_TURN_RESULT");
+  expect(loadRun(db, run.id).turn).toBe(0);
+  expect(loadCommittedRequest(db, run.id, "invalid")).toBeUndefined();
+});
+
+test("malformed stored request JSON throws the stable validation error", async () => {
+  const { story, db } = await fixture();
+  const run = await getOrCreateRun(db, "install-a", story);
+  db.run("PRAGMA ignore_check_constraints = ON");
+  db.query(
+    "INSERT INTO turn_requests (run_id, request_id, result_json) VALUES (?, 'corrupt', '{')",
+  ).run(run.id);
+  db.run("PRAGMA ignore_check_constraints = OFF");
+
+  expect(() => loadCommittedRequest(db, run.id, "corrupt")).toThrow("INVALID_TURN_RESULT");
 });
