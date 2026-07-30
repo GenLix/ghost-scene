@@ -161,11 +161,13 @@ async function inspectManifest(root: string, add: AddDiagnostic): Promise<Manife
       "manifest.json#capabilities/phone/index",
       "disabled phone capability must not reference an index",
     );
+    const recoveredPhone = { ...phone };
+    delete recoveredPhone.index;
     candidate = {
       ...rawRecord,
       capabilities: {
         ...capabilities,
-        phone: { enabled: false },
+        phone: recoveredPhone,
       },
     };
   }
@@ -476,14 +478,21 @@ function validateEndings(
     const dependenciesReachable =
       ending.requiresBeatIds.length > 0 &&
       ending.requiresBeatIds.every((id) => reachable.has(id));
-    const reachedByRequiredBeat = beats.some(
-      ({ entry, value }) =>
-        reachable.has(entry.id) &&
-        ending.requiresBeatIds.includes(entry.id) &&
-        value.effects.some(
+    const reachedByRequiredBeat = beats.some(({ entry, value }) => {
+      if (
+        !reachable.has(entry.id) ||
+        !ending.requiresBeatIds.includes(entry.id) ||
+        !value.effects.some(
           (effect) => effect.type === "reach_ending" && effect.endingId === ending.id,
-        ),
-    );
+        )
+      ) {
+        return false;
+      }
+      const predecessors = predecessorsOf(entry.id, storyIndex);
+      return ending.requiresBeatIds.every(
+        (id) => id === entry.id || predecessors.has(id),
+      );
+    });
     if (!dependenciesReachable || !reachedByRequiredBeat) {
       add(
         "UNREACHABLE_ENDING",
@@ -495,6 +504,21 @@ function validateEndings(
   if (storyIndex.endings.length === 0) {
     add("UNREACHABLE_ENDING", "story/index.json#endings", "story has no reachable ending");
   }
+}
+
+function predecessorsOf(beatId: string, storyIndex: StoryIndex): Set<string> {
+  const predecessors = new Set<string>();
+  const pending = [
+    ...(storyIndex.beats.find((entry) => entry.id === beatId)?.requiresBeatIds ?? []),
+  ];
+  while (pending.length > 0) {
+    const id = pending.pop();
+    if (id === undefined || predecessors.has(id)) continue;
+    predecessors.add(id);
+    const dependency = storyIndex.beats.find((entry) => entry.id === id);
+    if (dependency) pending.push(...dependency.requiresBeatIds);
+  }
+  return predecessors;
 }
 
 function validateDuplicateIds(

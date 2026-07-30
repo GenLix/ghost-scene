@@ -19,6 +19,32 @@ function writeJson(path: string, value: unknown): void {
   writeFileSync(path, JSON.stringify(value));
 }
 
+function configureTwoBeatEnding(root: string, trigger: "opening" | "after"): void {
+  const storyIndexPath = join(root, "story/index.json");
+  const storyIndex = readJson(storyIndexPath);
+  storyIndex.beats.push({
+    id: "after",
+    file: "story/beats/after.json",
+    phaseId: "opening",
+    requiresBeatIds: ["opening"],
+    requiredFlags: [],
+  });
+  storyIndex.endings[0].requiresBeatIds = ["opening", "after"];
+  writeJson(storyIndexPath, storyIndex);
+
+  const openingPath = join(root, "story/beats/opening.json");
+  const opening = readJson(openingPath);
+  opening.effects =
+    trigger === "opening" ? [{ type: "reach_ending", endingId: "truth" }] : [];
+  writeJson(openingPath, opening);
+  writeJson(join(root, "story/beats/after.json"), {
+    id: "after",
+    conditions: [],
+    effects: trigger === "after" ? [{ type: "reach_ending", endingId: "truth" }] : [],
+    narrative: ["之后。"],
+  });
+}
+
 test("fixture story has no diagnostics", async () => {
   expect(await validateStory("stories/fixture")).toEqual([]);
 });
@@ -68,6 +94,22 @@ test("a beat dependency cycle is structurally unreachable", async () => {
   writeJson(storyIndexPath, storyIndex);
 
   expect((await validateStory(root)).map(({ code }) => code)).toContain("UNREACHABLE_ENDING");
+});
+
+test("an ending cannot fire before a later required beat completes", async () => {
+  const root = copyFixture();
+  configureTwoBeatEnding(root, "opening");
+
+  expect((await validateStory(root)).map(({ code }) => code)).toContain("UNREACHABLE_ENDING");
+});
+
+test("an ending can fire from a required beat after all predecessors complete", async () => {
+  const root = copyFixture();
+  configureTwoBeatEnding(root, "after");
+
+  expect((await validateStory(root)).map(({ code }) => code)).not.toContain(
+    "UNREACHABLE_ENDING",
+  );
 });
 
 test("reports all broken indexed references without stopping", async () => {
@@ -148,6 +190,23 @@ test("rejects a phone index reference when phone is disabled", async () => {
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   expect((await validateStory(root)).map(({ code }) => code)).toContain("PHONE_DISABLED_REFERENCE");
+});
+
+test("disabled-phone recovery preserves unrelated strict-schema errors", async () => {
+  const root = copyFixture();
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.capabilities.phone = {
+    enabled: false,
+    index: "phone/index.json",
+    unexpected: true,
+  };
+  writeJson(manifestPath, manifest);
+
+  expect((await validateStory(root)).map(({ code }) => code)).toEqual([
+    "INVALID_STORY",
+    "PHONE_DISABLED_REFERENCE",
+  ]);
 });
 
 test("invalid startup indexes and a disabled-phone reference aggregate independently", async () => {
