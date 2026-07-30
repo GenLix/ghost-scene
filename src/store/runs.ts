@@ -38,6 +38,14 @@ const WorldEventSchema = z.discriminatedUnion("type", [
   z
     .object({
       id: z.string(),
+      type: z.literal("player.inspected"),
+      actorId: z.literal("player"),
+      targetId: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
       type: z.literal("player.waited"),
       actorId: z.literal("player"),
       locationId: z.string(),
@@ -60,6 +68,7 @@ const WorldEventSchema = z.discriminatedUnion("type", [
       actorId: z.literal("player"),
       action: z.enum(["search", "call", "message"]),
       target: z.string(),
+      text: z.string().optional(),
     })
     .strict(),
   z

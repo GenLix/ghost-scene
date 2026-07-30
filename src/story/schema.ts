@@ -105,6 +105,7 @@ export const ItemSchema = z
     description: NonEmptyString,
     initialHolder: HolderSchema,
     actions: z.array(z.enum(["inspect", "take", "drop", "use"])),
+    useTargets: z.array(NonEmptyString).min(1).optional(),
   })
   .strict();
 
