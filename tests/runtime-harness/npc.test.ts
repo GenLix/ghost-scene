@@ -26,6 +26,21 @@ function setFetch(
   globalThis.fetch = handler as unknown as typeof fetch;
 }
 
+function importCaller(baseUrl: string, script = "await import('./src/ai/call-json.ts')") {
+  return Bun.spawnSync([process.execPath, "-e", script], {
+    cwd: process.cwd(),
+    env: {
+      PATH: process.env.PATH ?? "",
+      LLM_BASE_URL: baseUrl,
+      LLM_API_KEY: "child-key",
+      LLM_MODEL: "child-model",
+      LLM_TIMEOUT_MS: "1000",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+}
+
 beforeAll(async () => {
   process.env.LLM_BASE_URL = "https://model.example/v1/";
   process.env.LLM_API_KEY = "test-secret-key";
@@ -316,26 +331,78 @@ test("callJson turns configured timeout and transport failures into stable error
   ).rejects.toThrow(/^MODEL_REQUEST_FAILED$/);
 });
 
-test("callJson rejects invalid environment at module initialization", () => {
-  const child = Bun.spawnSync(
-    [
-      process.execPath,
-      "-e",
-      "await import('./src/ai/call-json.ts')",
-    ],
-    {
-      cwd: process.cwd(),
-      env: {
-        PATH: process.env.PATH ?? "",
-        LLM_BASE_URL: "not-a-url",
-        LLM_API_KEY: "",
-        LLM_MODEL: "",
-        LLM_TIMEOUT_MS: "0",
-      },
-      stderr: "pipe",
-    },
+test("callJson rejects unsafe base URLs at module initialization", () => {
+  for (const baseUrl of [
+    "not-a-url",
+    "ftp://model.example/v1",
+    "https://model.example/v1?tenant=secret",
+    "https://model.example/v1#fragment",
+    "https://user:password@model.example/v1",
+  ]) {
+    const child = importCaller(baseUrl);
+    expect(child.exitCode).not.toBe(0);
+    expect(child.stderr.toString()).toContain("MODEL_CONFIG_INVALID");
+    expect(child.stderr.toString()).not.toContain("child-key");
+    expect(child.stderr.toString()).not.toContain("tenant=secret");
+  }
+});
+
+test("callJson preserves the base path with or without its trailing slash", () => {
+  const script = [
+    "globalThis.fetch = async (input) => {",
+    "  process.stdout.write(String(input));",
+    "  return Response.json({ choices: [{ message: { content: '{\"answer\":\"ok\"}' } }] });",
+    "};",
+    "const { z } = await import('zod');",
+    "const { callJson } = await import('./src/ai/call-json.ts');",
+    "await callJson({ purpose: 'npc', system: 'JSON', input: {}, schema: z.object({ answer: z.literal('ok') }).strict() });",
+  ].join("\n");
+  for (const baseUrl of [
+    "https://model.example/v1",
+    "https://model.example/v1/",
+  ]) {
+    const child = importCaller(baseUrl, script);
+    expect(child.exitCode).toBe(0);
+    expect(child.stdout.toString()).toBe(
+      "https://model.example/v1/chat/completions",
+    );
+  }
+});
+
+test("callJson rejects oversized declared and chunked response bodies", async () => {
+  const request = {
+    purpose: "npc" as const,
+    system: "Return JSON.",
+    input: {},
+    schema: z.object({}).strict(),
+  };
+
+  setFetch(async () =>
+    new Response("{}", {
+      headers: { "content-length": String(1_048_577) },
+    }),
   );
-  expect(child.exitCode).not.toBe(0);
-  expect(child.stderr.toString()).toContain("MODEL_CONFIG_INVALID");
-  expect(child.stderr.toString()).not.toContain("test-secret-key");
+  await expect(callJson(request)).rejects.toThrow(
+    /^LLM_RESPONSE_TOO_LARGE$/,
+  );
+
+  let cancelled = false;
+  setFetch(
+    async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(600_000));
+            controller.enqueue(new Uint8Array(600_000));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+      ),
+  );
+  await expect(callJson(request)).rejects.toThrow(
+    /^LLM_RESPONSE_TOO_LARGE$/,
+  );
+  expect(cancelled).toBe(true);
 });
