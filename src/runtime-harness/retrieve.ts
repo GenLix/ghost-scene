@@ -151,6 +151,15 @@ function characterState(db: Database, runId: string, characterId: string): Chara
 export async function retrieveWorldSlice(
   input: RetrieveWorldSliceInput,
 ): Promise<WorldSlice> {
+  const { value, reads } = await input.story.captureReads(() =>
+    retrieveWorldSliceWithoutTrace(input),
+  );
+  return { ...value, storyReads: reads };
+}
+
+async function retrieveWorldSliceWithoutTrace(
+  input: RetrieveWorldSliceInput,
+): Promise<Omit<WorldSlice, "storyReads">> {
   const run = loadRun(input.db, input.runId);
   if (
     run.storyId !== input.story.manifest.id ||
@@ -207,7 +216,6 @@ export async function retrieveWorldSlice(
     return { id: adjacent.id, name: adjacent.name };
   });
 
-  const traceStart = input.story.readTrace().length;
   const location = await input.story.loadLocation(run.currentLocationId);
   if (location.id !== run.currentLocationId) throw new Error("LOCATION_STORY_MISMATCH");
 
@@ -262,6 +270,5 @@ export async function retrieveWorldSlice(
     characters,
     candidateBeatIds,
     candidateEventIds,
-    storyReads: input.story.readTrace().slice(traceStart),
   };
 }

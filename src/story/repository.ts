@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { realpath } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 
@@ -31,7 +32,10 @@ import { readStoryJson } from "./read";
 
 export class StoryRepository {
   private readonly cache = new Map<string, unknown>();
-  private readonly reads: string[] = [];
+  private readonly inflight = new Map<string, Promise<unknown>>();
+  private readonly readCapture = new AsyncLocalStorage<Array<{ order: number; path: string }>>();
+  private readonly reads: Array<{ order: number; path: string }> = [];
+  private nextReadOrder = 0;
 
   private constructor(private readonly root: string) {}
 
@@ -61,7 +65,15 @@ export class StoryRepository {
   }
 
   readTrace(): string[] {
-    return [...this.reads];
+    return this.paths(this.reads);
+  }
+
+  async captureReads<T>(
+    operation: () => Promise<T>,
+  ): Promise<{ value: T; reads: string[] }> {
+    const captured: Array<{ order: number; path: string }> = [];
+    const value = await this.readCapture.run(captured, operation);
+    return { value, reads: this.paths(captured) };
   }
 
   loadLocation(id: string): Promise<LocationDefinition> {
@@ -111,7 +123,9 @@ export class StoryRepository {
     }
     const file = Bun.file(resolvedAsset);
     this.cache.set(path, file);
-    this.reads.push(path);
+    const entry = { order: this.nextReadOrder++, path };
+    this.reads.push(entry);
+    this.readCapture.getStore()?.push(entry);
     return file;
   }
 
@@ -130,9 +144,26 @@ export class StoryRepository {
   private async read<T>(relative: string, schema: z.ZodType<T>): Promise<T> {
     const cached = this.cache.get(relative);
     if (cached) return cached as T;
-    const parsed = await readStoryJson(this.root, relative, schema);
-    this.cache.set(relative, parsed);
-    this.reads.push(relative);
-    return parsed;
+    const pending = this.inflight.get(relative);
+    if (pending) return pending as Promise<T>;
+
+    const entry = { order: this.nextReadOrder++, path: relative };
+    const captured = this.readCapture.getStore();
+    const read = readStoryJson(this.root, relative, schema)
+      .then((parsed) => {
+        this.cache.set(relative, parsed);
+        this.reads.push(entry);
+        captured?.push(entry);
+        return parsed;
+      })
+      .finally(() => {
+        this.inflight.delete(relative);
+      });
+    this.inflight.set(relative, read);
+    return read;
+  }
+
+  private paths(entries: Array<{ order: number; path: string }>): string[] {
+    return [...entries].sort((left, right) => left.order - right.order).map(({ path }) => path);
   }
 }

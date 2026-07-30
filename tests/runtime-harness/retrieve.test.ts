@@ -254,3 +254,47 @@ test("retrieval fails closed before loading chunks for story mismatch or unknown
   ).rejects.toThrow("UNKNOWN_CHARACTER");
   expect(corruptStory.readTrace()).toEqual(corruptTrace);
 });
+
+test("concurrent retrievals share physical reads without mixing request traces", async () => {
+  const story = await StoryRepository.open("stories/fixture");
+  const leftDb = openDatabase(":memory:");
+  const rightDb = openDatabase(":memory:");
+  const leftRun = await getOrCreateRun(leftDb, "install-left", story);
+  const rightRun = await getOrCreateRun(rightDb, "install-right", story);
+  leftDb
+    .query(
+      "UPDATE characters SET location_id = 'ancestral_hall' WHERE run_id = ? AND character_id = 'chief'",
+    )
+    .run(leftRun.id);
+  rightDb
+    .query(
+      "UPDATE characters SET location_id = 'ancestral_hall' WHERE run_id = ? AND character_id = 'lin_qiu'",
+    )
+    .run(rightRun.id);
+
+  const [left, right] = await Promise.all([
+    retrieveWorldSlice({
+      db: leftDb,
+      story,
+      runId: leftRun.id,
+      action: { type: "wait" },
+    }),
+    retrieveWorldSlice({
+      db: rightDb,
+      story,
+      runId: rightRun.id,
+      action: { type: "wait" },
+    }),
+  ]);
+
+  expect(left.storyReads).toEqual([
+    "world/village_gate.json",
+    "characters/lin_qiu.json",
+  ]);
+  expect(right.storyReads).toEqual(["characters/chief.json"]);
+  expect(story.readTrace().slice(4)).toEqual([
+    "world/village_gate.json",
+    "characters/lin_qiu.json",
+    "characters/chief.json",
+  ]);
+});

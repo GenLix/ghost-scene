@@ -67,3 +67,22 @@ test("items and allowlisted assets load lazily through the repository", async ()
   await expect(story.loadAsset("../manifest.json")).rejects.toThrow("INVALID_ASSET_PATH");
   await expect(story.loadAsset("assets/unlisted.svg")).rejects.toThrow("UNKNOWN_ASSET");
 });
+
+test("a rejected shared read is removed so the corrected file can be retried", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ghost-story-retry-"));
+  cpSync("stories/fixture", root, { recursive: true });
+  const characterPath = join(root, "characters/chief.json");
+  const validCharacter = readFileSync(characterPath, "utf8");
+  writeFileSync(characterPath, "{");
+  const story = await StoryRepository.open(root);
+
+  const failures = await Promise.allSettled([
+    story.loadCharacter("chief"),
+    story.loadCharacter("chief"),
+  ]);
+  expect(failures.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+
+  writeFileSync(characterPath, validCharacter);
+  await expect(story.loadCharacter("chief")).resolves.toMatchObject({ id: "chief" });
+  expect(story.readTrace().filter((path) => path === "characters/chief.json")).toHaveLength(1);
+});
