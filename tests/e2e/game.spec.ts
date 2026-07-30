@@ -71,8 +71,37 @@ test("retries a lost committed response with the exact same envelope", async ({
   });
   await page.goto("/");
 
+  await page.getByRole("button", { name: "与村长交谈" }).click();
+  await page.getByRole("textbox", { name: "对村长说" }).fill("继续开门");
   await page.getByRole("button", { name: "等待" }).click();
   await expect(page.getByRole("alert")).toBeVisible();
+
+  for (const action of [
+    page.getByRole("button", { name: "前往祠堂" }),
+    page.getByRole("button", { name: "等待" }),
+    page.getByRole("button", { name: "与村长交谈" }),
+    page.getByRole("button", { name: "发送给村长" }),
+  ]) {
+    await expect(action).toBeDisabled();
+  }
+  for (const action of [
+    page.getByRole("button", { name: "前往祠堂" }),
+    page.getByRole("button", { name: "等待" }),
+    page.getByRole("button", { name: "发送给村长" }),
+  ]) {
+    await action.evaluate((button) => {
+      (button as HTMLButtonElement).disabled = false;
+      (button as HTMLButtonElement).click();
+    });
+  }
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      ),
+  );
+  expect(envelopes).toHaveLength(1);
+
   await page.getByRole("button", { name: "重试" }).click();
 
   await expect(page.getByText("回合 1")).toBeVisible();
@@ -152,6 +181,10 @@ test("renders only server item affordances and targeted-use options", async ({
       response,
       json: {
         ...view,
+        scene: {
+          ...view.scene,
+          image: "/api/story/assets/fixture.svg",
+        },
         visibleItems: [
           { id: "stone", name: "石头", actions: ["inspect", "take"] },
           { id: "sealed", name: "封条", actions: ["inspect"] },
@@ -170,6 +203,7 @@ test("renders only server item affordances and targeted-use options", async ({
   });
   await page.goto("/");
 
+  await expect(page.getByRole("img", { name: "村口" })).toBeVisible();
   await expect(page.getByRole("button", { name: "查看村口" })).toBeVisible();
   await expect(page.getByRole("button", { name: "查看石头" })).toBeVisible();
   await expect(page.getByRole("button", { name: "拾取石头" })).toBeVisible();

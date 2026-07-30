@@ -56,7 +56,13 @@ export function App({ api }: { api: GameApi }) {
   }, [view]);
 
   async function submitEnvelope(envelope: TurnEnvelope): Promise<void> {
-    if (locked.current || view?.ending) return;
+    if (
+      locked.current ||
+      view?.ending ||
+      (retry !== undefined && retry.requestId !== envelope.requestId)
+    ) {
+      return;
+    }
     locked.current = true;
     setBusy(true);
     setError(undefined);
@@ -74,6 +80,7 @@ export function App({ api }: { api: GameApi }) {
   }
 
   function submit(action: PlayerAction): void {
+    if (locked.current || retry || view?.ending) return;
     void submitEnvelope(api.envelope(action));
   }
 
@@ -115,7 +122,7 @@ export function App({ api }: { api: GameApi }) {
   const selected = view.presentCharacters.find(
     ({ id }) => id === talkingTo,
   );
-  const ordinaryDisabled = busy || Boolean(view.ending);
+  const ordinaryDisabled = busy || retry !== undefined || Boolean(view.ending);
   const inspect = (targetId: string) =>
     submit({ type: "inspect", targetId });
   const talk = (event: FormEvent) => {
@@ -153,7 +160,11 @@ export function App({ api }: { api: GameApi }) {
 
       <section className="scene-panel" aria-labelledby="scene-title">
         {view.scene.image && (
-          <img src={view.scene.image} alt="" className="scene-image" />
+          <img
+            src={view.scene.image}
+            alt={view.scene.name}
+            className="scene-image"
+          />
         )}
         <h1 id="scene-title" ref={sceneHeading} tabIndex={-1}>
           {view.scene.name}
