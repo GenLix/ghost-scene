@@ -14,5 +14,5 @@
     }
   },
   "itemsFile": "items.json",
-  "assets": []
+  "assets": ["assets/fixture.svg"]
 }

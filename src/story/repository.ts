@@ -1,4 +1,5 @@
-import { join } from "node:path";
+import { realpath } from "node:fs/promises";
+import { join, relative, resolve, sep } from "node:path";
 
 import type { z } from "zod";
 
@@ -7,6 +8,7 @@ import {
   CharacterIndexSchema,
   CharacterSchema,
   EventSchema,
+  ItemsSchema,
   LocationSchema,
   ManifestSchema,
   PhoneIndexSchema,
@@ -17,6 +19,7 @@ import {
   type CharacterDefinition,
   type CharacterIndex,
   type EventDefinition,
+  type ItemDefinition,
   type LocationDefinition,
   type Manifest,
   type PhoneIndex,
@@ -76,6 +79,10 @@ export class StoryRepository {
     return this.read(this.find(this.storyIndex.events, id, "event").file, EventSchema);
   }
 
+  loadItems(): Promise<ItemDefinition[]> {
+    return this.read(this.manifest.itemsFile, ItemsSchema);
+  }
+
   async loadPhoneIndex(): Promise<PhoneIndex> {
     if (!this.manifest.capabilities.phone.enabled) throw new Error("PHONE_DISABLED");
     return this.read(this.manifest.capabilities.phone.index, PhoneIndexSchema);
@@ -84,6 +91,27 @@ export class StoryRepository {
   async loadPhonePage(id: string): Promise<PhonePage> {
     const index = await this.loadPhoneIndex();
     return this.read(this.find(index.pages, id, "phone page").file, PhonePageSchema);
+  }
+
+  async loadAsset(path: string): Promise<Blob> {
+    const root = resolve(this.root);
+    const assetsRoot = resolve(root, "assets");
+    const absolute = resolve(root, path);
+    if (relative(root, absolute) !== path || !absolute.startsWith(`${assetsRoot}${sep}`)) {
+      throw new Error(`INVALID_ASSET_PATH: ${path}`);
+    }
+    if (!this.manifest.assets.includes(path)) throw new Error(`UNKNOWN_ASSET: ${path}`);
+    const cached = this.cache.get(path);
+    if (cached) return cached as Blob;
+    const resolvedAssetsRoot = await realpath(assetsRoot);
+    const resolvedAsset = await realpath(absolute);
+    if (!resolvedAsset.startsWith(`${resolvedAssetsRoot}${sep}`)) {
+      throw new Error(`INVALID_ASSET_PATH: ${path}`);
+    }
+    const file = Bun.file(resolvedAsset);
+    this.cache.set(path, file);
+    this.reads.push(path);
+    return file;
   }
 
   private find<T extends { id: string }>(entries: T[], id: string, kind: string): T {

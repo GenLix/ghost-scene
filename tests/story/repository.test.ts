@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { StoryRepository } from "../../src/story/repository";
 
@@ -27,4 +30,40 @@ test("entity loaders resolve indexed chunks once", async () => {
 
   expect(story.readTrace().filter((path) => path.endsWith("village_gate.json"))).toHaveLength(1);
   expect(story.readTrace().some((path) => path.startsWith("phone/"))).toBe(false);
+});
+
+test("enabled phone content loads its index and page on demand", async () => {
+  const story = await StoryRepository.open("stories/fixture");
+
+  expect((await story.loadPhoneIndex()).browser).toBe(true);
+  expect((await story.loadPhonePage("missing_person")).title).toBe("失踪人口档案");
+  expect(story.readTrace().filter((path) => path === "phone/index.json")).toHaveLength(1);
+});
+
+test("disabled phone capability needs no index", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ghost-phone-disabled-"));
+  cpSync("stories/fixture", root, { recursive: true });
+  const manifestPath = join(root, "manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  manifest.capabilities.phone = { enabled: false };
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+
+  const story = await StoryRepository.open(root);
+  expect(story.manifest.capabilities.phone).toEqual({ enabled: false });
+  await expect(story.loadPhoneIndex()).rejects.toThrow("PHONE_DISABLED");
+  expect(story.readTrace().some((path) => path.startsWith("phone/"))).toBe(false);
+});
+
+test("items and allowlisted assets load lazily through the repository", async () => {
+  const story = await StoryRepository.open("stories/fixture");
+  expect(story.readTrace().some((path) => path === "items.json")).toBe(false);
+  expect(story.readTrace().some((path) => path.startsWith("assets/"))).toBe(false);
+
+  expect(await story.loadItems()).toEqual([]);
+  expect(await (await story.loadAsset("assets/fixture.svg")).text()).toContain("<svg");
+  await story.loadItems();
+  expect(story.readTrace().filter((path) => path === "items.json")).toHaveLength(1);
+
+  await expect(story.loadAsset("../manifest.json")).rejects.toThrow("INVALID_ASSET_PATH");
+  await expect(story.loadAsset("assets/unlisted.svg")).rejects.toThrow("UNKNOWN_ASSET");
 });

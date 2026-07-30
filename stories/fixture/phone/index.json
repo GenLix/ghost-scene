@@ -1,0 +1,21 @@
+{
+  "browser": true,
+  "contacts": [
+    {
+      "id": "lin_qiu",
+      "name": "林秋",
+      "callable": true,
+      "messageable": true
+    }
+  ],
+  "pages": [
+    {
+      "id": "missing_person",
+      "file": "phone/pages/missing_person.json",
+      "title": "失踪人口档案",
+      "snippet": "一份没有结案的旧档案。",
+      "keywords": ["失踪", "祠堂"],
+      "conditions": []
+    }
+  ]
+}

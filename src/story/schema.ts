@@ -66,12 +66,10 @@ export const CharacterSchema = z
   })
   .strict();
 
-const PhoneCapabilitySchema = z
-  .object({
-    enabled: z.boolean(),
-    index: NonEmptyString,
-  })
-  .strict();
+const PhoneCapabilitySchema = z.discriminatedUnion("enabled", [
+  z.object({ enabled: z.literal(false) }).strict(),
+  z.object({ enabled: z.literal(true), index: NonEmptyString }).strict(),
+]);
 
 export const ManifestSchema = z
   .object({
