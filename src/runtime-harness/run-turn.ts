@@ -1016,10 +1016,14 @@ async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
   }
   for (const decision of decisions) {
     if (decision.speech) {
+      const isPhoneTarget =
+        (action.type === "phone.call" ||
+          action.type === "phone.message") &&
+        decision.characterId === action.characterId;
       const channel =
-        action.type === "phone.call"
+        isPhoneTarget && action.type === "phone.call"
           ? "phone.call"
-          : action.type === "phone.message"
+          : isPhoneTarget && action.type === "phone.message"
             ? "phone.message"
             : "local";
       const event: WorldEvent = {
@@ -1040,10 +1044,19 @@ async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
       );
     }
     if (decision.belief) {
+      const cause = [...stagedMemories]
+        .reverse()
+        .find(
+          (memory) =>
+            memory.characterId === decision.characterId &&
+            memory.turn === run.turn + 1 &&
+            events.some(({ id }) => id === memory.eventId),
+        );
+      if (!cause) throw new Error("NPC_DECISION_WITHOUT_PERCEPTION");
       stagedMemories.push({
         id: `${run.id}:${run.turn + 1}:belief:${decision.characterId}`,
         characterId: decision.characterId,
-        eventId: `${run.id}:${run.turn + 1}:belief`,
+        eventId: cause.eventId,
         kind: "experienced",
         turn: run.turn + 1,
         locationId: world.run.characterLocations[decision.characterId]!,

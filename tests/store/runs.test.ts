@@ -40,6 +40,51 @@ function childRowCounts(db: Database, runId: string): Record<string, number> {
   );
 }
 
+function tableSnapshot(db: Database): Record<string, unknown[]> {
+  return Object.fromEntries(
+    [
+      "runs",
+      "run_engine_state",
+      "characters",
+      "memories",
+      "memory_tags",
+      "items",
+      "turn_requests",
+      "discoveries",
+    ].map((table) => [
+      table,
+      db.query(`SELECT * FROM ${table} ORDER BY rowid`).all(),
+    ]),
+  );
+}
+
+function baseProjection(
+  run: Awaited<ReturnType<typeof getOrCreateRun>>,
+): TurnCommitProjection {
+  return {
+    currentLocationId: run.currentLocationId,
+    phaseId: run.phaseId,
+    flags: {},
+    stagnationCount: 0,
+    recoveryCounts: {},
+    characters: Object.entries(run.characterLocations).map(
+      ([characterId, locationId]) => ({
+        characterId,
+        locationId,
+        values: {},
+        initialized: false,
+      }),
+    ),
+    items: Object.entries(run.itemHolders).map(([itemId, holder]) => ({
+      itemId,
+      holder,
+      state: {},
+    })),
+    discoveries: [],
+    memories: [],
+  };
+}
+
 test("reuses one active run and seeds compact character state without loading chunks", async () => {
   const { story, db } = await fixture();
   const traceBefore = story.readTrace();
@@ -301,24 +346,7 @@ test("projected commits validate before writing and roll back unknown memory own
   const { story, db } = await fixture();
   const run = await getOrCreateRun(db, "projection", story);
   const result: TurnResult = { turn: 1, narrative: [], events: [] };
-  const baseProjection: TurnCommitProjection = {
-    currentLocationId: run.currentLocationId,
-    phaseId: run.phaseId,
-    flags: {},
-    stagnationCount: 0,
-    recoveryCounts: {},
-    characters: Object.entries(run.characterLocations).map(
-      ([characterId, locationId]) => ({
-        characterId,
-        locationId,
-        values: {},
-        initialized: false,
-      }),
-    ),
-    items: [],
-    discoveries: [],
-    memories: [],
-  };
+  const projection = baseProjection(run);
 
   expect(() =>
     commitTurn(
@@ -327,7 +355,7 @@ test("projected commits validate before writing and roll back unknown memory own
       "invalid-projection",
       0,
       result,
-      { ...baseProjection, stagnationCount: -1 },
+      { ...projection, stagnationCount: -1 },
       story,
     ),
   ).toThrow("INVALID_TURN_PROJECTION");
@@ -335,7 +363,7 @@ test("projected commits validate before writing and roll back unknown memory own
 
   expect(() =>
     commitTurn(db, run.id, "unknown-owner", 0, result, {
-      ...baseProjection,
+      ...projection,
       memories: [
         {
           id: "unknown-memory",
@@ -370,23 +398,23 @@ test("projected commits validate before writing and roll back unknown memory own
   }> = [
     {
       requestId: "bad-location",
-      projection: { ...baseProjection, currentLocationId: "not-a-location" },
+      projection: { ...projection, currentLocationId: "not-a-location" },
       error: "UNKNOWN_LOCATION",
     },
     {
       requestId: "bad-phase",
-      projection: { ...baseProjection, phaseId: "not-a-phase" },
+      projection: { ...projection, phaseId: "not-a-phase" },
       error: "UNKNOWN_PHASE",
     },
     {
       requestId: "bad-ending",
-      projection: { ...baseProjection, endingId: "not-an-ending" },
+      projection: { ...projection, endingId: "not-an-ending" },
       error: "UNKNOWN_ENDING",
     },
     {
       requestId: "bad-event",
       projection: {
-        ...baseProjection,
+        ...projection,
         discoveries: [{ kind: "event", id: "not-an-event" }],
       },
       error: "UNKNOWN_DISCOVERY",
@@ -405,5 +433,195 @@ test("projected commits validate before writing and roll back unknown memory own
       ),
     ).toThrow(invalid.error);
     expect(loadRun(db, run.id).turn).toBe(0);
+  }
+});
+
+test("projected commits reject tampered authored story-event fields before every write", async () => {
+  const cases = [
+    {
+      requestId: "tampered-actor",
+      mutate: (event: Extract<TurnResult["events"][number], { type: "story.event" }>) => {
+        event.actorIds = ["chief"];
+      },
+    },
+    {
+      requestId: "tampered-location",
+      mutate: (event: Extract<TurnResult["events"][number], { type: "story.event" }>) => {
+        event.locationId = "ancestral_hall";
+      },
+    },
+  ];
+
+  for (const testCase of cases) {
+    const { story, db } = await fixture();
+    const run = await getOrCreateRun(db, testCase.requestId, story);
+    await story.loadBeat("opening");
+    const event: Extract<TurnResult["events"][number], { type: "story.event" }> = {
+      id: `${run.id}:1:beat:opening`,
+      type: "story.event",
+      source: "beat",
+      eventId: "opening",
+      actorIds: [],
+      locationId: "village_gate",
+      summary: "你在浓雾中抵达村口，祠堂的灯还亮着。",
+      narrative: ["你在浓雾中抵达村口，祠堂的灯还亮着。"],
+    };
+    testCase.mutate(event);
+    const before = tableSnapshot(db);
+
+    expect(() =>
+      commitTurn(
+        db,
+        run.id,
+        testCase.requestId,
+        0,
+        { turn: 1, narrative: [], events: [event] },
+        baseProjection(run),
+        story,
+      ),
+    ).toThrow("INVALID_STORY_EVENT");
+    expect(tableSnapshot(db)).toEqual(before);
+  }
+});
+
+test("projected commits compare database entity sets with the static story authority", async () => {
+  const corruptions: Array<{
+    requestId: string;
+    corrupt: (db: Database, runId: string) => void;
+    expectedError: string;
+  }> = [
+    {
+      requestId: "rogue-character",
+      corrupt: (db, runId) => {
+        db.query(
+          "INSERT INTO characters (run_id, character_id, location_id) VALUES (?, 'rogue', 'village_gate')",
+        ).run(runId);
+      },
+      expectedError: "STORY_CHARACTER_SET_MISMATCH",
+    },
+    {
+      requestId: "missing-character",
+      corrupt: (db, runId) => {
+        db.query(
+          "DELETE FROM characters WHERE run_id = ? AND character_id = 'chief'",
+        ).run(runId);
+      },
+      expectedError: "STORY_CHARACTER_SET_MISMATCH",
+    },
+    {
+      requestId: "rogue-item",
+      corrupt: (db, runId) => {
+        db.query(
+          "INSERT INTO items (run_id, item_id, holder_type, holder_id) VALUES (?, 'rogue', 'location', 'village_gate')",
+        ).run(runId);
+      },
+      expectedError: "STORY_ITEM_SET_MISMATCH",
+    },
+  ];
+
+  for (const corruption of corruptions) {
+    const { story, db } = await fixture();
+    const run = await getOrCreateRun(db, corruption.requestId, story);
+    corruption.corrupt(db, run.id);
+    const corrupted = loadRun(db, run.id);
+    const before = tableSnapshot(db);
+
+    expect(() =>
+      commitTurn(
+        db,
+        run.id,
+        corruption.requestId,
+        0,
+        { turn: 1, narrative: [], events: [] },
+        baseProjection(corrupted),
+        story,
+      ),
+    ).toThrow(corruption.expectedError);
+    expect(tableSnapshot(db)).toEqual(before);
+  }
+});
+
+test("projected commits reject orphan and unauthored initial memories atomically", async () => {
+  {
+    const { story, db } = await fixture();
+    const run = await getOrCreateRun(db, "orphan-memory", story);
+    const projection = baseProjection(run);
+    projection.memories = [
+      {
+        id: "orphan-memory",
+        characterId: "lin_qiu",
+        eventId: "not-in-result",
+        kind: "witnessed",
+        turn: 1,
+        locationId: "village_gate",
+        summary: "This event never happened.",
+        importance: 50,
+        tags: ["orphan"],
+      },
+    ];
+    const before = tableSnapshot(db);
+
+    expect(() =>
+      commitTurn(
+        db,
+        run.id,
+        "orphan-memory",
+        0,
+        {
+          turn: 1,
+          narrative: [],
+          events: [
+            {
+              id: `${run.id}:1:root`,
+              type: "player.waited",
+              actorId: "player",
+              locationId: "village_gate",
+            },
+          ],
+        },
+        projection,
+        story,
+      ),
+    ).toThrow("MEMORY_EVENT_NOT_FOUND");
+    expect(tableSnapshot(db)).toEqual(before);
+  }
+
+  {
+    const { story, db } = await fixture();
+    const run = await getOrCreateRun(db, "fake-initial-memory", story);
+    await story.loadCharacter("lin_qiu");
+    const projection = baseProjection(run);
+    projection.characters = projection.characters.map((character) =>
+      character.characterId === "lin_qiu"
+        ? { ...character, initialized: true }
+        : character,
+    );
+    projection.memories = [
+      {
+        id: `initial:${run.id}:lin_qiu:99`,
+        characterId: "lin_qiu",
+        eventId: "initial:lin_qiu:99",
+        kind: "experienced",
+        turn: 0,
+        locationId: "village_gate",
+        summary: "Invented before the story began.",
+        importance: 100,
+        tags: ["invented"],
+      },
+    ];
+    const before = tableSnapshot(db);
+
+    expect(() =>
+      commitTurn(
+        db,
+        run.id,
+        "fake-initial-memory",
+        0,
+        { turn: 1, narrative: [], events: [] },
+        projection,
+        story,
+      ),
+    ).toThrow("INVALID_INITIAL_MEMORY");
+    expect(tableSnapshot(db)).toEqual(before);
   }
 });

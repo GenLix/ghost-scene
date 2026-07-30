@@ -100,6 +100,16 @@ function eventDetails(event: WorldEvent): { summary: string; tags: string[]; imp
 
 function eventKind(event: WorldEvent, characterId: string): MemoryKind {
   if ("actorIds" in event) return event.actorIds.includes(characterId) ? "experienced" : "witnessed";
+  if (event.type === "player.spoke" && event.characterId === characterId) {
+    return "experienced";
+  }
+  if (
+    event.type === "phone.used" &&
+    event.action !== "search" &&
+    event.target === characterId
+  ) {
+    return "experienced";
+  }
   return event.actorId === characterId ? "experienced" : "witnessed";
 }
 

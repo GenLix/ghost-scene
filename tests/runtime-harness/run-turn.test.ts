@@ -826,10 +826,100 @@ test("NPC speech is public while belief remains private to its owner", async () 
   expect(
     db
       .query(
-        "SELECT character_id, summary FROM memories WHERE run_id = ? AND event_id LIKE '%:belief' ORDER BY character_id",
+        "SELECT character_id, event_id, summary FROM memories WHERE run_id = ? AND id = ?",
       )
-      .all(run.id),
-  ).toEqual([{ character_id: "chief", summary: "Keep the secret." }]);
+      .all(run.id, `${run.id}:1:belief:chief`),
+  ).toEqual([
+    {
+      character_id: "chief",
+      event_id: `${run.id}:1:speech:chief`,
+      summary: "Keep the secret.",
+    },
+  ]);
+});
+
+test("direct conversation target experiences the exchange while a bystander witnesses it", async () => {
+  const { story, db, run } = await fixture();
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "direct-talk-kind",
+    action: {
+      type: "talk",
+      characterId: "lin_qiu",
+      text: "只对你说。",
+    },
+    model: quietModel,
+  });
+
+  expect(
+    db
+      .query(
+        "SELECT character_id, kind FROM memories WHERE run_id = ? AND event_id = ? ORDER BY character_id",
+      )
+      .all(run.id, `${run.id}:1:root`),
+  ).toEqual([
+    { character_id: "chief", kind: "witnessed" },
+    { character_id: "lin_qiu", kind: "experienced" },
+  ]);
+});
+
+test("only the phone target uses the phone speech channel while other awakened speech stays local", async () => {
+  const { story, db, run } = await fixture();
+  const result = await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "mixed-phone-channel",
+    action: {
+      type: "phone.call",
+      characterId: "lin_qiu",
+    },
+    model: async <T>(request: ModelRequest<T>) => {
+      const characterId = (request.input as { character: { id: string } }).character.id;
+      return {
+        characterId,
+        speech: `${characterId} replies`,
+      } as T;
+    },
+  });
+
+  expect(
+    result.events
+      .filter(({ type }) => type === "character.spoke")
+      .map((event) => ({
+        actorId: event.type === "character.spoke" ? event.actorId : "",
+        channel: event.type === "character.spoke" ? event.channel : "",
+      })),
+  ).toEqual([
+    { actorId: "chief", channel: "local" },
+    { actorId: "lin_qiu", channel: "phone.call" },
+  ]);
+  expect(
+    db
+      .query(
+        "SELECT character_id, kind FROM memories WHERE run_id = ? AND event_id = ? ORDER BY character_id",
+      )
+      .all(run.id, `${run.id}:1:root`),
+  ).toEqual([{ character_id: "lin_qiu", kind: "experienced" }]);
+  expect(
+    db
+      .query(
+        "SELECT character_id, kind FROM memories WHERE run_id = ? AND event_id = ? ORDER BY character_id",
+      )
+      .all(run.id, `${run.id}:1:speech:lin_qiu`),
+  ).toEqual([{ character_id: "lin_qiu", kind: "experienced" }]);
+  expect(
+    db
+      .query(
+        "SELECT character_id, kind FROM memories WHERE run_id = ? AND event_id = ? ORDER BY character_id",
+      )
+      .all(run.id, `${run.id}:1:speech:chief`),
+  ).toEqual([
+    { character_id: "chief", kind: "experienced" },
+    { character_id: "lin_qiu", kind: "witnessed" },
+  ]);
 });
 
 test("NPC movement is resolved in stable actor order and committed with perceptions", async () => {

@@ -113,6 +113,15 @@ export class StoryRepository {
       | undefined;
   }
 
+  loadedCharacter(id: string): CharacterDefinition | undefined {
+    const entry = this.characterIndex.characters.find(
+      (candidate) => candidate.id === id,
+    );
+    return entry
+      ? (this.cache.get(entry.file) as CharacterDefinition | undefined)
+      : undefined;
+  }
+
   loadedBeat(id: string): BeatDefinition | undefined {
     const entry = this.storyIndex.beats.find((candidate) => candidate.id === id);
     return entry ? (this.cache.get(entry.file) as BeatDefinition | undefined) : undefined;
