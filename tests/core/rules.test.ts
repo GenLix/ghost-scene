@@ -26,7 +26,7 @@ const key: ItemDefinition = {
   description: "祠堂侧门的钥匙。",
   initialHolder: { type: "player", id: "player" },
   actions: ["inspect", "drop", "use"],
-  useTargets: ["side_door"],
+  useTargets: ["chief", "side_door"],
 };
 
 function gateContext(): RuleContext {
@@ -124,10 +124,14 @@ test("item actions require visibility, inventory, capabilities, and authored use
     ok: false,
     code: "ITEM_NOT_IN_INVENTORY",
   });
-  expect(validateAction(context, { type: "use", itemId: "key", targetId: "side_door" })).toEqual({
+  expect(validateAction(context, { type: "use", itemId: "key", targetId: "chief" })).toEqual({
     ok: true,
   });
-  expect(validateAction(context, { type: "use", itemId: "key", targetId: "chief" })).toEqual({
+  expect(validateAction(context, { type: "use", itemId: "key", targetId: "side_door" })).toEqual({
+    ok: false,
+    code: "USE_TARGET_NOT_ACCESSIBLE",
+  });
+  expect(validateAction(context, { type: "use", itemId: "key", targetId: "stranger" })).toEqual({
     ok: false,
     code: "USE_TARGET_NOT_AUTHORED",
   });
@@ -186,7 +190,7 @@ test("every legal action emits exactly one deterministic root event", () => {
     { type: "inspect", targetId: "coin" },
     { type: "take", itemId: "coin" },
     { type: "drop", itemId: "key" },
-    { type: "use", itemId: "key", targetId: "side_door" },
+    { type: "use", itemId: "key", targetId: "chief" },
     { type: "phone.search", query: "失踪" },
     { type: "phone.call", characterId: "chief" },
     { type: "phone.message", characterId: "chief", text: "你在哪里" },

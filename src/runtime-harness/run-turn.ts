@@ -199,13 +199,21 @@ async function ruleContext(
   const visibleItemIds = new Set<string>();
   for (const [itemId, holder] of Object.entries(run.itemHolders)) {
     if (holder.type === "player") inventoryItemIds.add(itemId);
-    if (holder.type === "location" && holder.id === run.currentLocationId) {
+    if (
+      holder.type === "location" &&
+      holder.id === run.currentLocationId &&
+      currentLocation.itemIds.includes(itemId)
+    ) {
       visibleItemIds.add(itemId);
     }
   }
   const presentCharacterIds = new Set(
     Object.entries(run.characterLocations)
-      .filter(([, locationId]) => locationId === run.currentLocationId)
+      .filter(
+        ([characterId, locationId]) =>
+          locationId === run.currentLocationId &&
+          currentLocation.visibleCharacterIds.includes(characterId),
+      )
       .map(([characterId]) => characterId),
   );
   const confirmedLocationIds = discoveries(db, run.id, "location");

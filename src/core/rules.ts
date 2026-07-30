@@ -78,13 +78,23 @@ export function validateAction(context: RuleContext, action: PlayerAction): Vali
       }
       const item = context.itemDefinitions.get(action.itemId);
       if (!item?.actions.includes("use")) return invalid("ITEM_NOT_USABLE");
-      return item.useTargets === undefined
-        ? action.targetId === undefined
-          ? valid
-          : invalid("USE_TARGET_NOT_AUTHORED")
-        : action.targetId !== undefined && item.useTargets.includes(action.targetId)
+      if (item.useTargets === undefined) {
+        return action.targetId === undefined
           ? valid
           : invalid("USE_TARGET_NOT_AUTHORED");
+      }
+      if (
+        action.targetId === undefined ||
+        !item.useTargets.includes(action.targetId)
+      ) {
+        return invalid("USE_TARGET_NOT_AUTHORED");
+      }
+      return action.targetId === context.currentLocation.id ||
+        context.presentCharacterIds.has(action.targetId) ||
+        context.inventoryItemIds.has(action.targetId) ||
+        context.visibleItemIds.has(action.targetId)
+        ? valid
+        : invalid("USE_TARGET_NOT_ACCESSIBLE");
     }
     case "phone.search":
       if (!context.phone) return invalid("PHONE_UNAVAILABLE");

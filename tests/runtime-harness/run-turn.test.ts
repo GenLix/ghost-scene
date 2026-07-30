@@ -1218,7 +1218,7 @@ test("insufficient unseen recovery capacity takes the alternate, while repeatabl
 test("current direct perception and tagged owner memory survive a full initial-memory window", async () => {
   const root = copiedFixture();
   editJson(root, "world/village_gate.json", (location) => {
-    location.visibleCharacterIds = ["chief"];
+    location.visibleCharacterIds = ["chief", "lin_qiu"];
   });
   editJson(root, "characters/lin_qiu.json", (character) => {
     character.initialMemories = Array.from({ length: 20 }, (_, index) => ({

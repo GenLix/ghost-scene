@@ -109,15 +109,34 @@ export interface GameView {
   scene: { id: string; name: string; description: string; image?: string };
   exits: Array<{ id: string; name: string }>;
   presentCharacters: Array<{ id: string; name: string }>;
-  inventory: Array<{ id: string; name: string; actions: string[] }>;
+  visibleItems: Array<{
+    id: string;
+    name: string;
+    actions: Array<"inspect" | "take">;
+  }>;
+  inventory: Array<{
+    id: string;
+    name: string;
+    actions: Array<"inspect" | "drop" | "use">;
+    useTargets?: Array<{ id: string; name: string }>;
+  }>;
   confirmedMap: {
     nodes: Array<{ id: string; name: string }>;
     edges: Array<[string, string]>;
   };
   phone?: {
-    contacts: Array<{ id: string; name: string }>;
+    contacts: Array<{
+      id: string;
+      name: string;
+      actions: Array<"call" | "message">;
+    }>;
     browser: boolean;
-    discoveredPages: Array<{ id: string; title: string; snippet: string }>;
+    discoveredPages: Array<{
+      id: string;
+      title: string;
+      snippet: string;
+      body: string;
+    }>;
   };
   ending?: { id: string; title: string };
   narrative: string[];

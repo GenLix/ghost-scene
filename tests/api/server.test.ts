@@ -1,0 +1,631 @@
+import { expect, test } from "bun:test";
+import type { Database } from "bun:sqlite";
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { JsonModel, ModelRequest } from "../../src/ai/call-json";
+import { createHandler } from "../../src/server";
+import { openDatabase } from "../../src/store/database";
+import { StoryRepository } from "../../src/story/repository";
+
+const scriptedModel: JsonModel = async <T>(request: ModelRequest<T>) =>
+  (request.purpose === "director"
+    ? {
+        eventIds: [],
+        awakenCharacterIds: [],
+        reasonCode: "none",
+      }
+    : {
+        characterId: String(
+          (request.input as { character: { id: string } }).character.id,
+        ),
+      }) as T;
+
+async function fixture(
+  root = "stories/fixture",
+  model: JsonModel = scriptedModel,
+) {
+  const db = openDatabase(":memory:");
+  const story = await StoryRepository.open(root);
+  return {
+    db,
+    story,
+    handler: createHandler({ db, story, model }),
+  };
+}
+
+function copiedFixture(): string {
+  const root = mkdtempSync(join(tmpdir(), "ghost-api-story-"));
+  cpSync("stories/fixture", root, { recursive: true });
+  return root;
+}
+
+function editJson(
+  root: string,
+  relative: string,
+  edit: (value: any) => void,
+): void {
+  const path = join(root, relative);
+  const value = JSON.parse(readFileSync(path, "utf8"));
+  edit(value);
+  writeFileSync(path, JSON.stringify(value));
+}
+
+function headers(
+  installationId: string = crypto.randomUUID(),
+): Record<string, string> {
+  return {
+    "content-type": "application/json",
+    "x-installation-id": installationId,
+  };
+}
+
+function turn(
+  installationId: string,
+  requestId: string,
+  action: unknown,
+  extra: Record<string, unknown> = {},
+): Request {
+  return new Request("http://test/api/game/turn", {
+    method: "POST",
+    headers: headers(installationId),
+    body: JSON.stringify({ requestId, action, ...extra }),
+  });
+}
+
+async function json(response: Response): Promise<any> {
+  return response.json();
+}
+
+function tableCount(db: Database, table: string): number {
+  return db
+    .query<{ count: number }, []>(`SELECT count(*) AS count FROM ${table}`)
+    .get()!.count;
+}
+
+test("strict game boundaries reject bad identities, JSON, actions, and extra fields", async () => {
+  const { handler } = await fixture();
+  expect((await handler(new Request("http://test/api/game"))).status).toBe(400);
+  expect(
+    (
+      await handler(
+        new Request("http://test/api/game", {
+          headers: { "x-installation-id": "not-a-uuid" },
+        }),
+      )
+    ).status,
+  ).toBe(400);
+
+  const installationId = crypto.randomUUID();
+  const invalidJson = await handler(
+    new Request("http://test/api/game/turn", {
+      method: "POST",
+      headers: headers(installationId),
+      body: "{",
+    }),
+  );
+  expect(invalidJson.status).toBe(400);
+  expect(await json(invalidJson)).toEqual({ error: "INVALID_JSON" });
+
+  for (const body of [
+    { requestId: "bad", action: { type: "wait" } },
+    { requestId: crypto.randomUUID(), action: { type: "dance" } },
+    { requestId: crypto.randomUUID(), action: { type: "wait", extra: true } },
+    { requestId: crypto.randomUUID(), action: { type: "wait" }, extra: true },
+  ]) {
+    const response = await handler(
+      new Request("http://test/api/game/turn", {
+        method: "POST",
+        headers: headers(installationId),
+        body: JSON.stringify(body),
+      }),
+    );
+    expect(response.status).toBe(400);
+    expect(await json(response)).toEqual({ error: "INVALID_REQUEST" });
+  }
+});
+
+test("declared and streamed bodies over 16 KiB are rejected and the stream is cancelled", async () => {
+  const { handler } = await fixture();
+  const installationId = crypto.randomUUID();
+  const declared = await handler(
+    new Request("http://test/api/game/turn", {
+      method: "POST",
+      headers: {
+        ...headers(installationId),
+        "content-length": String(16 * 1024 + 1),
+      },
+      body: "{}",
+    }),
+  );
+  expect(declared.status).toBe(413);
+  expect(await json(declared)).toEqual({ error: "REQUEST_BODY_TOO_LARGE" });
+
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(16 * 1024 + 1));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const streamed = await handler(
+    new Request("http://test/api/game/turn", {
+      method: "POST",
+      headers: headers(installationId),
+      body,
+    }),
+  );
+  expect(streamed.status).toBe(413);
+  expect(await json(streamed)).toEqual({ error: "REQUEST_BODY_TOO_LARGE" });
+  expect(cancelled).toBe(true);
+});
+
+test("routes enforce methods, hide notebook, and preserve health without installation identity", async () => {
+  const { handler } = await fixture();
+  const installationId = crypto.randomUUID();
+  const health = await handler(new Request("http://test/api/health"));
+  expect(health.status).toBe(200);
+  expect(await json(health)).toEqual({ ok: true });
+
+  for (const request of [
+    new Request("http://test/api/game", {
+      method: "POST",
+      headers: headers(installationId),
+    }),
+    new Request("http://test/api/game/turn", {
+      headers: headers(installationId),
+    }),
+    new Request("http://test/api/game/restart", {
+      headers: headers(installationId),
+    }),
+    new Request("http://test/api/story/assets/fixture.svg", {
+      method: "POST",
+    }),
+  ]) {
+    expect((await handler(request)).status).toBe(405);
+  }
+  expect(
+    (await handler(new Request("http://test/api/notebook"))).status,
+  ).toBe(404);
+  expect(
+    (await handler(new Request("http://test/unknown"))).status,
+  ).toBe(404);
+});
+
+test("GET creates and reuses one run and returns only a whitelist game view", async () => {
+  const { db, handler } = await fixture();
+  const installationId = crypto.randomUUID();
+  const request = () =>
+    new Request("http://test/api/game", {
+      headers: { "x-installation-id": installationId },
+    });
+  const first = await handler(request());
+  const firstText = await first.text();
+  const firstView = JSON.parse(firstText);
+  const secondView = await json(await handler(request()));
+
+  expect(first.status).toBe(200);
+  expect(secondView.runId).toBe(firstView.runId);
+  expect(tableCount(db, "runs")).toBe(1);
+  expect(firstView).toEqual({
+    runId: firstView.runId,
+    turn: 0,
+    scene: {
+      id: "village_gate",
+      name: "村口",
+      description: "浓雾压在村口的石牌坊上。",
+    },
+    exits: [],
+    presentCharacters: [
+      { id: "chief", name: "村长" },
+      { id: "lin_qiu", name: "林秋" },
+    ],
+    visibleItems: [],
+    inventory: [],
+    confirmedMap: {
+      nodes: [{ id: "village_gate", name: "村口" }],
+      edges: [],
+    },
+    phone: {
+      contacts: [
+        {
+          id: "lin_qiu",
+          name: "林秋",
+          actions: ["call", "message"],
+        },
+      ],
+      browser: true,
+      discoveredPages: [],
+    },
+    narrative: [],
+  });
+  for (const secret of [
+    "installationId",
+    "storyId",
+    "storyVersion",
+    "phaseId",
+    "flags",
+    "characterLocations",
+    "state",
+    "memories",
+    "tags",
+    "belief",
+    "profile",
+    "goals",
+    "initialMemories",
+    "events",
+    "eventId",
+    "beatId",
+    "recovery",
+    "director",
+    "chief_only",
+    "村长知道失踪者进入过祠堂。",
+  ]) {
+    expect(firstText.toLocaleLowerCase()).not.toContain(
+      secret.toLocaleLowerCase(),
+    );
+  }
+});
+
+test("turn returns a fresh view, is idempotent under concurrency, and never returns events", async () => {
+  const { db, handler } = await fixture();
+  const installationId = crypto.randomUUID();
+  const requestId = crypto.randomUUID();
+  const makeRequest = () =>
+    turn(installationId, requestId, { type: "wait" });
+  const [left, right] = await Promise.all([
+    handler(makeRequest()),
+    handler(makeRequest()),
+  ]);
+  const leftText = await left.text();
+  const leftView = JSON.parse(leftText);
+  const rightView = await json(right);
+  const sequential = await json(await handler(makeRequest()));
+
+  expect(left.status).toBe(200);
+  expect(leftView).toEqual(rightView);
+  expect(sequential).toEqual(leftView);
+  expect(leftView.turn).toBe(1);
+  expect(leftView.ending).toEqual({ id: "truth", title: "雾村真相" });
+  expect(leftView.narrative).toEqual([
+    "你在浓雾中抵达村口，祠堂的灯还亮着。",
+  ]);
+  expect(leftText).not.toContain('"events"');
+  expect(
+    db.query<{ turn: number }, []>("SELECT turn FROM runs").get(),
+  ).toEqual({ turn: 1 });
+  expect(tableCount(db, "turn_requests")).toBe(1);
+});
+
+test("model failure leaves the prior game view authoritative and hides provider details", async () => {
+  const { db, handler } = await fixture("stories/fixture", async () => {
+    throw new Error("MODEL_REQUEST_FAILED: provider secret");
+  });
+  const installationId = crypto.randomUUID();
+  const gameRequest = () =>
+    new Request("http://test/api/game", {
+      headers: { "x-installation-id": installationId },
+    });
+  const before = await json(await handler(gameRequest()));
+  const failed = await handler(
+    turn(installationId, crypto.randomUUID(), { type: "wait" }),
+  );
+  const failedText = await failed.text();
+  const after = await json(await handler(gameRequest()));
+
+  expect(failed.status).toBe(502);
+  expect(JSON.parse(failedText)).toEqual({ error: "MODEL_FAILURE" });
+  expect(failedText).not.toContain("provider secret");
+  expect(after).toEqual(before);
+  expect(db.query<{ turn: number }, []>("SELECT turn FROM runs").get()).toEqual({
+    turn: 0,
+  });
+  expect(tableCount(db, "turn_requests")).toBe(0);
+});
+
+test("restart rejects any body, replaces all server game state, and accepts no notebook data", async () => {
+  const { db, handler } = await fixture();
+  const installationId = crypto.randomUUID();
+  const oldView = await json(
+    await handler(
+      turn(installationId, crypto.randomUUID(), { type: "wait" }),
+    ),
+  );
+  const rejected = await handler(
+    new Request("http://test/api/game/restart", {
+      method: "POST",
+      headers: headers(installationId),
+      body: JSON.stringify({ notebook: "keep me" }),
+    }),
+  );
+  expect(rejected.status).toBe(400);
+  expect(await json(rejected)).toEqual({ error: "RESTART_BODY_NOT_ALLOWED" });
+  expect(db.query<{ turn: number }, []>("SELECT turn FROM runs").get()).toEqual({
+    turn: 1,
+  });
+
+  const restartedResponse = await handler(
+    new Request("http://test/api/game/restart", {
+      method: "POST",
+      headers: { "x-installation-id": installationId },
+    }),
+  );
+  const restartedText = await restartedResponse.text();
+  const restarted = JSON.parse(restartedText);
+  expect(restartedResponse.status).toBe(200);
+  expect(restarted.runId).not.toBe(oldView.runId);
+  expect(restarted.turn).toBe(0);
+  expect(restarted.narrative).toEqual([]);
+  expect(restartedText).not.toContain("notebook");
+  expect(tableCount(db, "runs")).toBe(1);
+  expect(tableCount(db, "turn_requests")).toBe(0);
+  expect(tableCount(db, "memories")).toBe(0);
+  expect(
+    (await handler(new Request("http://test/api/notebook"))).status,
+  ).toBe(404);
+});
+
+test("hidden co-located characters stay lazy and cannot be guessed as action targets", async () => {
+  const root = copiedFixture();
+  editJson(root, "characters/index.json", (index) => {
+    index.characters.push({
+      id: "hidden_witness",
+      file: "characters/hidden_witness.json",
+      initialLocationId: "village_gate",
+    });
+  });
+  writeFileSync(
+    join(root, "characters/hidden_witness.json"),
+    JSON.stringify({
+      id: "hidden_witness",
+      name: "藏起来的人",
+      profile: "secret profile",
+      goals: ["stay hidden"],
+      initialLocationId: "village_gate",
+      initialMemories: [],
+    }),
+  );
+  const { story, handler } = await fixture(root);
+  const installationId = crypto.randomUUID();
+  const viewText = await (
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    )
+  ).text();
+  expect(viewText).not.toContain("hidden_witness");
+  expect(viewText).not.toContain("藏起来的人");
+  expect(story.readTrace()).not.toContain("characters/hidden_witness.json");
+
+  for (const action of [
+    { type: "talk", characterId: "hidden_witness", text: "hello" },
+    { type: "inspect", targetId: "hidden_witness" },
+  ]) {
+    const response = await handler(
+      turn(installationId, crypto.randomUUID(), action),
+    );
+    expect(response.status).toBe(422);
+  }
+  expect(story.readTrace()).not.toContain("characters/hidden_witness.json");
+});
+
+test("item projection exposes only public legal affordances and accessible authored use targets", async () => {
+  const root = copiedFixture();
+  editJson(root, "manifest.json", (manifest) => {
+    manifest.initialItemHolders = [
+      { itemId: "key", holder: { type: "player", id: "player" } },
+      {
+        itemId: "stone",
+        holder: { type: "location", id: "village_gate" },
+      },
+      {
+        itemId: "hidden",
+        holder: { type: "location", id: "village_gate" },
+      },
+      {
+        itemId: "remote",
+        holder: { type: "location", id: "ancestral_hall" },
+      },
+    ];
+  });
+  editJson(root, "world/village_gate.json", (location) => {
+    location.itemIds = ["stone"];
+  });
+  writeFileSync(
+    join(root, "items.json"),
+    JSON.stringify([
+      {
+        id: "key",
+        name: "钥匙",
+        description: "旧钥匙",
+        initialHolder: { type: "player", id: "player" },
+        actions: ["inspect", "drop", "use"],
+        useTargets: ["lin_qiu", "stone", "hidden", "ancestral_hall"],
+      },
+      {
+        id: "stone",
+        name: "石头",
+        description: "普通石头",
+        initialHolder: { type: "location", id: "village_gate" },
+        actions: ["inspect", "take"],
+      },
+      {
+        id: "hidden",
+        name: "暗格",
+        description: "不该被看见",
+        initialHolder: { type: "location", id: "village_gate" },
+        actions: ["inspect", "take"],
+      },
+      {
+        id: "remote",
+        name: "远处物品",
+        description: "不在这里",
+        initialHolder: { type: "location", id: "ancestral_hall" },
+        actions: ["inspect", "take"],
+      },
+    ]),
+  );
+  const { handler } = await fixture(root);
+  const installationId = crypto.randomUUID();
+  const view = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+  expect(view.visibleItems).toEqual([
+    { id: "stone", name: "石头", actions: ["inspect", "take"] },
+  ]);
+  expect(view.inventory).toEqual([
+    {
+      id: "key",
+      name: "钥匙",
+      actions: ["inspect", "drop", "use"],
+      useTargets: [
+        { id: "lin_qiu", name: "林秋" },
+        { id: "stone", name: "石头" },
+      ],
+    },
+  ]);
+  expect(JSON.stringify(view)).not.toContain("hidden");
+  expect(JSON.stringify(view)).not.toContain("remote");
+  expect(
+    (
+      await handler(
+        turn(installationId, crypto.randomUUID(), {
+          type: "use",
+          itemId: "key",
+          targetId: "hidden",
+        }),
+      )
+    ).status,
+  ).toBe(422);
+  expect(
+    (
+      await handler(
+        turn(installationId, crypto.randomUUID(), {
+          type: "use",
+          itemId: "key",
+          targetId: "ancestral_hall",
+        }),
+      )
+    ).status,
+  ).toBe(422);
+  expect(
+    (
+      await handler(
+        turn(installationId, crypto.randomUUID(), {
+          type: "use",
+          itemId: "key",
+          targetId: "lin_qiu",
+        }),
+      )
+    ).status,
+  ).toBe(200);
+});
+
+test("phone stays lazy, exposes public actions and loads only discovered page bodies", async () => {
+  const { story, handler } = await fixture();
+  const installationId = crypto.randomUUID();
+  const first = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+  expect(first.phone).toEqual({
+    contacts: [
+      {
+        id: "lin_qiu",
+        name: "林秋",
+        actions: ["call", "message"],
+      },
+    ],
+    browser: true,
+    discoveredPages: [],
+  });
+  expect(story.readTrace()).not.toContain(
+    "phone/pages/missing_person.json",
+  );
+
+  const searched = await json(
+    await handler(
+      turn(installationId, crypto.randomUUID(), {
+        type: "phone.search",
+        query: "祠堂",
+      }),
+    ),
+  );
+  expect(searched.phone.discoveredPages).toEqual([
+    {
+      id: "missing_person",
+      title: "失踪人口档案",
+      snippet: "一份没有结案的旧档案。",
+      body: "档案记载，失踪者最后一次被看见是在祠堂附近。",
+    },
+  ]);
+  expect(story.readTrace()).toContain("phone/pages/missing_person.json");
+
+  const disabledRoot = copiedFixture();
+  editJson(disabledRoot, "manifest.json", (manifest) => {
+    manifest.capabilities.phone = { enabled: false };
+  });
+  const disabled = await fixture(disabledRoot);
+  const disabledView = await json(
+    await disabled.handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": crypto.randomUUID() },
+      }),
+    ),
+  );
+  expect(disabledView.phone).toBeUndefined();
+  expect(disabled.story.readTrace()).not.toContain("phone/index.json");
+});
+
+test("asset route serves only allowlisted assets and normalizes every failure to 404", async () => {
+  const root = copiedFixture();
+  editJson(root, "manifest.json", (manifest) => {
+    manifest.assets.push("assets/missing.svg");
+  });
+  editJson(root, "world/village_gate.json", (location) => {
+    location.image = "assets/fixture.svg";
+  });
+  const { handler } = await fixture(root);
+  const view = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": crypto.randomUUID() },
+      }),
+    ),
+  );
+  expect(view.scene.image).toBe("/api/story/assets/fixture.svg");
+  const asset = await handler(
+    new Request("http://test/api/story/assets/fixture.svg"),
+  );
+  expect(asset.status).toBe(200);
+  expect(asset.headers.get("content-type")).toContain("image/svg+xml");
+  expect(await asset.text()).toContain("<svg");
+
+  for (const path of [
+    "%2e%2e%2fmanifest.json",
+    "%252e%252e%252fmanifest.json",
+    "%2Fetc%2Fpasswd",
+    "not-listed.svg",
+    "missing.svg",
+    "manifest.json",
+  ]) {
+    const response = await handler(
+      new Request(`http://test/api/story/assets/${path}`),
+    );
+    const text = await response.text();
+    expect(response.status).toBe(404);
+    expect(text).not.toContain(root);
+    expect(text).not.toContain("INVALID_ASSET_PATH");
+  }
+});
