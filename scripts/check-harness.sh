@@ -14,8 +14,8 @@ for path in "${required[@]}"; do
 done
 for root in src web; do
   test -d "$root" || continue
-  if rg -n "from [\"'].*scripts/|import\\([\"'].*scripts/" "$root"; then
-    echo "production code imports the development Harness" >&2
+  if rg -n "from [\"'][^\"']*(scripts|tests|fixtures|checkpoints|validation[-_ ]artifacts)/|import\\([\"'][^\"']*(scripts|tests|fixtures|checkpoints|validation[-_ ]artifacts)/" "$root"; then
+    echo "production code imports development artifacts" >&2
     exit 1
   fi
 done
