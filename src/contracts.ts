@@ -1,0 +1,100 @@
+export type PlayerAction =
+  | { type: "move"; to: string }
+  | { type: "wait" }
+  | { type: "talk"; characterId: string; text: string }
+  | { type: "inspect"; targetId: string }
+  | { type: "take"; itemId: string }
+  | { type: "drop"; itemId: string }
+  | { type: "use"; itemId: string; targetId?: string }
+  | { type: "phone.search"; query: string }
+  | { type: "phone.call"; characterId: string }
+  | { type: "phone.message"; characterId: string; text: string };
+
+export type MemoryKind = "experienced" | "witnessed" | "hearsay";
+
+export interface RunSnapshot {
+  id: string;
+  installationId: string;
+  storyId: string;
+  storyVersion: string;
+  turn: number;
+  currentLocationId: string;
+  phaseId: string;
+  endingId?: string;
+  flags: Record<string, boolean>;
+}
+
+export interface CharacterState {
+  characterId: string;
+  locationId: string;
+  values: Record<string, string | number | boolean>;
+}
+
+export interface MemoryRecord {
+  id: string;
+  characterId: string;
+  eventId: string;
+  kind: MemoryKind;
+  sourceCharacterId?: string;
+  turn: number;
+  locationId: string;
+  summary: string;
+  importance: number;
+  tags: string[];
+}
+
+export type WorldEvent =
+  | { id: string; type: "player.moved"; actorId: "player"; from: string; to: string }
+  | { id: string; type: "player.spoke"; actorId: "player"; characterId: string; text: string }
+  | { id: string; type: "player.waited"; actorId: "player"; locationId: string }
+  | {
+      id: string;
+      type: "item.changed";
+      actorId: string;
+      itemId: string;
+      action: "take" | "drop" | "use";
+      targetId?: string;
+    }
+  | {
+      id: string;
+      type: "phone.used";
+      actorId: "player";
+      action: "search" | "call" | "message";
+      target: string;
+    }
+  | { id: string; type: "story.event"; eventId: string; actorIds: string[] };
+
+export type ValidationResult = { ok: true } | { ok: false; code: string };
+
+export type StateMutation =
+  | { type: "set_flag"; id: string; value: boolean }
+  | { type: "move_character"; characterId: string; locationId: string }
+  | { type: "reveal_location"; locationId: string }
+  | { type: "advance_phase"; phaseId: string }
+  | { type: "reach_ending"; endingId: string };
+
+export interface TurnResult {
+  turn: number;
+  narrative: string[];
+  events: WorldEvent[];
+}
+
+export interface GameView {
+  runId: string;
+  turn: number;
+  scene: { id: string; name: string; description: string; image?: string };
+  exits: Array<{ id: string; name: string }>;
+  presentCharacters: Array<{ id: string; name: string }>;
+  inventory: Array<{ id: string; name: string; actions: string[] }>;
+  confirmedMap: {
+    nodes: Array<{ id: string; name: string }>;
+    edges: Array<[string, string]>;
+  };
+  phone?: {
+    contacts: Array<{ id: string; name: string }>;
+    browser: boolean;
+    discoveredPages: Array<{ id: string; title: string; snippet: string }>;
+  };
+  ending?: { id: string; title: string };
+  narrative: string[];
+}

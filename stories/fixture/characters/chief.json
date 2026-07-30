@@ -1,0 +1,14 @@
+{
+  "id": "chief",
+  "name": "村长",
+  "profile": "寡言的村长，对祠堂的往事讳莫如深。",
+  "goals": ["阻止外人发现村里的秘密"],
+  "initialLocationId": "village_gate",
+  "initialMemories": [
+    {
+      "summary": "村长知道失踪者进入过祠堂。",
+      "importance": 100,
+      "tags": ["chief_only", "missing_person"]
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "id": "blocked_escape",
+  "summary": "被束缚的嫌疑人试图逃脱。",
+  "actorIds": ["chief"],
+  "conditions": [
+    {
+      "type": "flag",
+      "id": "culprit_bound",
+      "equals": true
+    }
+  ],
+  "effects": [
+    {
+      "type": "set_flag",
+      "id": "escape_attempted",
+      "value": true
+    }
+  ],
+  "narrative": ["绳结突然绷紧，有人正在挣扎。"]
+}

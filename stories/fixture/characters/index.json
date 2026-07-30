@@ -1,0 +1,14 @@
+{
+  "characters": [
+    {
+      "id": "lin_qiu",
+      "file": "characters/lin_qiu.json",
+      "initialLocationId": "village_gate"
+    },
+    {
+      "id": "chief",
+      "file": "characters/chief.json",
+      "initialLocationId": "village_gate"
+    }
+  ]
+}

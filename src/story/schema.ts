@@ -1,0 +1,247 @@
+import { z } from "zod";
+
+const NonEmptyString = z.string().min(1);
+
+export const ConditionSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("flag"), id: NonEmptyString, equals: z.boolean() }).strict(),
+  z
+    .object({
+      type: z.literal("location"),
+      characterId: NonEmptyString,
+      locationId: NonEmptyString,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("item_holder"),
+      itemId: NonEmptyString,
+      holderType: z.enum(["player", "location", "character"]),
+      holderId: NonEmptyString,
+    })
+    .strict(),
+]);
+
+export const EffectSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("set_flag"), id: NonEmptyString, value: z.boolean() }).strict(),
+  z
+    .object({
+      type: z.literal("move_character"),
+      characterId: NonEmptyString,
+      locationId: NonEmptyString,
+    })
+    .strict(),
+  z.object({ type: z.literal("reveal_location"), locationId: NonEmptyString }).strict(),
+  z.object({ type: z.literal("advance_phase"), phaseId: NonEmptyString }).strict(),
+  z.object({ type: z.literal("reach_ending"), endingId: NonEmptyString }).strict(),
+]);
+
+export const LocationSchema = z
+  .object({
+    id: NonEmptyString,
+    name: NonEmptyString,
+    description: NonEmptyString,
+    image: NonEmptyString.optional(),
+    exits: z.array(NonEmptyString),
+    visibleCharacterIds: z.array(NonEmptyString).default([]),
+    itemIds: z.array(NonEmptyString).default([]),
+  })
+  .strict();
+
+const InitialMemorySchema = z
+  .object({
+    summary: NonEmptyString,
+    importance: z.number().int().min(0).max(100),
+    tags: z.array(NonEmptyString),
+  })
+  .strict();
+
+export const CharacterSchema = z
+  .object({
+    id: NonEmptyString,
+    name: NonEmptyString,
+    profile: NonEmptyString,
+    goals: z.array(NonEmptyString).min(1),
+    initialLocationId: NonEmptyString,
+    initialMemories: z.array(InitialMemorySchema),
+  })
+  .strict();
+
+const PhoneCapabilitySchema = z
+  .object({
+    enabled: z.boolean(),
+    index: NonEmptyString,
+  })
+  .strict();
+
+export const ManifestSchema = z
+  .object({
+    id: NonEmptyString,
+    title: NonEmptyString,
+    version: NonEmptyString,
+    initialLocationId: NonEmptyString,
+    initialPhaseId: NonEmptyString,
+    initialConfirmedLocationIds: z.array(NonEmptyString).min(1),
+    capabilities: z
+      .object({
+        map: z.boolean(),
+        inventory: z.boolean(),
+        phone: PhoneCapabilitySchema,
+      })
+      .strict(),
+    itemsFile: NonEmptyString,
+    assets: z.array(NonEmptyString),
+  })
+  .strict();
+
+const HolderSchema = z
+  .object({
+    type: z.enum(["player", "location", "character"]),
+    id: NonEmptyString,
+  })
+  .strict();
+
+export const ItemSchema = z
+  .object({
+    id: NonEmptyString,
+    name: NonEmptyString,
+    description: NonEmptyString,
+    initialHolder: HolderSchema,
+    actions: z.array(z.enum(["inspect", "take", "drop", "use"])),
+  })
+  .strict();
+
+export const ItemsSchema = z.array(ItemSchema);
+
+export const BeatSchema = z
+  .object({
+    id: NonEmptyString,
+    conditions: z.array(ConditionSchema),
+    effects: z.array(EffectSchema),
+    narrative: z.array(NonEmptyString),
+  })
+  .strict();
+
+export const EventSchema = z
+  .object({
+    id: NonEmptyString,
+    summary: NonEmptyString,
+    actorIds: z.array(NonEmptyString),
+    conditions: z.array(ConditionSchema),
+    effects: z.array(EffectSchema),
+    narrative: z.array(NonEmptyString),
+  })
+  .strict();
+
+const LocationIndexEntrySchema = z
+  .object({
+    id: NonEmptyString,
+    file: NonEmptyString,
+    name: NonEmptyString,
+    exits: z.array(NonEmptyString),
+  })
+  .strict();
+
+export const WorldIndexSchema = z
+  .object({
+    locations: z.array(LocationIndexEntrySchema),
+  })
+  .strict();
+
+const CharacterIndexEntrySchema = z
+  .object({
+    id: NonEmptyString,
+    file: NonEmptyString,
+    initialLocationId: NonEmptyString,
+  })
+  .strict();
+
+export const CharacterIndexSchema = z
+  .object({
+    characters: z.array(CharacterIndexEntrySchema),
+  })
+  .strict();
+
+const StoryChunkIndexEntrySchema = z
+  .object({
+    id: NonEmptyString,
+    file: NonEmptyString,
+    phaseId: NonEmptyString,
+    locationId: NonEmptyString.optional(),
+    requiredFlags: z.array(NonEmptyString).default([]),
+    minTurn: z.number().int().min(0).optional(),
+    maxTurn: z.number().int().min(0).optional(),
+  })
+  .strict();
+
+const EventIndexEntrySchema = StoryChunkIndexEntrySchema.extend({
+  actorIds: z.array(NonEmptyString).default([]),
+  forced: z.boolean().default(false),
+  blockedGoalTags: z.array(NonEmptyString).default([]),
+}).strict();
+
+const EndingIndexEntrySchema = z
+  .object({
+    id: NonEmptyString,
+    title: NonEmptyString,
+    requiresBeatIds: z.array(NonEmptyString),
+  })
+  .strict();
+
+export const StoryIndexSchema = z
+  .object({
+    phases: z.array(z.object({ id: NonEmptyString }).strict()),
+    beats: z.array(StoryChunkIndexEntrySchema),
+    events: z.array(EventIndexEntrySchema),
+    endings: z.array(EndingIndexEntrySchema).default([]),
+  })
+  .strict();
+
+const PhoneContactSchema = z
+  .object({
+    id: NonEmptyString,
+    name: NonEmptyString,
+    callable: z.boolean(),
+    messageable: z.boolean(),
+  })
+  .strict();
+
+const PhonePageIndexEntrySchema = z
+  .object({
+    id: NonEmptyString,
+    file: NonEmptyString,
+    title: NonEmptyString,
+    snippet: NonEmptyString,
+    keywords: z.array(NonEmptyString),
+    conditions: z.array(ConditionSchema).default([]),
+  })
+  .strict();
+
+export const PhoneIndexSchema = z
+  .object({
+    browser: z.boolean(),
+    contacts: z.array(PhoneContactSchema),
+    pages: z.array(PhonePageIndexEntrySchema),
+  })
+  .strict();
+
+export const PhonePageSchema = z
+  .object({
+    id: NonEmptyString,
+    title: NonEmptyString,
+    body: NonEmptyString,
+  })
+  .strict();
+
+export type Condition = z.infer<typeof ConditionSchema>;
+export type Effect = z.infer<typeof EffectSchema>;
+export type LocationDefinition = z.infer<typeof LocationSchema>;
+export type CharacterDefinition = z.infer<typeof CharacterSchema>;
+export type Manifest = z.infer<typeof ManifestSchema>;
+export type ItemDefinition = z.infer<typeof ItemSchema>;
+export type BeatDefinition = z.infer<typeof BeatSchema>;
+export type EventDefinition = z.infer<typeof EventSchema>;
+export type WorldIndex = z.infer<typeof WorldIndexSchema>;
+export type CharacterIndex = z.infer<typeof CharacterIndexSchema>;
+export type StoryIndex = z.infer<typeof StoryIndexSchema>;
+export type PhoneIndex = z.infer<typeof PhoneIndexSchema>;
+export type PhonePage = z.infer<typeof PhonePageSchema>;

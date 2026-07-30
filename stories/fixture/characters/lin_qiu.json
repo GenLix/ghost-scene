@@ -1,0 +1,14 @@
+{
+  "id": "lin_qiu",
+  "name": "林秋",
+  "profile": "谨慎的返乡者，正在调查一桩失踪案。",
+  "goals": ["查明失踪者的去向"],
+  "initialLocationId": "village_gate",
+  "initialMemories": [
+    {
+      "summary": "失踪者最后在祠堂附近出现。",
+      "importance": 90,
+      "tags": ["missing_person", "ancestral_hall"]
+    }
+  ]
+}

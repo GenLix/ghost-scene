@@ -1,0 +1,16 @@
+{
+  "locations": [
+    {
+      "id": "village_gate",
+      "file": "world/village_gate.json",
+      "name": "村口",
+      "exits": ["ancestral_hall"]
+    },
+    {
+      "id": "ancestral_hall",
+      "file": "world/ancestral_hall.json",
+      "name": "祠堂",
+      "exits": ["village_gate"]
+    }
+  ]
+}

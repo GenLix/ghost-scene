@@ -1,0 +1,109 @@
+import { join } from "node:path";
+
+import type { z } from "zod";
+
+import {
+  BeatSchema,
+  CharacterIndexSchema,
+  CharacterSchema,
+  EventSchema,
+  LocationSchema,
+  ManifestSchema,
+  PhoneIndexSchema,
+  PhonePageSchema,
+  StoryIndexSchema,
+  WorldIndexSchema,
+  type BeatDefinition,
+  type CharacterDefinition,
+  type CharacterIndex,
+  type EventDefinition,
+  type LocationDefinition,
+  type Manifest,
+  type PhoneIndex,
+  type PhonePage,
+  type StoryIndex,
+  type WorldIndex,
+} from "./schema";
+
+export class StoryRepository {
+  private readonly cache = new Map<string, unknown>();
+  private readonly reads: string[] = [];
+
+  private constructor(private readonly root: string) {}
+
+  get manifest(): Manifest {
+    return this.index("manifest.json");
+  }
+
+  get worldIndex(): WorldIndex {
+    return this.index("world/index.json");
+  }
+
+  get characterIndex(): CharacterIndex {
+    return this.index("characters/index.json");
+  }
+
+  get storyIndex(): StoryIndex {
+    return this.index("story/index.json");
+  }
+
+  static async open(root: string): Promise<StoryRepository> {
+    const story = new StoryRepository(root);
+    await story.read("manifest.json", ManifestSchema);
+    await story.read("world/index.json", WorldIndexSchema);
+    await story.read("characters/index.json", CharacterIndexSchema);
+    await story.read("story/index.json", StoryIndexSchema);
+    return story;
+  }
+
+  readTrace(): string[] {
+    return [...this.reads];
+  }
+
+  loadLocation(id: string): Promise<LocationDefinition> {
+    return this.read(this.find(this.worldIndex.locations, id, "location").file, LocationSchema);
+  }
+
+  loadCharacter(id: string): Promise<CharacterDefinition> {
+    return this.read(this.find(this.characterIndex.characters, id, "character").file, CharacterSchema);
+  }
+
+  loadBeat(id: string): Promise<BeatDefinition> {
+    return this.read(this.find(this.storyIndex.beats, id, "beat").file, BeatSchema);
+  }
+
+  loadEvent(id: string): Promise<EventDefinition> {
+    return this.read(this.find(this.storyIndex.events, id, "event").file, EventSchema);
+  }
+
+  async loadPhoneIndex(): Promise<PhoneIndex> {
+    if (!this.manifest.capabilities.phone.enabled) throw new Error("PHONE_DISABLED");
+    return this.read(this.manifest.capabilities.phone.index, PhoneIndexSchema);
+  }
+
+  async loadPhonePage(id: string): Promise<PhonePage> {
+    const index = await this.loadPhoneIndex();
+    return this.read(this.find(index.pages, id, "phone page").file, PhonePageSchema);
+  }
+
+  private find<T extends { id: string }>(entries: T[], id: string, kind: string): T {
+    const entry = entries.find((candidate) => candidate.id === id);
+    if (!entry) throw new Error(`UNKNOWN_${kind.toUpperCase().replaceAll(" ", "_")}: ${id}`);
+    return entry;
+  }
+
+  private index<T>(relative: string): T {
+    const value = this.cache.get(relative);
+    if (!value) throw new Error(`STORY_INDEX_NOT_LOADED: ${relative}`);
+    return value as T;
+  }
+
+  private async read<T>(relative: string, schema: z.ZodType<T>): Promise<T> {
+    const cached = this.cache.get(relative);
+    if (cached) return cached as T;
+    const parsed = schema.parse(JSON.parse(await Bun.file(join(this.root, relative)).text()));
+    this.cache.set(relative, parsed);
+    this.reads.push(relative);
+    return parsed;
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "id": "fixture",
+  "title": "雾村",
+  "version": "1",
+  "initialLocationId": "village_gate",
+  "initialPhaseId": "opening",
+  "initialConfirmedLocationIds": ["village_gate"],
+  "capabilities": {
+    "map": true,
+    "inventory": true,
+    "phone": {
+      "enabled": true,
+      "index": "phone/index.json"
+    }
+  },
+  "itemsFile": "items.json",
+  "assets": []
+}

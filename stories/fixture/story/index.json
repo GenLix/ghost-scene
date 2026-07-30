@@ -1,0 +1,29 @@
+{
+  "phases": [
+    {
+      "id": "opening"
+    }
+  ],
+  "beats": [
+    {
+      "id": "opening",
+      "file": "story/beats/opening.json",
+      "phaseId": "opening",
+      "locationId": "village_gate",
+      "requiredFlags": []
+    }
+  ],
+  "events": [
+    {
+      "id": "blocked_escape",
+      "file": "story/events/blocked_escape.json",
+      "phaseId": "opening",
+      "locationId": "village_gate",
+      "requiredFlags": ["culprit_bound"],
+      "actorIds": ["chief"],
+      "forced": true,
+      "blockedGoalTags": ["culprit_reaches_victim"]
+    }
+  ],
+  "endings": []
+}
