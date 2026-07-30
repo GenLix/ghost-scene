@@ -201,6 +201,78 @@ test("post-response Director rejection emits a partial metric and commits nothin
   expect(observed[0]!.modelCalls[0]!.purpose).toBe("director");
 });
 
+test("recovery cardinality rejection is recorded exactly once after a Director response", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.endings = [];
+    const recoveryIds = new Set([
+      "power_cut_escape",
+      "accomplice_distraction",
+      "culprit_remains_bound",
+    ]);
+    index.events = index.events
+      .filter((event: any) => recoveryIds.has(event.id))
+      .map((event: any) => {
+        const entry = {
+          ...event,
+          locationId: "village_gate",
+          forced: false,
+        };
+        delete entry.trigger;
+        return entry;
+      });
+  });
+  for (const eventId of [
+    "power_cut_escape",
+    "accomplice_distraction",
+    "culprit_remains_bound",
+  ]) {
+    editJson(root, `story/events/${eventId}.json`, (event) => {
+      event.conditions = [
+        { type: "flag", id: "culprit_bound", equals: true },
+      ];
+    });
+  }
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "metrics-cardinality", story, 8);
+  db.query("UPDATE runs SET flags_json = '{\"culprit_bound\":true}' WHERE id = ?").run(
+    run.id,
+  );
+  const before = tableSnapshot(db);
+  const observed: TurnMetrics[] = [];
+
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "two-recoveries",
+      action: { type: "wait" },
+      model: async <T>(request: ModelRequest<T>) =>
+        (request.purpose === "director"
+          ? {
+              eventIds: ["power_cut_escape", "accomplice_distraction"],
+              awakenCharacterIds: ["chief"],
+              reasonCode: "blocked_goal",
+            }
+          : {
+              characterId: (request.input as { character: { id: string } }).character.id,
+            }) as T,
+      metricsSink: (metrics) => {
+        observed.push(metrics);
+      },
+    }),
+  ).rejects.toThrow("INVALID_RECOVERY_PLAN");
+
+  expect(tableSnapshot(db)).toEqual(before);
+  expect(observed).toHaveLength(1);
+  expect(observed[0]!.rejectedProposals).toEqual([
+    { source: "director", code: "INVALID_RECOVERY_PLAN" },
+  ]);
+});
+
 test("post-response NPC rejection is observable while transport errors are not proposals", async () => {
   const root = copiedFixture();
   editJson(root, "story/index.json", (index) => {

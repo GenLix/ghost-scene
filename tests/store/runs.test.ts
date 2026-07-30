@@ -184,6 +184,155 @@ test("a projected turn cannot rewrite its persisted random seed", async () => {
   expect(tableSnapshot(db)).toEqual(before);
 });
 
+test("projected commits cannot jump or rewind the random cursor without a random event", async () => {
+  for (const testCase of [
+    { installationId: "cursor-jump", storedCursor: 0, projectedCursor: 99 },
+    { installationId: "cursor-rewind", storedCursor: 1, projectedCursor: 0 },
+  ]) {
+    const { story, db } = await fixture();
+    const run = await getOrCreateRun(
+      db,
+      testCase.installationId,
+      story,
+      41,
+    );
+    db.query("UPDATE run_random_state SET cursor = ? WHERE run_id = ?").run(
+      testCase.storedCursor,
+      run.id,
+    );
+    const projection = baseProjection(db, run);
+    projection.randomState.cursor = testCase.projectedCursor;
+    const before = tableSnapshot(db);
+
+    expect(() =>
+      commitTurn(
+        db,
+        run.id,
+        testCase.installationId,
+        0,
+        { turn: 1, narrative: [], events: [] },
+        projection,
+        story,
+      ),
+    ).toThrow("RANDOM_CURSOR_MISMATCH");
+    expect(tableSnapshot(db)).toEqual(before);
+  }
+});
+
+test("projected commits reject more than one authored random event atomically", async () => {
+  const { story, db } = await fixture();
+  const run = await getOrCreateRun(db, "multiple-random-events", story, 42);
+  const projection = baseProjection(db, run);
+  projection.randomState.cursor = 2;
+  const events = await Promise.all(
+    ["mist_bell", "crow_shadow"].map(async (eventId) => {
+      const definition = await story.loadEvent(eventId);
+      return {
+        id: `${run.id}:1:story:${eventId}`,
+        type: "story.event" as const,
+        source: "event" as const,
+        eventId,
+        actorIds: definition.actorIds,
+        locationId: "village_gate",
+        summary: definition.summary,
+        narrative: definition.narrative,
+      };
+    }),
+  );
+  const before = tableSnapshot(db);
+
+  expect(() =>
+    commitTurn(
+      db,
+      run.id,
+      "multiple-random-events",
+      0,
+      { turn: 1, narrative: [], events },
+      projection,
+      story,
+    ),
+  ).toThrow("MULTIPLE_RANDOM_EVENTS");
+  expect(tableSnapshot(db)).toEqual(before);
+});
+
+test("projected commits reject random cursor overflow atomically", async () => {
+  const { story, db } = await fixture();
+  const run = await getOrCreateRun(db, "random-cursor-overflow", story, 43);
+  db.query("UPDATE run_random_state SET cursor = ? WHERE run_id = ?").run(
+    0xffff_ffff,
+    run.id,
+  );
+  const projection = baseProjection(db, run);
+  const definition = await story.loadEvent("mist_bell");
+  const before = tableSnapshot(db);
+
+  expect(() =>
+    commitTurn(
+      db,
+      run.id,
+      "random-cursor-overflow",
+      0,
+      {
+        turn: 1,
+        narrative: [],
+        events: [
+          {
+            id: `${run.id}:1:story:mist_bell`,
+            type: "story.event",
+            source: "event",
+            eventId: "mist_bell",
+            actorIds: definition.actorIds,
+            locationId: "village_gate",
+            summary: definition.summary,
+            narrative: definition.narrative,
+          },
+        ],
+      },
+      projection,
+      story,
+    ),
+  ).toThrow("RANDOM_CURSOR_EXHAUSTED");
+  expect(tableSnapshot(db)).toEqual(before);
+});
+
+test("an old-run fallback seed is immutable and persists cursor zero after an eventless turn", async () => {
+  const { story, db } = await fixture();
+  const run = await getOrCreateRun(db, "old-run-zero-draw", story, 44);
+  db.query("DELETE FROM run_random_state WHERE run_id = ?").run(run.id);
+  const fallback = loadRunRandomState(db, run.id);
+  const invalidProjection = baseProjection(db, run);
+  invalidProjection.randomState.seed = (fallback.seed + 1) >>> 0;
+  const before = tableSnapshot(db);
+
+  expect(() =>
+    commitTurn(
+      db,
+      run.id,
+      "old-run-wrong-seed",
+      0,
+      { turn: 1, narrative: [], events: [] },
+      invalidProjection,
+      story,
+    ),
+  ).toThrow("RANDOM_SEED_MISMATCH");
+  expect(tableSnapshot(db)).toEqual(before);
+
+  const projection = baseProjection(db, run);
+  commitTurn(
+    db,
+    run.id,
+    "old-run-zero-draw",
+    0,
+    { turn: 1, narrative: [], events: [] },
+    projection,
+    story,
+  );
+  expect(loadRunRandomState(db, run.id)).toEqual({
+    seed: fallback.seed,
+    cursor: 0,
+  });
+});
+
 test("loaded SQL world state satisfies character-location and item-holder conditions", async () => {
   const { story, db } = await fixture();
   const run = await getOrCreateRun(db, "install-a", story);

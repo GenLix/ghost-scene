@@ -93,6 +93,9 @@ function measuredModel(
       const response = await model(request);
       markResponse();
       return response;
+    } catch (error) {
+      if (errorCode(error) === "MODEL_OUTPUT_INVALID") markResponse();
+      throw error;
     } finally {
       metrics.modelCalls.push({
         purpose: request.purpose,
@@ -655,15 +658,21 @@ async function planStoryEvents(
       goal.alternateEventId,
     ]),
   );
+  const blockedGoal = story.storyIndex.recoveryGoals.find(
+    ({ blockedWhenFlag }) => world.run.flags[blockedWhenFlag] === true,
+  );
   const triggerMatches = (entry: EventEntry): boolean =>
     entry.trigger === undefined ||
     (entry.trigger.type === "phase_entry" && phaseEntered) ||
     (entry.trigger.type === "stagnation" &&
-      world.stagnationCount >= entry.trigger.afterTurns);
+      world.stagnationCount >= entry.trigger.afterTurns) ||
+    (entry.trigger.type === "blocked_goal" &&
+      entry.trigger.goalId === blockedGoal?.goalId);
   const genericEntries = story.storyIndex.events.filter(
     (entry) =>
       !recoveryIds.has(entry.id) &&
       entry.trigger?.type !== "random" &&
+      entry.trigger?.type !== "blocked_goal" &&
       triggerMatches(entry),
   );
   const forced = await eligibleEventDefinitions(
@@ -676,9 +685,6 @@ async function planStoryEvents(
     forced.flatMap(({ definition }) => definition.actorIds),
   );
 
-  const blockedGoal = story.storyIndex.recoveryGoals.find(
-    ({ blockedWhenFlag }) => world.run.flags[blockedWhenFlag] === true,
-  );
   if (blockedGoal) {
     const failedRecoveryCount = world.recoveryCounts[blockedGoal.goalId] ?? 0;
     const alternateEntry = story.storyIndex.events.find(
@@ -731,7 +737,13 @@ async function planStoryEvents(
       const plan = metrics
         ? await planDirectorWithMetrics(directorInput, model, metrics)
         : await planDirectorTurn(directorInput, model);
-      if (plan.eventIds.length !== 1) throw new Error("INVALID_RECOVERY_PLAN");
+      if (plan.eventIds.length !== 1) {
+        metrics?.rejectedProposals.push({
+          source: "director",
+          code: "INVALID_RECOVERY_PLAN",
+        });
+        throw new Error("INVALID_RECOVERY_PLAN");
+      }
       const choice = eligibleRecovery.find(
         ({ definition }) => definition.id === plan.eventIds[0],
       );

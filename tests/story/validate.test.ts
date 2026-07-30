@@ -271,6 +271,27 @@ test("recovery events must consistently represent their blocked flag and goal", 
   ).toContain("REPEATABLE_ALTERNATE_EVENT");
 });
 
+test("accepts exact blocked-goal triggers on recovery and alternate events", async () => {
+  const root = copyFixture();
+  const storyPath = join(root, "story/index.json");
+  const story = readJson(storyPath);
+  const recoveryEventIds = new Set([
+    ...story.recoveryGoals[0].recoveryEventIds,
+    story.recoveryGoals[0].alternateEventId,
+  ]);
+  for (const event of story.events) {
+    if (recoveryEventIds.has(event.id)) {
+      event.trigger = {
+        type: "blocked_goal",
+        goalId: story.recoveryGoals[0].goalId,
+      };
+    }
+  }
+  writeJson(storyPath, story);
+
+  expect(await validateStory(root)).toEqual([]);
+});
+
 test("validates compact initial item holders and authored trigger references", async () => {
   const root = copyFixture();
   const manifestPath = join(root, "manifest.json");

@@ -666,8 +666,9 @@ export function commitTurn(
       return;
     }
     if (parsedResult.turn !== expectedTurn + 1) throw new Error("RESULT_TURN_MISMATCH");
+    let randomEventCount = 0;
     if (safeProjection && story) {
-      validateProjectionAuthority(
+      randomEventCount = validateProjectionAuthority(
         db,
         runId,
         expectedTurn,
@@ -675,6 +676,21 @@ export function commitTurn(
         safeProjection,
         story,
       );
+    }
+    if (safeProjection) {
+      const currentRandomState = loadRunRandomState(db, runId);
+      if (currentRandomState.seed !== safeProjection.randomState.seed) {
+        throw new Error("RANDOM_SEED_MISMATCH");
+      }
+      if (randomEventCount > UINT32_MAX - currentRandomState.cursor) {
+        throw new Error("RANDOM_CURSOR_EXHAUSTED");
+      }
+      if (
+        safeProjection.randomState.cursor !==
+        currentRandomState.cursor + randomEventCount
+      ) {
+        throw new Error("RANDOM_CURSOR_MISMATCH");
+      }
     }
     const update = db
       .query(
@@ -703,14 +719,6 @@ export function commitTurn(
         safeProjection.stagnationCount,
         JSON.stringify(safeProjection.recoveryCounts),
       );
-      const stored = db
-        .query<{ seed: number }, [string]>(
-          "SELECT seed FROM run_random_state WHERE run_id = ?",
-        )
-        .get(runId);
-      if (stored && stored.seed !== safeProjection.randomState.seed) {
-        throw new Error("RANDOM_SEED_MISMATCH");
-      }
       db.query(
         "INSERT INTO run_random_state (run_id, seed, cursor) VALUES (?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET cursor = excluded.cursor",
       ).run(
@@ -908,7 +916,7 @@ function validateProjectionAuthority(
   result: TurnResult,
   projection: TurnCommitProjection,
   story: StoryRepository,
-): void {
+): number {
   const run = db
     .query<{ story_id: string; story_version: string }, [string]>(
       "SELECT story_id, story_version FROM runs WHERE id = ?",
@@ -1027,6 +1035,7 @@ function validateProjectionAuthority(
   if (new Set(eventIdsInResult).size !== eventIdsInResult.length) {
     throw new Error("DUPLICATE_WORLD_EVENT");
   }
+  let randomEventCount = 0;
   for (const event of result.events) {
     if (event.type === "player.moved") {
       if (!locationIds.has(event.from) || !locationIds.has(event.to)) {
@@ -1078,8 +1087,16 @@ function validateProjectionAuthority(
         projection,
         story,
       );
+      if (
+        event.source === "event" &&
+        story.storyIndex.events.find(({ id }) => id === event.eventId)?.trigger
+          ?.type === "random"
+      ) {
+        randomEventCount += 1;
+      }
     }
   }
+  if (randomEventCount > 1) throw new Error("MULTIPLE_RANDOM_EVENTS");
   validateProjectionMemories(
     db,
     runId,
@@ -1091,6 +1108,7 @@ function validateProjectionAuthority(
     characters,
     locationIds,
   );
+  return randomEventCount;
 }
 
 export interface TurnCommitProjection {

@@ -10,6 +10,11 @@ import {
   decideNpc,
   type NpcInput,
 } from "../../src/runtime-harness/npc";
+import type { TurnMetrics } from "../../src/runtime-harness/metrics";
+import { runTurn } from "../../src/runtime-harness/run-turn";
+import { StoryRepository } from "../../src/story/repository";
+import { openDatabase } from "../../src/store/database";
+import { getOrCreateRun } from "../../src/store/runs";
 
 const originalFetch = globalThis.fetch;
 const originalEnv = {
@@ -297,6 +302,91 @@ test("callJson normalizes HTTP, envelope, JSON, and caller-schema failures", asy
   for (const [response, code] of cases) {
     setFetch(async () => response.clone());
     await expect(callJson(request)).rejects.toThrow(code);
+  }
+});
+
+test("metrics classify only callJson caller-schema failures as response-aware proposal rejections", async () => {
+  const cases = [
+    {
+      installationId: "call-json-output",
+      fetch: async () =>
+        Response.json({
+          choices: [{ message: { content: '{"unexpected":true}' } }],
+        }),
+      code: "MODEL_OUTPUT_INVALID",
+      rejectedCount: 2,
+    },
+    {
+      installationId: "call-json-envelope",
+      fetch: async () => Response.json({ choices: [] }),
+      code: "MODEL_RESPONSE_INVALID",
+      rejectedCount: 0,
+    },
+    {
+      installationId: "call-json-json",
+      fetch: async () =>
+        Response.json({
+          choices: [{ message: { content: "not json" } }],
+        }),
+      code: "MODEL_JSON_INVALID",
+      rejectedCount: 0,
+    },
+    {
+      installationId: "call-json-transport",
+      fetch: async () => {
+        throw new Error("transport detail");
+      },
+      code: "MODEL_REQUEST_FAILED",
+      rejectedCount: 0,
+    },
+    {
+      installationId: "call-json-timeout",
+      fetch: async (_input: string | URL | Request, init?: RequestInit) => {
+        await new Promise<void>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(init.signal?.reason),
+          );
+        });
+        throw new Error("unreachable");
+      },
+      code: "MODEL_TIMEOUT",
+      rejectedCount: 0,
+    },
+  ];
+
+  for (const testCase of cases) {
+    setFetch(testCase.fetch);
+    const story = await StoryRepository.open("stories/fixture");
+    const db = openDatabase(":memory:");
+    const run = await getOrCreateRun(
+      db,
+      testCase.installationId,
+      story,
+      7,
+    );
+    const observed: TurnMetrics[] = [];
+
+    await expect(
+      runTurn({
+        db,
+        story,
+        runId: run.id,
+        requestId: "turn",
+        action: { type: "wait" },
+        model: callJson,
+        metricsSink: (metrics) => {
+          observed.push(metrics);
+        },
+      }),
+    ).rejects.toThrow(testCase.code);
+
+    expect(observed).toHaveLength(1);
+    expect(observed[0]!.rejectedProposals).toEqual(
+      Array.from({ length: testCase.rejectedCount }, () => ({
+        source: "npc",
+        code: "MODEL_OUTPUT_INVALID",
+      })),
+    );
   }
 });
 

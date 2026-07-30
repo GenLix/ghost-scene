@@ -554,6 +554,120 @@ test("blocked-goal recovery attempts advance across turns and use the alternate 
   ).toEqual({ recovery_counts_json: '{"culprit_reaches_victim":2}' });
 });
 
+test("exact blocked-goal triggers release one recovery and then its alternate", async () => {
+  const root = copiedFixture();
+  configureSimpleRecovery(root);
+  editJson(root, "story/index.json", (index) => {
+    const goal = index.recoveryGoals[0];
+    goal.maxRecoveryAttempts = 1;
+    const eventIds = new Set([
+      ...goal.recoveryEventIds,
+      goal.alternateEventId,
+    ]);
+    for (const event of index.events) {
+      if (eventIds.has(event.id)) {
+        event.trigger = { type: "blocked_goal", goalId: goal.goalId };
+      }
+    }
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "blocked-goal-trigger", story);
+  db.query("UPDATE runs SET flags_json = '{\"culprit_bound\":true}' WHERE id = ?").run(
+    run.id,
+  );
+  const model: JsonModel = async <T>(request: ModelRequest<T>) =>
+    (request.purpose === "director"
+      ? {
+          eventIds: ["power_cut_escape"],
+          awakenCharacterIds: ["chief"],
+          reasonCode: "blocked_goal",
+        }
+      : {
+          characterId: (request.input as { character: { id: string } }).character.id,
+        }) as T;
+
+  const recovery = await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "recovery",
+    action: { type: "wait" },
+    model,
+  });
+  const alternate = await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "alternate",
+    action: { type: "wait" },
+    model,
+  });
+
+  expect(
+    recovery.events
+      .filter((event) => event.type === "story.event")
+      .map((event) => event.eventId),
+  ).toContain("power_cut_escape");
+  expect(
+    alternate.events
+      .filter((event) => event.type === "story.event")
+      .map((event) => event.eventId),
+  ).toContain("culprit_remains_bound");
+});
+
+test("blocked-goal triggers require the active goal and never enter the generic forced path", async () => {
+  const root = copiedFixture();
+  configureSimpleRecovery(root);
+  editJson(root, "story/index.json", (index) => {
+    const activeGoalId = index.recoveryGoals[0].goalId;
+    for (const event of index.events) {
+      event.trigger = { type: "blocked_goal", goalId: "other_goal" };
+    }
+    index.events.push({
+      id: "rogue_generic",
+      file: "story/events/rogue_generic.json",
+      phaseId: "opening",
+      locationId: "village_gate",
+      requiredFlags: [],
+      actorIds: [],
+      forced: true,
+      blockedGoalTags: [],
+      trigger: { type: "blocked_goal", goalId: activeGoalId },
+    });
+  });
+  writeFileSync(
+    join(root, "story/events/rogue_generic.json"),
+    JSON.stringify({
+      id: "rogue_generic",
+      summary: "must stay outside the generic path",
+      actorIds: [],
+      conditions: [],
+      effects: [],
+      narrative: ["must not fire"],
+    }),
+  );
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "blocked-goal-exactness", story);
+  db.query("UPDATE runs SET flags_json = '{\"culprit_bound\":true}' WHERE id = ?").run(
+    run.id,
+  );
+
+  const result = await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "turn",
+    action: { type: "wait" },
+    model: quietModel,
+  });
+
+  expect(
+    result.events.filter((event) => event.type === "story.event"),
+  ).toEqual([]);
+});
+
 test("invalid Director output rolls back projected beats, recovery, initialization, and memories", async () => {
   const root = copiedFixture();
   configureSimpleRecovery(root);
