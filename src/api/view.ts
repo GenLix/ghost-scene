@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 
 import type { GameView, RunSnapshot } from "../contracts";
+import { loadCommittedRequest } from "../store/runs";
 import type { StoryRepository } from "../story/repository";
 
 function compareIds(left: { id: string }, right: { id: string }): number {
@@ -18,23 +19,14 @@ function assetUrl(path: string): string {
 function latestNarrative(db: Database, run: RunSnapshot): string[] {
   if (run.turn === 0) return [];
   const row = db
-    .query<{ result_json: string }, [string]>(
-      "SELECT result_json FROM turn_requests WHERE run_id = ? ORDER BY rowid DESC LIMIT 1",
+    .query<{ request_id: string }, [string]>(
+      "SELECT request_id FROM turn_requests WHERE run_id = ? ORDER BY rowid DESC LIMIT 1",
     )
     .get(run.id);
   if (!row) throw new Error("TURN_RESULT_NOT_FOUND");
-  const result = JSON.parse(row.result_json) as unknown;
-  if (
-    result === null ||
-    typeof result !== "object" ||
-    !Array.isArray((result as { narrative?: unknown }).narrative) ||
-    !(result as { narrative: unknown[] }).narrative.every(
-      (line) => typeof line === "string",
-    )
-  ) {
-    throw new Error("INVALID_TURN_RESULT");
-  }
-  return (result as { narrative: string[] }).narrative;
+  const result = loadCommittedRequest(db, run.id, row.request_id);
+  if (!result || result.turn !== run.turn) throw new Error("INVALID_TURN_RESULT");
+  return result.narrative;
 }
 
 export async function toGameView({

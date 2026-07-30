@@ -126,6 +126,57 @@ test("strict game boundaries reject bad identities, JSON, actions, and extra fie
   }
 });
 
+test("turn requires JSON media type before creating a run or calling the model", async () => {
+  let modelCalls = 0;
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    modelCalls += 1;
+    return scriptedModel(request);
+  };
+  const { db, handler } = await fixture("stories/fixture", model);
+  const body = JSON.stringify({
+    requestId: crypto.randomUUID(),
+    action: { type: "wait" },
+  });
+  const missingType = new Request("http://test/api/game/turn", {
+    method: "POST",
+    headers: { "x-installation-id": crypto.randomUUID() },
+    body: new TextEncoder().encode(body),
+  });
+  const textPlain = new Request("http://test/api/game/turn", {
+    method: "POST",
+    headers: {
+      "content-type": "text/plain",
+      "x-installation-id": crypto.randomUUID(),
+    },
+    body,
+  });
+
+  for (const response of await Promise.all([
+    handler(missingType),
+    handler(textPlain),
+  ])) {
+    expect(response.status).toBe(415);
+    expect(await json(response)).toEqual({
+      error: "UNSUPPORTED_MEDIA_TYPE",
+    });
+  }
+  expect(tableCount(db, "runs")).toBe(0);
+  expect(modelCalls).toBe(0);
+
+  const accepted = await handler(
+    new Request("http://test/api/game/turn", {
+      method: "POST",
+      headers: {
+        "content-type": "Application/JSON; Charset=UTF-8",
+        "x-installation-id": crypto.randomUUID(),
+      },
+      body,
+    }),
+  );
+  expect(accepted.status).toBe(200);
+  expect(tableCount(db, "runs")).toBe(1);
+});
+
 test("declared and streamed bodies over 16 KiB are rejected and the stream is cancelled", async () => {
   const { handler } = await fixture();
   const installationId = crypto.randomUUID();
@@ -298,6 +349,58 @@ test("turn returns a fresh view, is idempotent under concurrency, and never retu
     db.query<{ turn: number }, []>("SELECT turn FROM runs").get(),
   ).toEqual({ turn: 1 });
   expect(tableCount(db, "turn_requests")).toBe(1);
+});
+
+test("incomplete stored turn JSON fails closed without leaking its narrative", async () => {
+  const { db, handler } = await fixture();
+  const installationId = crypto.randomUUID();
+  const committed = await handler(
+    turn(installationId, crypto.randomUUID(), { type: "wait" }),
+  );
+  expect(committed.status).toBe(200);
+  db.query("UPDATE turn_requests SET result_json = ?").run(
+    JSON.stringify({ narrative: ["CORRUPT_SECRET"] }),
+  );
+
+  const response = await handler(
+    new Request("http://test/api/game", {
+      headers: { "x-installation-id": installationId },
+    }),
+  );
+  const text = await response.text();
+  expect(response.status).toBe(500);
+  expect(JSON.parse(text)).toEqual({ error: "INTERNAL_ERROR" });
+  expect(text).not.toContain("CORRUPT_SECRET");
+});
+
+test("stored turn result must match the authoritative run turn", async () => {
+  const { db, handler } = await fixture();
+  const installationId = crypto.randomUUID();
+  const committed = await handler(
+    turn(installationId, crypto.randomUUID(), { type: "wait" }),
+  );
+  expect(committed.status).toBe(200);
+  const row = db
+    .query<{ result_json: string }, []>(
+      "SELECT result_json FROM turn_requests",
+    )
+    .get()!;
+  const wrongTurn = JSON.parse(row.result_json);
+  wrongTurn.turn += 1;
+  wrongTurn.narrative = ["WRONG_TURN_SECRET"];
+  db.query("UPDATE turn_requests SET result_json = ?").run(
+    JSON.stringify(wrongTurn),
+  );
+
+  const response = await handler(
+    new Request("http://test/api/game", {
+      headers: { "x-installation-id": installationId },
+    }),
+  );
+  const text = await response.text();
+  expect(response.status).toBe(500);
+  expect(JSON.parse(text)).toEqual({ error: "INTERNAL_ERROR" });
+  expect(text).not.toContain("WRONG_TURN_SECRET");
 });
 
 test("model failure leaves the prior game view authoritative and hides provider details", async () => {

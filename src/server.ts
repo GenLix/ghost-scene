@@ -135,6 +135,15 @@ async function readBody(request: Request): Promise<Uint8Array> {
 }
 
 async function turnRequest(request: Request): Promise<z.infer<typeof TurnRequestSchema>> {
+  if (
+    request.headers
+      .get("content-type")
+      ?.split(";", 1)[0]
+      ?.trim()
+      .toLowerCase() !== "application/json"
+  ) {
+    throw new Error("UNSUPPORTED_MEDIA_TYPE");
+  }
   const bytes = await readBody(request);
   let value: unknown;
   try {
@@ -149,6 +158,9 @@ async function turnRequest(request: Request): Promise<z.infer<typeof TurnRequest
 
 function publicError(error: unknown): Response {
   const code = error instanceof Error ? error.message : "";
+  if (code === "UNSUPPORTED_MEDIA_TYPE") {
+    return errorResponse(code, 415);
+  }
   if (
     code === "MISSING_INSTALLATION_ID" ||
     code === "INVALID_INSTALLATION_ID" ||
