@@ -1,6 +1,14 @@
 import { z } from "zod";
 
+import {
+  MAX_DIRECTOR_CANDIDATE_EVENTS,
+  MAX_DIRECTOR_EVENT_SUMMARY_LENGTH,
+  MAX_DIRECTOR_ID_LENGTH,
+  MAX_EVENT_ACTOR_IDS,
+} from "./limits";
+
 const NonEmptyString = z.string().min(1);
+const DirectorId = NonEmptyString.max(MAX_DIRECTOR_ID_LENGTH);
 
 export const ConditionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("flag"), id: NonEmptyString, equals: z.boolean() }).strict(),
@@ -136,9 +144,9 @@ export const BeatSchema = z
 
 export const EventSchema = z
   .object({
-    id: NonEmptyString,
-    summary: NonEmptyString,
-    actorIds: z.array(NonEmptyString),
+    id: DirectorId,
+    summary: NonEmptyString.max(MAX_DIRECTOR_EVENT_SUMMARY_LENGTH),
+    actorIds: z.array(DirectorId).max(MAX_EVENT_ACTOR_IDS),
     conditions: z.array(ConditionSchema),
     effects: z.array(EffectSchema),
     narrative: z.array(NonEmptyString),
@@ -191,7 +199,8 @@ const BeatIndexEntrySchema = StoryChunkIndexEntrySchema.extend({
 }).strict();
 
 const EventIndexEntrySchema = StoryChunkIndexEntrySchema.extend({
-  actorIds: z.array(NonEmptyString).default([]),
+  id: DirectorId,
+  actorIds: z.array(DirectorId).max(MAX_EVENT_ACTOR_IDS).default([]),
   forced: z.boolean().default(false),
   blockedGoalTags: z.array(NonEmptyString).default([]),
 }).strict();
@@ -208,9 +217,12 @@ const RecoveryGoalIndexEntrySchema = z
   .object({
     goalId: NonEmptyString,
     blockedWhenFlag: NonEmptyString,
-    recoveryEventIds: z.array(NonEmptyString).min(1),
+    recoveryEventIds: z
+      .array(DirectorId)
+      .min(1)
+      .max(MAX_DIRECTOR_CANDIDATE_EVENTS),
     maxRecoveryAttempts: z.number().int().positive(),
-    alternateEventId: NonEmptyString,
+    alternateEventId: DirectorId,
   })
   .strict()
   .superRefine(({ recoveryEventIds, alternateEventId }, context) => {

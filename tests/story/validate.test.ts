@@ -257,6 +257,95 @@ test("recovery events must consistently represent their blocked flag and goal", 
   }
 });
 
+test("event indexes and chunks enforce Director actor and summary limits", async () => {
+  const indexRoot = copyFixture();
+  const indexPath = join(indexRoot, "story/index.json");
+  const indexStory = readJson(indexPath);
+  indexStory.events[0].actorIds = Array.from(
+    { length: 17 },
+    (_, index) => `actor_${index}`,
+  );
+  writeJson(indexPath, indexStory);
+  expect((await validateStory(indexRoot)).map(({ code }) => code)).toContain(
+    "INVALID_INDEX",
+  );
+
+  for (const mutation of [
+    { actorIds: Array.from({ length: 17 }, (_, index) => `actor_${index}`) },
+    { summary: "x".repeat(2_001) },
+  ]) {
+    const chunkRoot = copyFixture();
+    const chunkPath = join(
+      chunkRoot,
+      "story/events/power_cut_escape.json",
+    );
+    const chunk = readJson(chunkPath);
+    Object.assign(chunk, mutation);
+    writeJson(chunkPath, chunk);
+    expect((await validateStory(chunkRoot)).map(({ code }) => code)).toContain(
+      "INVALID_CHUNK",
+    );
+  }
+});
+
+test("reports an oversized phase and location Director candidate group", async () => {
+  const root = copyFixture();
+  const storyPath = join(root, "story/index.json");
+  const story = readJson(storyPath);
+  story.events.push(
+    ...Array.from({ length: 30 }, (_, index) => ({
+      id: `global_${index}`,
+      file: "story/events/power_cut_escape.json",
+      phaseId: "opening",
+      requiredFlags: [],
+      actorIds: [],
+      forced: false,
+      blockedGoalTags: [],
+    })),
+  );
+  writeJson(storyPath, story);
+
+  const diagnostics = await validateStory(root);
+  expect(
+    diagnostics.filter(
+      ({ code }) => code === "TOO_MANY_DIRECTOR_CANDIDATES",
+    ),
+  ).toEqual([
+    {
+      code: "TOO_MANY_DIRECTOR_CANDIDATES",
+      path: "story/index.json#events",
+      message:
+        "phase opening at location village_gate has 33 potential Director events; maximum is 32",
+    },
+  ]);
+});
+
+test("does not cap total events when phase and location groups stay bounded", async () => {
+  const root = copyFixture();
+  const storyPath = join(root, "story/index.json");
+  const story = readJson(storyPath);
+  story.phases.push({ id: "later" });
+  for (const phaseId of ["opening", "later"]) {
+    story.events.push(
+      ...Array.from({ length: 20 }, (_, index) => ({
+        id: `${phaseId}_${index}`,
+        file: "story/events/power_cut_escape.json",
+        phaseId,
+        locationId: "ancestral_hall",
+        requiredFlags: [],
+        actorIds: [],
+        forced: false,
+        blockedGoalTags: [],
+      })),
+    );
+  }
+  writeJson(storyPath, story);
+
+  expect((await validateStory(root)).map(({ code }) => code)).not.toContain(
+    "TOO_MANY_DIRECTOR_CANDIDATES",
+  );
+});
+
 test("rejects a phone index reference when phone is disabled", async () => {
   const root = copyFixture();
   const manifestPath = join(root, "manifest.json");

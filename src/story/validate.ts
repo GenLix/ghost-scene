@@ -1,6 +1,7 @@
 import { ZodError, type ZodType } from "zod";
 
 import { readStoryJson, resolveStoryPath, StoryPathError } from "./read";
+import { MAX_DIRECTOR_CANDIDATE_EVENTS } from "./limits";
 import {
   BeatSchema,
   CharacterIndexSchema,
@@ -85,6 +86,7 @@ export async function validateStory(root: string): Promise<Diagnostic[]> {
     add,
   );
   validateDuplicateIds(endings, "story/index.json#endings", "ending", add);
+  validateDirectorCandidateGroups(storyIndex, worldIndex, add);
 
   const locations = await inspectEntries(root, locationEntries, LocationSchema, "location", add);
   const characters = await inspectEntries(
@@ -545,6 +547,32 @@ function validateEndings(
   });
   if (storyIndex.endings.length === 0) {
     add("UNREACHABLE_ENDING", "story/index.json#endings", "story has no reachable ending");
+  }
+}
+
+function validateDirectorCandidateGroups(
+  storyIndex: StoryIndex | undefined,
+  worldIndex: WorldIndex | undefined,
+  add: AddDiagnostic,
+): void {
+  if (!storyIndex || !worldIndex) return;
+  for (const phase of storyIndex.phases) {
+    const phaseEvents = storyIndex.events.filter(
+      (event) => event.phaseId === phase.id,
+    );
+    for (const location of worldIndex.locations) {
+      const count = phaseEvents.filter(
+        (event) =>
+          event.locationId === undefined || event.locationId === location.id,
+      ).length;
+      if (count > MAX_DIRECTOR_CANDIDATE_EVENTS) {
+        add(
+          "TOO_MANY_DIRECTOR_CANDIDATES",
+          "story/index.json#events",
+          `phase ${phase.id} at location ${location.id} has ${count} potential Director events; maximum is ${MAX_DIRECTOR_CANDIDATE_EVENTS}`,
+        );
+      }
+    }
   }
 }
 

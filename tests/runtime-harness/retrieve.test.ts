@@ -255,6 +255,35 @@ test("retrieval fails closed before loading chunks for story mismatch or unknown
   expect(corruptStory.readTrace()).toEqual(corruptTrace);
 });
 
+test("retrieval rejects an oversized Director candidate set without loading chunks", async () => {
+  const root = copiedFixture();
+  editStoryIndex(root, (index) => {
+    index.events = Array.from({ length: 33 }, (_, eventIndex) => ({
+      id: `event_${eventIndex}`,
+      file: "story/events/power_cut_escape.json",
+      phaseId: "opening",
+      requiredFlags: [],
+      actorIds: [],
+      forced: false,
+      blockedGoalTags: [],
+    }));
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "install-limit", story);
+  const traceBefore = story.readTrace();
+
+  await expect(
+    retrieveWorldSlice({
+      db,
+      story,
+      runId: run.id,
+      action: { type: "wait" },
+    }),
+  ).rejects.toThrow(/^DIRECTOR_CANDIDATE_LIMIT_EXCEEDED$/);
+  expect(story.readTrace()).toEqual(traceBefore);
+});
+
 test("concurrent retrievals share physical reads without mixing request traces", async () => {
   const story = await StoryRepository.open("stories/fixture");
   const leftDb = openDatabase(":memory:");

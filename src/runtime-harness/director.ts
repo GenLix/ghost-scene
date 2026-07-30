@@ -1,36 +1,47 @@
 import { z } from "zod";
 
 import type { JsonModel, ModelRequest } from "../ai/call-json";
+import {
+  MAX_DIRECTOR_CANDIDATE_EVENTS,
+  MAX_DIRECTOR_EVENT_SUMMARY_LENGTH,
+  MAX_DIRECTOR_ID_LENGTH,
+  MAX_EVENT_ACTOR_IDS,
+} from "../story/limits";
 
 const Id = z
   .string()
   .min(1)
-  .max(128)
+  .max(MAX_DIRECTOR_ID_LENGTH)
   .refine((value) => value.trim() === value);
 const Summary = z
   .string()
   .min(1)
-  .max(2_000)
+  .max(MAX_DIRECTOR_EVENT_SUMMARY_LENGTH)
   .refine((value) => value.trim() === value);
 const ReasonCode = z.enum(["none", "stalled", "blocked_goal", "phase_entry"]);
-const UniqueIds = z
-  .array(Id)
-  .refine((ids) => new Set(ids).size === ids.length);
+const uniqueIds = (max: number) =>
+  z
+    .array(Id)
+    .max(max)
+    .refine((ids) => new Set(ids).size === ids.length);
+const EventActorIds = uniqueIds(MAX_EVENT_ACTOR_IDS);
 
 const DirectorInputSchema = z
   .object({
     trigger: ReasonCode,
     failedRecoveryCount: z.number().int().nonnegative(),
     maxRecoveryAttempts: z.number().int().positive(),
-    eligibleEvents: z.array(
-      z
-        .object({
-          id: Id,
-          summary: Summary,
-          actorIds: UniqueIds,
-        })
-        .strict(),
-    ),
+    eligibleEvents: z
+      .array(
+        z
+          .object({
+            id: Id,
+            summary: Summary,
+            actorIds: EventActorIds,
+          })
+          .strict(),
+      )
+      .max(MAX_DIRECTOR_CANDIDATE_EVENTS),
     alternateEventId: Id.optional(),
   })
   .strict()
@@ -68,8 +79,10 @@ const DirectorInputSchema = z
 
 const DirectorPlanSchema = z
   .object({
-    eventIds: UniqueIds.min(1),
-    awakenCharacterIds: UniqueIds,
+    eventIds: uniqueIds(MAX_DIRECTOR_CANDIDATE_EVENTS).min(1),
+    awakenCharacterIds: uniqueIds(
+      MAX_DIRECTOR_CANDIDATE_EVENTS * MAX_EVENT_ACTOR_IDS,
+    ),
     reasonCode: ReasonCode,
   })
   .strict();

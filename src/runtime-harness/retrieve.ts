@@ -7,6 +7,7 @@ import type {
   RunSnapshot,
 } from "../contracts";
 import { retrieveMemories } from "../core/perception";
+import { MAX_DIRECTOR_CANDIDATE_EVENTS } from "../story/limits";
 import type { StoryRepository } from "../story/repository";
 import type { CharacterDefinition, LocationDefinition } from "../story/schema";
 import { ensureCharacterInitialized, loadRun } from "../store/runs";
@@ -192,6 +193,9 @@ async function retrieveWorldSliceWithoutTrace(
   );
   const candidateBeatIds = uniqueIds(candidateBeats.map(({ id }) => id));
   const candidateEventIds = uniqueIds(candidateEvents.map(({ id }) => id));
+  if (candidateEventIds.length > MAX_DIRECTOR_CANDIDATE_EVENTS) {
+    throw new Error("DIRECTOR_CANDIDATE_LIMIT_EXCEEDED");
+  }
 
   const storyCharacterIds = new Set(
     input.story.characterIndex.characters.map(({ id }) => id),

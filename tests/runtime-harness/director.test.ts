@@ -222,3 +222,46 @@ test("Director rejects invalid input counts and IDs before calling the model", a
   }
   expect(calls).toBe(0);
 });
+
+test("Director rejects oversized candidate and actor lists before calling the model", async () => {
+  let calls = 0;
+  const model: JsonModel = async <T>() => {
+    calls += 1;
+    return {
+      eventIds: ["event_0"],
+      awakenCharacterIds: [],
+      reasonCode: "blocked_goal",
+    } as T;
+  };
+  const tooManyEvents = Array.from({ length: 33 }, (_, index) => ({
+    id: `event_${index}`,
+    summary: `event ${index}`,
+    actorIds: [],
+  }));
+  const tooManyActors = Array.from(
+    { length: 17 },
+    (_, index) => `actor_${index}`,
+  );
+
+  await expect(
+    planDirectorTurn(
+      blockedInput({ eligibleEvents: tooManyEvents }),
+      model,
+    ),
+  ).rejects.toThrow(/^DIRECTOR_INPUT_INVALID$/);
+  await expect(
+    planDirectorTurn(
+      blockedInput({
+        eligibleEvents: [
+          {
+            id: "event_0",
+            summary: "one deterministic event",
+            actorIds: tooManyActors,
+          },
+        ],
+      }),
+      model,
+    ),
+  ).rejects.toThrow(/^DIRECTOR_INPUT_INVALID$/);
+  expect(calls).toBe(0);
+});
