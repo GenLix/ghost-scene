@@ -137,24 +137,34 @@ test("turn requires JSON media type before creating a run or calling the model",
     requestId: crypto.randomUUID(),
     action: { type: "wait" },
   });
-  const missingType = new Request("http://test/api/game/turn", {
-    method: "POST",
-    headers: { "x-installation-id": crypto.randomUUID() },
-    body: new TextEncoder().encode(body),
-  });
-  const textPlain = new Request("http://test/api/game/turn", {
-    method: "POST",
-    headers: {
-      "content-type": "text/plain",
-      "x-installation-id": crypto.randomUUID(),
-    },
-    body,
-  });
-
-  for (const response of await Promise.all([
-    handler(missingType),
-    handler(textPlain),
-  ])) {
+  const request = (contentType?: string) =>
+    new Request("http://test/api/game/turn", {
+      method: "POST",
+      headers: {
+        ...(contentType === undefined
+          ? {}
+          : { "content-type": contentType }),
+        "x-installation-id": crypto.randomUUID(),
+      },
+      body: new TextEncoder().encode(body),
+    });
+  const rejected = [
+    undefined,
+    "text/plain",
+    "application/json;",
+    "application/json; charset",
+    "application/json; charset=",
+    "application/json; charset=utf-8;garbage",
+    "application/json; charset=iso-8859-1",
+    "application/json; charset=utf-8; foo=bar",
+    "application/json; charset=utf-8; charset=utf-8",
+    'application/json; charset="utf-8";',
+    "application/json; charset='utf-8'",
+    "; charset=utf-8",
+  ];
+  for (const response of await Promise.all(
+    rejected.map((contentType) => handler(request(contentType))),
+  )) {
     expect(response.status).toBe(415);
     expect(await json(response)).toEqual({
       error: "UNSUPPORTED_MEDIA_TYPE",
@@ -163,18 +173,17 @@ test("turn requires JSON media type before creating a run or calling the model",
   expect(tableCount(db, "runs")).toBe(0);
   expect(modelCalls).toBe(0);
 
-  const accepted = await handler(
-    new Request("http://test/api/game/turn", {
-      method: "POST",
-      headers: {
-        "content-type": "Application/JSON; Charset=UTF-8",
-        "x-installation-id": crypto.randomUUID(),
-      },
-      body,
-    }),
-  );
-  expect(accepted.status).toBe(200);
-  expect(tableCount(db, "runs")).toBe(1);
+  const accepted = [
+    "application/json",
+    "Application/JSON ; Charset = UTF-8",
+    'application/json; charset="UTF-8"',
+  ];
+  for (const response of await Promise.all(
+    accepted.map((contentType) => handler(request(contentType))),
+  )) {
+    expect(response.status).toBe(200);
+  }
+  expect(tableCount(db, "runs")).toBe(accepted.length);
 });
 
 test("declared and streamed bodies over 16 KiB are rejected and the stream is cancelled", async () => {

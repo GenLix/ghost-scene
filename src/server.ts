@@ -57,6 +57,8 @@ const TurnRequestSchema = z
   })
   .strict();
 const InstallationIdSchema = z.string().uuid();
+const JsonMediaType =
+  /^[ \t]*application\/json[ \t]*(?:;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8")[ \t]*)?$/i;
 
 const ruleErrors = new Set([
   "UNKNOWN_OR_UNREACHABLE_LOCATION",
@@ -135,13 +137,7 @@ async function readBody(request: Request): Promise<Uint8Array> {
 }
 
 async function turnRequest(request: Request): Promise<z.infer<typeof TurnRequestSchema>> {
-  if (
-    request.headers
-      .get("content-type")
-      ?.split(";", 1)[0]
-      ?.trim()
-      .toLowerCase() !== "application/json"
-  ) {
+  if (!JsonMediaType.test(request.headers.get("content-type") ?? "")) {
     throw new Error("UNSUPPORTED_MEDIA_TYPE");
   }
   const bytes = await readBody(request);
