@@ -1,0 +1,818 @@
+import { expect, test } from "bun:test";
+import type { Database } from "bun:sqlite";
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { JsonModel, ModelRequest } from "../../src/ai/call-json";
+import { runTurn } from "../../src/runtime-harness/run-turn";
+import { openDatabase } from "../../src/store/database";
+import {
+  getOrCreateRun,
+  loadRun,
+  restartRun,
+} from "../../src/store/runs";
+import { StoryRepository } from "../../src/story/repository";
+
+async function fixture(installationId = crypto.randomUUID()) {
+  const story = await StoryRepository.open("stories/fixture");
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, installationId, story);
+  return { story, db, run };
+}
+
+function tableSnapshot(db: Database): Record<string, unknown[]> {
+  return Object.fromEntries(
+    [
+      "runs",
+      "run_engine_state",
+      "characters",
+      "memories",
+      "memory_tags",
+      "items",
+      "turn_requests",
+      "discoveries",
+    ].map((table) => [
+      table,
+      db.query(`SELECT * FROM ${table} ORDER BY rowid`).all(),
+    ]),
+  );
+}
+
+const quietModel: JsonModel = async <T>(request: ModelRequest<T>) =>
+  ({
+    characterId: String((request.input as { character?: { id?: string } }).character?.id),
+  }) as T;
+
+function copiedFixture(): string {
+  const root = mkdtempSync(join(tmpdir(), "ghost-turn-story-"));
+  cpSync("stories/fixture", root, { recursive: true });
+  return root;
+}
+
+function editJson(
+  root: string,
+  relative: string,
+  edit: (value: any) => void,
+): void {
+  const path = join(root, relative);
+  const value = JSON.parse(readFileSync(path, "utf8"));
+  edit(value);
+  writeFileSync(path, JSON.stringify(value));
+}
+
+test("invalid action and model failure leave every authoritative table unchanged", async () => {
+  const { story, db, run } = await fixture();
+  const before = tableSnapshot(db);
+
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "invalid",
+      action: { type: "move", to: "ancestral_hall" },
+      model: quietModel,
+    }),
+  ).rejects.toThrow("UNKNOWN_OR_UNREACHABLE_LOCATION");
+  expect(tableSnapshot(db)).toEqual(before);
+
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "failure",
+      action: { type: "wait" },
+      model: async () => {
+        throw new Error("model unavailable");
+      },
+    }),
+  ).rejects.toThrow("model unavailable");
+  expect(tableSnapshot(db)).toEqual(before);
+});
+
+test("same request is committed exactly once sequentially and concurrently", async () => {
+  const { story, db, run } = await fixture();
+  let calls = 0;
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    calls += 1;
+    await Promise.resolve();
+    return {
+      characterId: String((request.input as { character: { id: string } }).character.id),
+    } as T;
+  };
+  const [left, right] = await Promise.all([
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "same",
+      action: { type: "wait" },
+      model,
+    }),
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "same",
+      action: { type: "wait" },
+      model,
+    }),
+  ]);
+  const third = await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "same",
+    action: { type: "wait" },
+    model,
+  });
+
+  expect(right).toEqual(left);
+  expect(third).toEqual(left);
+  expect(loadRun(db, run.id).turn).toBe(1);
+  expect(
+    db
+      .query<{ count: number }, [string]>(
+        "SELECT count(*) AS count FROM turn_requests WHERE run_id = ?",
+      )
+      .get(run.id),
+  ).toEqual({ count: 1 });
+  expect(calls).toBe(2);
+});
+
+test("a rejected queued turn does not poison the run queue", async () => {
+  const { story, db, run } = await fixture();
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "bad",
+      action: { type: "wait" },
+      model: async () => {
+        throw new Error("temporary");
+      },
+    }),
+  ).rejects.toThrow("temporary");
+
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "good",
+      action: { type: "wait" },
+      model: quietModel,
+    }),
+  ).resolves.toMatchObject({ turn: 1 });
+});
+
+test("different runs are not serialized", async () => {
+  const story = await StoryRepository.open("stories/fixture");
+  const db = openDatabase(":memory:");
+  const left = await getOrCreateRun(db, "left", story);
+  const right = await getOrCreateRun(db, "right", story);
+  let active = 0;
+  let peak = 0;
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await Bun.sleep(5);
+    active -= 1;
+    return {
+      characterId: String((request.input as { character: { id: string } }).character.id),
+    } as T;
+  };
+
+  await Promise.all([
+    runTurn({
+      db,
+      story,
+      runId: left.id,
+      requestId: "left",
+      action: { type: "wait" },
+      model,
+    }),
+    runTurn({
+      db,
+      story,
+      runId: right.id,
+      requestId: "right",
+      action: { type: "wait" },
+      model,
+    }),
+  ]);
+  expect(peak).toBeGreaterThan(1);
+});
+
+test("fixed phone search is local, normalized, bounded, and condition checked", async () => {
+  const { story, db, run } = await fixture();
+  let modelCalls = 0;
+  const model: JsonModel = async <T>() => {
+    modelCalls += 1;
+    return {} as T;
+  };
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "search",
+    action: { type: "phone.search", query: "  祠堂  " },
+    model,
+  });
+  expect(
+    db
+      .query(
+        "SELECT discovery_id FROM discoveries WHERE run_id = ? AND kind = 'page'",
+      )
+      .all(run.id),
+  ).toEqual([{ discovery_id: "missing_person" }]);
+  expect(modelCalls).toBe(0);
+
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "long",
+      action: { type: "phone.search", query: "鬼".repeat(65) },
+      model,
+    }),
+  ).rejects.toThrow("SEARCH_QUERY_TOO_LONG");
+});
+
+test("move triggers a destination beat once and records source and destination witnesses correctly", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [
+      {
+        id: "arrival",
+        file: "story/beats/arrival.json",
+        phaseId: "opening",
+        locationId: "ancestral_hall",
+        requiredFlags: [],
+      },
+    ];
+    index.endings = [];
+  });
+  writeFileSync(
+    join(root, "story/beats/arrival.json"),
+    JSON.stringify({
+      id: "arrival",
+      conditions: [
+        { type: "location", characterId: "player", locationId: "ancestral_hall" },
+      ],
+      effects: [{ type: "set_flag", id: "arrived", value: true }],
+      narrative: ["你跨进祠堂。"],
+    }),
+  );
+  editJson(root, "world/ancestral_hall.json", (location) => {
+    location.visibleCharacterIds = ["lin_qiu"];
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "move", story);
+  db.query(
+    "INSERT INTO discoveries VALUES (?, 'location', 'ancestral_hall')",
+  ).run(run.id);
+  db.query(
+    "UPDATE characters SET location_id = 'ancestral_hall' WHERE run_id = ? AND character_id = 'lin_qiu'",
+  ).run(run.id);
+
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "move-there",
+    action: { type: "move", to: "ancestral_hall" },
+    model: quietModel,
+  });
+  expect(loadRun(db, run.id).flags.arrived).toBe(true);
+  expect(
+    db
+      .query(
+        "SELECT character_id, location_id FROM memories WHERE run_id = ? AND event_id LIKE '%:root' ORDER BY character_id",
+      )
+      .all(run.id),
+  ).toEqual([
+    { character_id: "chief", location_id: "village_gate" },
+    { character_id: "lin_qiu", location_id: "ancestral_hall" },
+  ]);
+
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "move-back",
+    action: { type: "move", to: "village_gate" },
+    model: quietModel,
+  });
+  expect(
+    db
+      .query(
+        "SELECT count(*) AS count FROM discoveries WHERE run_id = ? AND kind = 'beat' AND discovery_id = 'arrival'",
+      )
+      .get(run.id),
+  ).toEqual({ count: 1 });
+});
+
+test("remote phone NPC receives only its own state, memories, and actual location", async () => {
+  const { story, db, run } = await fixture();
+  db.query(
+    "UPDATE characters SET location_id = 'ancestral_hall' WHERE run_id = ? AND character_id = 'lin_qiu'",
+  ).run(run.id);
+  const inputs: unknown[] = [];
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    inputs.push(request.input);
+    const input = request.input as {
+      character: { id: string };
+    };
+    return { characterId: input.character.id } as T;
+  };
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "remote-call",
+    action: { type: "phone.call", characterId: "lin_qiu" },
+    model,
+  });
+  expect(inputs).toHaveLength(1);
+  expect(inputs[0]).toMatchObject({
+    character: { id: "lin_qiu" },
+    state: { characterId: "lin_qiu", locationId: "ancestral_hall" },
+    location: { id: "ancestral_hall" },
+  });
+  expect(JSON.stringify(inputs[0])).not.toContain("chief_only");
+  expect(JSON.stringify(inputs[0])).not.toContain('"id":"village_gate","name"');
+});
+
+test("all NPC calls are private and parallel, and no model call runs in a transaction", async () => {
+  const { story, db, run } = await fixture();
+  let active = 0;
+  let peak = 0;
+  const inputs: string[] = [];
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    expect((db as Database & { inTransaction: boolean }).inTransaction).toBe(false);
+    active += 1;
+    peak = Math.max(peak, active);
+    inputs.push(JSON.stringify(request.input));
+    await Bun.sleep(5);
+    active -= 1;
+    const characterId = (request.input as { character: { id: string } }).character.id;
+    return { characterId } as T;
+  };
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "parallel",
+    action: { type: "wait" },
+    model,
+  });
+  expect(peak).toBe(2);
+  expect(inputs).toHaveLength(2);
+  expect(inputs.filter((input) => input.includes("chief_only"))).toHaveLength(1);
+  expect(inputs.filter((input) => input.includes("失踪者最后在祠堂"))).toHaveLength(1);
+});
+
+test("malformed NPC proposal, commit failure, and turn conflict persist no engine effects", async () => {
+  const first = await fixture();
+  const beforeInvalid = tableSnapshot(first.db);
+  await expect(
+    runTurn({
+      db: first.db,
+      story: first.story,
+      runId: first.run.id,
+      requestId: "proposal",
+      action: { type: "wait" },
+      model: async <T>(request: ModelRequest<T>) =>
+        ({
+          characterId: (request.input as { character: { id: string } }).character.id,
+          proposedAction: { type: "wait" },
+        }) as T,
+    }),
+  ).rejects.toThrow("NPC_ACTION_NOT_ALLOWED");
+  expect(tableSnapshot(first.db)).toEqual(beforeInvalid);
+
+  const second = await fixture();
+  second.db.exec(`
+    CREATE TRIGGER reject_turn_request
+    BEFORE INSERT ON turn_requests
+    BEGIN SELECT RAISE(ABORT, 'forced commit failure'); END;
+  `);
+  const beforeCommit = tableSnapshot(second.db);
+  await expect(
+    runTurn({
+      db: second.db,
+      story: second.story,
+      runId: second.run.id,
+      requestId: "commit",
+      action: { type: "wait" },
+      model: quietModel,
+    }),
+  ).rejects.toThrow("forced commit failure");
+  expect(tableSnapshot(second.db)).toEqual(beforeCommit);
+
+  const third = await fixture();
+  let changed = false;
+  await expect(
+    runTurn({
+      db: third.db,
+      story: third.story,
+      runId: third.run.id,
+      requestId: "conflict",
+      action: { type: "wait" },
+      model: async <T>(request: ModelRequest<T>) => {
+        if (!changed) {
+          changed = true;
+          third.db.query("UPDATE runs SET turn = 1 WHERE id = ?").run(third.run.id);
+        }
+        return {
+          characterId: (request.input as { character: { id: string } }).character.id,
+        } as T;
+      },
+    }),
+  ).rejects.toThrow("TURN_CONFLICT");
+  expect(
+    third.db
+      .query("SELECT count(*) AS count FROM turn_requests WHERE run_id = ?")
+      .get(third.run.id),
+  ).toEqual({ count: 0 });
+  expect(
+    third.db
+      .query("SELECT count(*) AS count FROM memories WHERE run_id = ?")
+      .get(third.run.id),
+  ).toEqual({ count: 0 });
+});
+
+test("blocked-goal recovery attempts advance across turns and use the alternate once", async () => {
+  const { story, db, run } = await fixture();
+  db.query("UPDATE runs SET flags_json = '{\"culprit_bound\":true}' WHERE id = ?").run(
+    run.id,
+  );
+  let directorCalls = 0;
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    if (request.purpose === "director") {
+      directorCalls += 1;
+      return {
+        eventIds: ["power_cut_escape"],
+        awakenCharacterIds: ["chief"],
+        reasonCode: "blocked_goal",
+      } as T;
+    }
+    return {
+      characterId: (request.input as { character: { id: string } }).character.id,
+    } as T;
+  };
+  for (const requestId of ["recovery-1", "recovery-2", "alternate", "after"]) {
+    await runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId,
+      action: { type: "wait" },
+      model,
+    });
+  }
+  expect(directorCalls).toBe(1);
+  expect(loadRun(db, run.id).flags).toMatchObject({
+    escape_attempted: true,
+    distraction_attempted: true,
+    bound_route_active: true,
+  });
+  expect(
+    db
+      .query(
+        "SELECT discovery_id FROM discoveries WHERE run_id = ? AND kind = 'event' ORDER BY discovery_id",
+      )
+      .all(run.id),
+  ).toEqual([
+    { discovery_id: "accomplice_distraction" },
+    { discovery_id: "culprit_remains_bound" },
+    { discovery_id: "power_cut_escape" },
+  ]);
+  expect(
+    db
+      .query(
+        "SELECT recovery_counts_json FROM run_engine_state WHERE run_id = ?",
+      )
+      .get(run.id),
+  ).toEqual({ recovery_counts_json: '{"culprit_reaches_victim":2}' });
+});
+
+test("invalid Director output rolls back projected beats, recovery, initialization, and memories", async () => {
+  const { story, db, run } = await fixture();
+  db.query("UPDATE runs SET flags_json = '{\"culprit_bound\":true}' WHERE id = ?").run(
+    run.id,
+  );
+  const before = tableSnapshot(db);
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "bad-director",
+      action: { type: "wait" },
+      model: async <T>(request: ModelRequest<T>) =>
+        (request.purpose === "director"
+          ? {
+              eventIds: ["invented"],
+              awakenCharacterIds: [],
+              reasonCode: "blocked_goal",
+            }
+          : {
+              characterId: (request.input as { character: { id: string } }).character.id,
+            }) as T,
+    }),
+  ).rejects.toThrow("MODEL_OUTPUT_INVALID");
+  expect(tableSnapshot(db)).toEqual(before);
+});
+
+test("new and restarted runs seed compact authored item holders without loading definitions", async () => {
+  const root = copiedFixture();
+  editJson(root, "manifest.json", (manifest) => {
+    manifest.initialItemHolders = [
+      {
+        itemId: "key",
+        holder: { type: "location", id: "village_gate" },
+      },
+    ];
+  });
+  editJson(root, "items.json", (items) => {
+    items.push({
+      id: "key",
+      name: "钥匙",
+      description: "旧钥匙",
+      initialHolder: { type: "location", id: "village_gate" },
+      actions: ["inspect", "take"],
+    });
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "items", story);
+  expect(run.itemHolders).toEqual({
+    key: { type: "location", id: "village_gate" },
+  });
+  expect((await restartRun(db, "items", story)).itemHolders).toEqual({
+    key: { type: "location", id: "village_gate" },
+  });
+  expect(story.readTrace()).not.toContain("items.json");
+});
+
+test("disabled phone fails before phone content is loaded", async () => {
+  const root = copiedFixture();
+  editJson(root, "manifest.json", (manifest) => {
+    manifest.capabilities.phone = { enabled: false };
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "no-phone", story);
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "search",
+      action: { type: "phone.search", query: "祠堂" },
+      model: quietModel,
+    }),
+  ).rejects.toThrow("PHONE_UNAVAILABLE");
+  expect(story.readTrace().some((path) => path.startsWith("phone/"))).toBe(false);
+});
+
+test("phone search returns no locked or unmatched authored page and never calls a model", async () => {
+  const root = copiedFixture();
+  editJson(root, "phone/index.json", (index) => {
+    index.pages[0].conditions = [
+      { type: "flag", id: "archive_unlocked", equals: true },
+    ];
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "locked-search", story);
+  let calls = 0;
+  const model: JsonModel = async <T>() => {
+    calls += 1;
+    return {} as T;
+  };
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "locked",
+    action: { type: "phone.search", query: "祠堂" },
+    model,
+  });
+  db.query(
+    "UPDATE runs SET flags_json = '{\"archive_unlocked\":true}' WHERE id = ?",
+  ).run(run.id);
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "unmatched",
+    action: { type: "phone.search", query: "天气" },
+    model,
+  });
+  expect(
+    db
+      .query(
+        "SELECT count(*) AS count FROM discoveries WHERE run_id = ? AND kind = 'page'",
+      )
+      .get(run.id),
+  ).toEqual({ count: 0 });
+  expect(calls).toBe(0);
+});
+
+test("configured stagnation and phase-entry events fire once without Director model choice", async () => {
+  const stagnationRoot = copiedFixture();
+  editJson(stagnationRoot, "story/index.json", (index) => {
+    index.beats = [];
+    index.endings = [];
+    index.recoveryGoals = [];
+    index.events = [
+      {
+        id: "bell",
+        file: "story/events/bell.json",
+        phaseId: "opening",
+        requiredFlags: [],
+        actorIds: [],
+        forced: true,
+        blockedGoalTags: [],
+        trigger: { type: "stagnation", afterTurns: 2 },
+      },
+    ];
+  });
+  writeFileSync(
+    join(stagnationRoot, "story/events/bell.json"),
+    JSON.stringify({
+      id: "bell",
+      summary: "钟声逼迫玩家行动。",
+      actorIds: [],
+      conditions: [],
+      effects: [{ type: "set_flag", id: "bell_rang", value: true }],
+      narrative: ["远处钟声响起。"],
+    }),
+  );
+  const stagnationStory = await StoryRepository.open(stagnationRoot);
+  const stagnationDb = openDatabase(":memory:");
+  const stagnationRun = await getOrCreateRun(
+    stagnationDb,
+    "stagnation",
+    stagnationStory,
+  );
+  let directorCalls = 0;
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    if (request.purpose === "director") directorCalls += 1;
+    return {
+      characterId: (request.input as { character: { id: string } }).character.id,
+    } as T;
+  };
+  for (const requestId of ["wait-1", "wait-2", "wait-3"]) {
+    await runTurn({
+      db: stagnationDb,
+      story: stagnationStory,
+      runId: stagnationRun.id,
+      requestId,
+      action: { type: "wait" },
+      model,
+    });
+  }
+  expect(loadRun(stagnationDb, stagnationRun.id).flags.bell_rang).toBe(true);
+  expect(directorCalls).toBe(0);
+  expect(
+    stagnationDb
+      .query(
+        "SELECT count(*) AS count FROM discoveries WHERE run_id = ? AND kind = 'event' AND discovery_id = 'bell'",
+      )
+      .get(stagnationRun.id),
+  ).toEqual({ count: 1 });
+
+  const phaseRoot = copiedFixture();
+  editJson(phaseRoot, "story/index.json", (index) => {
+    index.phases.push({ id: "investigation" });
+    index.beats = [
+      {
+        id: "enter_investigation",
+        file: "story/beats/enter_investigation.json",
+        phaseId: "opening",
+        requiredFlags: [],
+      },
+    ];
+    index.endings = [];
+    index.recoveryGoals = [];
+    index.events = [
+      {
+        id: "phase_pressure",
+        file: "story/events/phase_pressure.json",
+        phaseId: "investigation",
+        requiredFlags: [],
+        actorIds: [],
+        forced: true,
+        blockedGoalTags: [],
+        trigger: { type: "phase_entry" },
+      },
+    ];
+  });
+  writeFileSync(
+    join(phaseRoot, "story/beats/enter_investigation.json"),
+    JSON.stringify({
+      id: "enter_investigation",
+      conditions: [],
+      effects: [{ type: "advance_phase", phaseId: "investigation" }],
+      narrative: [],
+    }),
+  );
+  writeFileSync(
+    join(phaseRoot, "story/events/phase_pressure.json"),
+    JSON.stringify({
+      id: "phase_pressure",
+      summary: "调查阶段开始时施压。",
+      actorIds: [],
+      conditions: [],
+      effects: [{ type: "set_flag", id: "pressure_started", value: true }],
+      narrative: [],
+    }),
+  );
+  const phaseStory = await StoryRepository.open(phaseRoot);
+  const phaseDb = openDatabase(":memory:");
+  const phaseRun = await getOrCreateRun(phaseDb, "phase", phaseStory);
+  await runTurn({
+    db: phaseDb,
+    story: phaseStory,
+    runId: phaseRun.id,
+    requestId: "phase-entry",
+    action: { type: "phone.search", query: "天气" },
+    model: async () => {
+      throw new Error("model must not be called");
+    },
+  });
+  expect(loadRun(phaseDb, phaseRun.id)).toMatchObject({
+    phaseId: "investigation",
+    flags: { pressure_started: true },
+  });
+});
+
+test("conflicting authored mutations fail closed before any model or write", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/beats/opening.json", (beat) => {
+    beat.effects = [
+      { type: "set_flag", id: "truth", value: true },
+      { type: "set_flag", id: "truth", value: false },
+    ];
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "conflict", story);
+  const before = tableSnapshot(db);
+  let calls = 0;
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "conflict",
+      action: { type: "wait" },
+      model: async <T>() => {
+        calls += 1;
+        return {} as T;
+      },
+    }),
+  ).rejects.toThrow("CONFLICTING_STATE_MUTATIONS");
+  expect(calls).toBe(0);
+  expect(tableSnapshot(db)).toEqual(before);
+});
+
+test("NPC speech is public while belief remains private to its owner", async () => {
+  const { story, db, run } = await fixture();
+  const result = await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "speech",
+    action: { type: "wait" },
+    model: async <T>(request: ModelRequest<T>) => {
+      const characterId = (request.input as { character: { id: string } }).character.id;
+      return {
+        characterId,
+        speech: `${characterId} speaks`,
+        ...(characterId === "chief"
+          ? { belief: { summary: "Keep the secret.", tags: ["secret"] } }
+          : {}),
+      } as T;
+    },
+  });
+  expect(
+    result.events.filter(({ type }) => type === "character.spoke"),
+  ).toHaveLength(2);
+  expect(
+    db
+      .query(
+        "SELECT character_id, summary FROM memories WHERE run_id = ? AND event_id LIKE '%:belief' ORDER BY character_id",
+      )
+      .all(run.id),
+  ).toEqual([{ character_id: "chief", summary: "Keep the secret." }]);
+});

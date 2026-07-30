@@ -68,6 +68,7 @@ export type WorldEvent =
       target: string;
       text: string;
     }
+  | { id: string; type: "character.spoke"; actorId: string; text: string }
   | { id: string; type: "story.event"; eventId: string; actorIds: string[] };
 
 export type ValidationResult = { ok: true } | { ok: false; code: string };

@@ -74,6 +74,10 @@ function eventDetails(event: WorldEvent): { summary: string; tags: string[]; imp
       tags.push(event.action, event.target);
       detail = `${event.actorId} used phone to ${event.action} ${event.target}`;
       break;
+    case "character.spoke":
+      tags.push(event.actorId);
+      detail = `${event.actorId} said: ${event.text}`;
+      break;
     case "story.event":
       tags.push(event.eventId, ...event.actorIds);
       detail = `story event ${event.eventId} involved ${event.actorIds.join(", ")}`;
@@ -86,6 +90,38 @@ function eventDetails(event: WorldEvent): { summary: string; tags: string[]; imp
 function eventKind(event: WorldEvent, characterId: string): MemoryKind {
   if ("actorIds" in event) return event.actorIds.includes(characterId) ? "experienced" : "witnessed";
   return event.actorId === characterId ? "experienced" : "witnessed";
+}
+
+export interface PerceptionWitness {
+  characterId: string;
+  locationId: string;
+}
+
+export function stagePerceptions(
+  turn: number,
+  event: WorldEvent,
+  witnesses: PerceptionWitness[],
+): MemoryRecord[] {
+  requireTurn(turn);
+  requireText(event.id, "EVENT_ID_REQUIRED");
+  const details = eventDetails(event);
+  const byCharacter = new Map<string, PerceptionWitness>();
+  for (const witness of witnesses) {
+    requireText(witness.characterId, "INVALID_WITNESS");
+    requireText(witness.locationId, "LOCATION_ID_REQUIRED");
+    byCharacter.set(witness.characterId, witness);
+  }
+  return [...byCharacter.values()].map(({ characterId, locationId }) => ({
+    id: `${event.id}:memory:${characterId}`,
+    characterId,
+    eventId: event.id,
+    kind: eventKind(event, characterId),
+    turn,
+    locationId,
+    summary: details.summary,
+    importance: details.importance,
+    tags: details.tags,
+  }));
 }
 
 export function recordPerceptions(
@@ -121,24 +157,28 @@ export function recordPerceptions(
         : event.type === "player.waited"
           ? event.locationId
           : run.current_location_id;
+    const memories = stagePerceptions(
+      turn,
+      event,
+      owners.map((characterId) => ({ characterId, locationId })),
+    );
     const insertMemory = db.query(
       "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)",
     );
     const insertTag = db.query("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)");
-    for (const characterId of owners) {
-      const memoryId = crypto.randomUUID();
+    for (const memory of memories) {
       insertMemory.run(
-        memoryId,
+        memory.id,
         runId,
-        characterId,
+        memory.characterId,
         event.id,
-        eventKind(event, characterId),
+        memory.kind,
         turn,
         locationId,
         details.summary,
         details.importance,
       );
-      for (const tag of details.tags) insertTag.run(memoryId, tag);
+      for (const tag of details.tags) insertTag.run(memory.id, tag);
     }
   }).immediate();
 }

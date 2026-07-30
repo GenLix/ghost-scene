@@ -12,6 +12,11 @@ CREATE TABLE IF NOT EXISTS runs (
   ending_id TEXT,
   flags_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(flags_json))
 );
+CREATE TABLE IF NOT EXISTS run_engine_state (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  stagnation_count INTEGER NOT NULL DEFAULT 0 CHECK (stagnation_count >= 0),
+  recovery_counts_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(recovery_counts_json))
+);
 CREATE TABLE IF NOT EXISTS characters (
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   character_id TEXT NOT NULL,

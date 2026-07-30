@@ -310,6 +310,63 @@ function validateReferences(input: {
       "manifest.json#initialPhaseId",
       add,
     );
+    validateDuplicateValues(
+      manifest.initialItemHolders.map(({ itemId }) => itemId),
+      "manifest.json#initialItemHolders",
+      "itemId",
+      "initial item",
+      add,
+    );
+    for (const [index, initial] of manifest.initialItemHolders.entries()) {
+      const path = `manifest.json#initialItemHolders/${index}`;
+      if (!reference(itemIds, initial.itemId, "UNKNOWN_ITEM", `${path}/itemId`, add)) {
+        continue;
+      }
+      if (initial.holder.type === "location") {
+        reference(
+          locationIds,
+          initial.holder.id,
+          "UNKNOWN_LOCATION",
+          `${path}/holder/id`,
+          add,
+        );
+      } else if (initial.holder.type === "character") {
+        reference(
+          characterIds,
+          initial.holder.id,
+          "UNKNOWN_CHARACTER",
+          `${path}/holder/id`,
+          add,
+        );
+      } else if (initial.holder.id !== "player") {
+        add(
+          "INVALID_ITEM_HOLDER",
+          `${path}/holder/id`,
+          "player-held items must use holder id player",
+        );
+      }
+      const item = items.find(({ id }) => id === initial.itemId);
+      if (
+        item &&
+        (item.initialHolder.type !== initial.holder.type ||
+          item.initialHolder.id !== initial.holder.id)
+      ) {
+        add(
+          "INCONSISTENT_INITIAL_ITEM",
+          path,
+          `manifest holder for ${initial.itemId} must match its item definition`,
+        );
+      }
+    }
+    for (const [index, item] of items.entries()) {
+      if (!manifest.initialItemHolders.some(({ itemId }) => itemId === item.id)) {
+        add(
+          "MISSING_INITIAL_ITEM",
+          `${manifest.itemsFile}#items/${index}/initialHolder`,
+          `item ${item.id} requires compact initialItemHolders metadata`,
+        );
+      }
+    }
   }
 
   for (const [index, entry] of (worldIndex?.locations ?? []).entries()) {
@@ -415,6 +472,31 @@ function validateReferences(input: {
     entry.actorIds.forEach((id, actorIndex) =>
       reference(characterIds, id, "UNKNOWN_CHARACTER", `${path}/actorIds/${actorIndex}`, add),
     );
+    if (entry.trigger?.type === "blocked_goal") {
+      const goalId = entry.trigger.goalId;
+      const goalIndex = storyIndex!.recoveryGoals.findIndex(
+        (goal) => goal.goalId === goalId,
+      );
+      if (goalIndex < 0) {
+        add(
+          "UNKNOWN_RECOVERY_GOAL",
+          `${path}/trigger/goalId`,
+          `unknown recovery goal ${goalId}`,
+        );
+      } else {
+        const goal = storyIndex!.recoveryGoals[goalIndex]!;
+        if (
+          !goal.recoveryEventIds.includes(entry.id) &&
+          goal.alternateEventId !== entry.id
+        ) {
+          add(
+            "INCONSISTENT_EVENT_TRIGGER",
+            `${path}/trigger/goalId`,
+            `event ${entry.id} is not configured for recovery goal ${goal.goalId}`,
+          );
+        }
+      }
+    }
   }
   for (const { entry, value } of events) {
     value.actorIds.forEach((id, index) =>

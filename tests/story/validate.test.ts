@@ -257,6 +257,40 @@ test("recovery events must consistently represent their blocked flag and goal", 
   }
 });
 
+test("validates compact initial item holders and authored trigger references", async () => {
+  const root = copyFixture();
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.initialItemHolders = [
+    {
+      itemId: "key",
+      holder: { type: "location", id: "village_gate" },
+    },
+  ];
+  writeJson(manifestPath, manifest);
+  writeJson(join(root, "items.json"), [
+    {
+      id: "key",
+      name: "钥匙",
+      description: "旧钥匙。",
+      initialHolder: { type: "player", id: "player" },
+      actions: ["inspect"],
+    },
+  ]);
+  const storyPath = join(root, "story/index.json");
+  const story = readJson(storyPath);
+  story.events[0].trigger = { type: "blocked_goal", goalId: "missing_goal" };
+  writeJson(storyPath, story);
+
+  const diagnostics = await validateStory(root);
+  expect(diagnostics.map(({ code }) => code)).toContain(
+    "INCONSISTENT_INITIAL_ITEM",
+  );
+  expect(diagnostics.map(({ code }) => code)).toContain(
+    "UNKNOWN_RECOVERY_GOAL",
+  );
+});
+
 test("event indexes and chunks enforce Director actor and summary limits", async () => {
   const indexRoot = copyFixture();
   const indexPath = join(indexRoot, "story/index.json");

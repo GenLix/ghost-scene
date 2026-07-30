@@ -295,3 +295,62 @@ test("malformed stored request JSON throws the stable validation error", async (
 
   expect(() => loadCommittedRequest(db, run.id, "corrupt")).toThrow("INVALID_TURN_RESULT");
 });
+
+test("projected commits validate before writing and roll back unknown memory owners", async () => {
+  const { story, db } = await fixture();
+  const run = await getOrCreateRun(db, "projection", story);
+  const result: TurnResult = { turn: 1, narrative: [], events: [] };
+  const baseProjection = {
+    currentLocationId: run.currentLocationId,
+    phaseId: run.phaseId,
+    flags: {},
+    stagnationCount: 0,
+    recoveryCounts: {},
+    characters: [],
+    items: [],
+    discoveries: [],
+    memories: [],
+  };
+
+  expect(() =>
+    commitTurn(
+      db,
+      run.id,
+      "invalid-projection",
+      0,
+      result,
+      { ...baseProjection, stagnationCount: -1 },
+    ),
+  ).toThrow("INVALID_TURN_PROJECTION");
+  expect(loadRun(db, run.id).turn).toBe(0);
+
+  expect(() =>
+    commitTurn(db, run.id, "unknown-owner", 0, result, {
+      ...baseProjection,
+      memories: [
+        {
+          id: "unknown-memory",
+          characterId: "unknown",
+          eventId: "event",
+          kind: "witnessed",
+          turn: 1,
+          locationId: run.currentLocationId,
+          summary: "must roll back",
+          importance: 50,
+          tags: [],
+        },
+      ],
+    }),
+  ).toThrow("CHARACTER_NOT_FOUND");
+  expect(loadRun(db, run.id).turn).toBe(0);
+  expect(
+    db
+      .query("SELECT count(*) AS count FROM turn_requests WHERE run_id = ?")
+      .get(run.id),
+  ).toEqual({ count: 0 });
+  expect(
+    db
+      .query("SELECT count(*) AS count FROM memories WHERE run_id = ?")
+      .get(run.id),
+  ).toEqual({ count: 0 });
+});

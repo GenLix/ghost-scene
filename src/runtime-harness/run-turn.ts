@@ -1,0 +1,859 @@
+import type { Database } from "bun:sqlite";
+
+import type { JsonModel } from "../ai/call-json";
+import type {
+  MemoryRecord,
+  PlayerAction,
+  RunSnapshot,
+  StateMutation,
+  TurnResult,
+  WorldEvent,
+} from "../contracts";
+import {
+  applyAction,
+  applyEffects,
+  conditionsMatch,
+  type RuleContext,
+  validateAction,
+} from "../core/rules";
+import {
+  retrieveMemories,
+  stagePerceptions,
+  type PerceptionWitness,
+} from "../core/perception";
+import type { StoryRepository } from "../story/repository";
+import type {
+  CharacterDefinition,
+  EventDefinition,
+  LocationDefinition,
+} from "../story/schema";
+import {
+  commitTurn,
+  loadCommittedRequest,
+  loadRun,
+  loadRunEngineState,
+  previewCharacterInitialization,
+  type TurnCommitProjection,
+} from "../store/runs";
+import { planDirectorTurn } from "./director";
+import { decideNpc } from "./npc";
+import { retrieveWorldSlice, type WorldSlice } from "./retrieve";
+
+export interface RunTurnInput {
+  db: Database;
+  story: StoryRepository;
+  runId: string;
+  requestId: string;
+  action: PlayerAction;
+  model: JsonModel;
+}
+
+interface ProjectedWorld {
+  run: RunSnapshot;
+  confirmedLocationIds: Set<string>;
+  completedBeatIds: Set<string>;
+  discoveredEventIds: Set<string>;
+  discoveredPageIds: Set<string>;
+  stagnationCount: number;
+  recoveryCounts: Record<string, number>;
+}
+
+// ponytail: single-process run lock; replace with a database lease only if the engine runs in multiple processes.
+const runQueues = new Map<string, Promise<void>>();
+
+function requireText(value: string, code: string): void {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(code);
+  }
+}
+
+function compareIds(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+async function queued<T>(runId: string, operation: () => Promise<T>): Promise<T> {
+  const previous = runQueues.get(runId) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.catch(() => undefined).then(() => gate);
+  runQueues.set(runId, tail);
+  await previous.catch(() => undefined);
+  try {
+    return await operation();
+  } finally {
+    release();
+    if (runQueues.get(runId) === tail) runQueues.delete(runId);
+  }
+}
+
+function cloneRun(run: RunSnapshot): RunSnapshot {
+  return {
+    ...run,
+    flags: { ...run.flags },
+    characterLocations: { ...run.characterLocations },
+    itemHolders: Object.fromEntries(
+      Object.entries(run.itemHolders).map(([id, holder]) => [
+        id,
+        { ...holder },
+      ]),
+    ),
+  };
+}
+
+function discoveries(
+  db: Database,
+  runId: string,
+  kind: "location" | "beat" | "event" | "page",
+): Set<string> {
+  return new Set(
+    db
+      .query<{ discovery_id: string }, [string, string]>(
+        "SELECT discovery_id FROM discoveries WHERE run_id = ? AND kind = ?",
+      )
+      .all(runId, kind)
+      .map(({ discovery_id }) => discovery_id),
+  );
+}
+
+function projectWorld(db: Database, run: RunSnapshot): ProjectedWorld {
+  const engine = loadRunEngineState(db, run.id);
+  return {
+    run: cloneRun(run),
+    confirmedLocationIds: discoveries(db, run.id, "location"),
+    completedBeatIds: discoveries(db, run.id, "beat"),
+    discoveredEventIds: discoveries(db, run.id, "event"),
+    discoveredPageIds: discoveries(db, run.id, "page"),
+    stagnationCount: engine.stagnationCount,
+    recoveryCounts: { ...engine.recoveryCounts },
+  };
+}
+
+async function ruleContext(
+  db: Database,
+  story: StoryRepository,
+  run: RunSnapshot,
+  action: PlayerAction,
+): Promise<RuleContext> {
+  const currentLocation = await story.loadLocation(run.currentLocationId);
+  const needsItemDefinitions =
+    action.type === "take" ||
+    action.type === "drop" ||
+    action.type === "use";
+  const itemDefinitions = new Map(
+    (needsItemDefinitions ? await story.loadItems() : []).map((item) => [
+      item.id,
+      item,
+    ]),
+  );
+  const inventoryItemIds = new Set<string>();
+  const visibleItemIds = new Set<string>();
+  for (const [itemId, holder] of Object.entries(run.itemHolders)) {
+    if (holder.type === "player") inventoryItemIds.add(itemId);
+    if (holder.type === "location" && holder.id === run.currentLocationId) {
+      visibleItemIds.add(itemId);
+    }
+  }
+  const presentCharacterIds = new Set(
+    Object.entries(run.characterLocations)
+      .filter(([, locationId]) => locationId === run.currentLocationId)
+      .map(([characterId]) => characterId),
+  );
+  const confirmedLocationIds = discoveries(db, run.id, "location");
+  if (
+    !action.type.startsWith("phone.") ||
+    !story.manifest.capabilities.phone.enabled
+  ) {
+    return {
+      run,
+      currentLocation,
+      confirmedLocationIds,
+      presentCharacterIds,
+      inventoryItemIds,
+      visibleItemIds,
+      itemDefinitions,
+    };
+  }
+  const phoneIndex = await story.loadPhoneIndex();
+  return {
+    run,
+    currentLocation,
+    confirmedLocationIds,
+    presentCharacterIds,
+    inventoryItemIds,
+    visibleItemIds,
+    itemDefinitions,
+    phone: {
+      browser: phoneIndex.browser,
+      callableCharacterIds: new Set(
+        phoneIndex.contacts.filter(({ callable }) => callable).map(({ id }) => id),
+      ),
+      messageableCharacterIds: new Set(
+        phoneIndex.contacts.filter(({ messageable }) => messageable).map(({ id }) => id),
+      ),
+    },
+  };
+}
+
+function projectPlayerAction(world: ProjectedWorld, action: PlayerAction): void {
+  if (action.type === "move") world.run.currentLocationId = action.to;
+  if (action.type === "take") {
+    world.run.itemHolders[action.itemId] = { type: "player", id: "player" };
+  }
+  if (action.type === "drop") {
+    world.run.itemHolders[action.itemId] = {
+      type: "location",
+      id: world.run.currentLocationId,
+    };
+  }
+  world.stagnationCount =
+    action.type === "wait" ? world.stagnationCount + 1 : 0;
+}
+
+function indexMatches(
+  entry: {
+    phaseId: string;
+    locationId?: string;
+    requiredFlags: string[];
+    minTurn?: number;
+    maxTurn?: number;
+  },
+  run: RunSnapshot,
+  nextTurn: number,
+): boolean {
+  return (
+    entry.phaseId === run.phaseId &&
+    (entry.locationId === undefined ||
+      entry.locationId === run.currentLocationId) &&
+    entry.requiredFlags.every((id) => run.flags[id] === true) &&
+    (entry.minTurn === undefined || nextTurn >= entry.minTurn) &&
+    (entry.maxTurn === undefined || nextTurn <= entry.maxTurn)
+  );
+}
+
+function applyMutations(
+  story: StoryRepository,
+  world: ProjectedWorld,
+  mutations: StateMutation[],
+  seen: Map<string, string>,
+): void {
+  for (const mutation of mutations) {
+    const key =
+      mutation.type === "set_flag"
+        ? `flag:${mutation.id}`
+        : mutation.type === "move_character"
+          ? `character:${mutation.characterId}`
+          : mutation.type === "reveal_location"
+            ? `location:${mutation.locationId}`
+            : mutation.type;
+    const value = JSON.stringify(mutation);
+    const prior = seen.get(key);
+    if (prior !== undefined && prior !== value) {
+      throw new Error("CONFLICTING_STATE_MUTATIONS");
+    }
+    seen.set(key, value);
+    switch (mutation.type) {
+      case "set_flag":
+        world.run.flags[mutation.id] = mutation.value;
+        break;
+      case "move_character":
+        if (!Object.hasOwn(world.run.characterLocations, mutation.characterId)) {
+          throw new Error("CHARACTER_NOT_FOUND");
+        }
+        if (
+          !story.worldIndex.locations.some(({ id }) => id === mutation.locationId)
+        ) {
+          throw new Error("UNKNOWN_LOCATION");
+        }
+        world.run.characterLocations[mutation.characterId] = mutation.locationId;
+        break;
+      case "reveal_location":
+        if (
+          !story.worldIndex.locations.some(({ id }) => id === mutation.locationId)
+        ) {
+          throw new Error("UNKNOWN_LOCATION");
+        }
+        world.confirmedLocationIds.add(mutation.locationId);
+        break;
+      case "advance_phase":
+        if (!story.storyIndex.phases.some(({ id }) => id === mutation.phaseId)) {
+          throw new Error("UNKNOWN_PHASE");
+        }
+        world.run.phaseId = mutation.phaseId;
+        break;
+      case "reach_ending":
+        if (!story.storyIndex.endings.some(({ id }) => id === mutation.endingId)) {
+          throw new Error("UNKNOWN_ENDING");
+        }
+        world.run.endingId = mutation.endingId;
+        break;
+    }
+  }
+}
+
+async function applyEligibleBeats(
+  story: StoryRepository,
+  world: ProjectedWorld,
+  narrative: string[],
+  seenMutations: Map<string, string>,
+): Promise<void> {
+  while (true) {
+    const eligible = story.storyIndex.beats
+      .filter(
+        (entry) =>
+          !world.completedBeatIds.has(entry.id) &&
+          indexMatches(entry, world.run, world.run.turn + 1) &&
+          entry.requiresBeatIds.every((id) => world.completedBeatIds.has(id)),
+      )
+      .sort((left, right) => compareIds(left.id, right.id));
+    let progressed = false;
+    for (const entry of eligible) {
+      const beat = await story.loadBeat(entry.id);
+      if (!conditionsMatch(world.run, beat.conditions)) continue;
+      applyMutations(
+        story,
+        world,
+        applyEffects(world.run, beat.effects),
+        seenMutations,
+      );
+      world.completedBeatIds.add(entry.id);
+      narrative.push(...beat.narrative);
+      progressed = true;
+    }
+    if (!progressed) return;
+  }
+}
+
+function normalizeSearchQuery(query: string): string {
+  const normalized = query.normalize("NFKC").trim().toLocaleLowerCase("zh-CN");
+  if ([...normalized].length > 64) throw new Error("SEARCH_QUERY_TOO_LONG");
+  if (normalized.length === 0) throw new Error("EMPTY_SEARCH_QUERY");
+  return normalized;
+}
+
+async function resolvePhoneSearch(
+  story: StoryRepository,
+  world: ProjectedWorld,
+  action: PlayerAction,
+): Promise<void> {
+  if (action.type !== "phone.search") return;
+  const query = normalizeSearchQuery(action.query);
+  const index = await story.loadPhoneIndex();
+  for (const page of index.pages) {
+    if (!conditionsMatch(world.run, page.conditions)) continue;
+    const matches = page.keywords.some((keyword) => {
+      const normalizedKeyword = keyword
+        .normalize("NFKC")
+        .trim()
+        .toLocaleLowerCase("zh-CN");
+      return normalizedKeyword.length > 0 && query.includes(normalizedKeyword);
+    });
+    if (matches) world.discoveredPageIds.add(page.id);
+  }
+}
+
+type EventEntry = StoryRepository["storyIndex"]["events"][number];
+
+async function eligibleEventDefinitions(
+  story: StoryRepository,
+  world: ProjectedWorld,
+  entries: EventEntry[],
+): Promise<Array<{ entry: EventEntry; definition: EventDefinition }>> {
+  const eligible: Array<{ entry: EventEntry; definition: EventDefinition }> = [];
+  for (const entry of entries.sort((left, right) =>
+    compareIds(left.id, right.id),
+  )) {
+    if (
+      (!entry.repeatable && world.discoveredEventIds.has(entry.id)) ||
+      !indexMatches(entry, world.run, world.run.turn + 1)
+    ) {
+      continue;
+    }
+    const definition = await story.loadEvent(entry.id);
+    if (conditionsMatch(world.run, definition.conditions)) {
+      eligible.push({ entry, definition });
+    }
+  }
+  return eligible;
+}
+
+async function planStoryEvents(
+  story: StoryRepository,
+  world: ProjectedWorld,
+  oldPhaseId: string,
+  model: JsonModel,
+): Promise<{
+  definitions: EventDefinition[];
+  awakenCharacterIds: string[];
+}> {
+  const blockedGoal = story.storyIndex.recoveryGoals.find(
+    ({ blockedWhenFlag }) => world.run.flags[blockedWhenFlag] === true,
+  );
+  let trigger: "none" | "stalled" | "blocked_goal" | "phase_entry" = "none";
+  let entries: EventEntry[] = [];
+  let failedRecoveryCount = 0;
+  let maxRecoveryAttempts = 1;
+  let alternateEventId: string | undefined;
+
+  if (blockedGoal) {
+    trigger = "blocked_goal";
+    failedRecoveryCount = world.recoveryCounts[blockedGoal.goalId] ?? 0;
+    maxRecoveryAttempts = blockedGoal.maxRecoveryAttempts;
+    alternateEventId = blockedGoal.alternateEventId;
+    const alternateEntry = story.storyIndex.events.find(
+      ({ id }) => id === alternateEventId,
+    );
+    if (
+      failedRecoveryCount >= maxRecoveryAttempts &&
+      world.discoveredEventIds.has(alternateEventId) &&
+      !alternateEntry?.repeatable
+    ) {
+      return { definitions: [], awakenCharacterIds: [] };
+    }
+    entries = story.storyIndex.events.filter((entry) =>
+      blockedGoal.recoveryEventIds.includes(entry.id),
+    );
+  } else if (world.run.phaseId !== oldPhaseId) {
+    trigger = "phase_entry";
+    entries = story.storyIndex.events.filter(
+      ({ trigger }) => trigger?.type === "phase_entry",
+    );
+  } else {
+    entries = story.storyIndex.events.filter(
+      ({ trigger }) =>
+        trigger?.type === "stagnation" &&
+        world.stagnationCount >= trigger.afterTurns,
+    );
+    if (entries.length > 0) trigger = "stalled";
+  }
+
+  const eligible = await eligibleEventDefinitions(story, world, entries);
+  const plan = await planDirectorTurn(
+    {
+      trigger,
+      failedRecoveryCount,
+      maxRecoveryAttempts,
+      eligibleEvents: eligible.map(({ definition }) => ({
+        id: definition.id,
+        summary: definition.summary,
+        actorIds: definition.actorIds,
+      })),
+      ...(alternateEventId === undefined ? {} : { alternateEventId }),
+    },
+    model,
+  );
+  const selected: EventDefinition[] = [];
+  for (const eventId of plan.eventIds) {
+    const ready = eligible.find(({ definition }) => definition.id === eventId);
+    const selectedEntry = story.storyIndex.events.find(({ id }) => id === eventId);
+    if (
+      !selectedEntry ||
+      !indexMatches(selectedEntry, world.run, world.run.turn + 1)
+    ) {
+      throw new Error("DIRECTOR_SELECTED_INELIGIBLE_EVENT");
+    }
+    const definition = ready?.definition ?? (await story.loadEvent(eventId));
+    if (!conditionsMatch(world.run, definition.conditions)) {
+      throw new Error("EVENT_CONDITIONS_CHANGED");
+    }
+    if (
+      eventId !== alternateEventId &&
+      !eligible.some(({ definition: candidate }) => candidate.id === eventId)
+    ) {
+      throw new Error("DIRECTOR_SELECTED_INELIGIBLE_EVENT");
+    }
+    if (
+      !selectedEntry.repeatable &&
+      world.discoveredEventIds.has(eventId)
+    ) {
+      throw new Error("EVENT_ALREADY_DISCOVERED");
+    }
+    selected.push(definition);
+  }
+  if (blockedGoal && selected.length > 0) {
+    if (failedRecoveryCount < maxRecoveryAttempts) {
+      world.recoveryCounts[blockedGoal.goalId] = failedRecoveryCount + 1;
+    }
+  }
+  for (const goal of story.storyIndex.recoveryGoals) {
+    if (world.run.flags[goal.blockedWhenFlag] !== true) {
+      world.recoveryCounts[goal.goalId] = 0;
+    }
+  }
+  return { definitions: selected, awakenCharacterIds: plan.awakenCharacterIds };
+}
+
+async function visibleWitnesses(
+  story: StoryRepository,
+  run: RunSnapshot,
+  locationId: string,
+): Promise<PerceptionWitness[]> {
+  const location = await story.loadLocation(locationId);
+  const visible = new Set(location.visibleCharacterIds);
+  return Object.entries(run.characterLocations)
+    .filter(
+      ([characterId, characterLocationId]) =>
+        characterLocationId === locationId && visible.has(characterId),
+    )
+    .map(([characterId]) => ({ characterId, locationId }));
+}
+
+async function eventWitnesses(
+  story: StoryRepository,
+  run: RunSnapshot,
+  event: WorldEvent,
+): Promise<PerceptionWitness[]> {
+  if (event.type === "phone.used") {
+    return event.action === "search"
+      ? []
+      : Object.hasOwn(run.characterLocations, event.target)
+        ? [{ characterId: event.target, locationId: run.characterLocations[event.target]! }]
+        : [];
+  }
+  if (event.type === "player.moved") {
+    return [
+      ...(await visibleWitnesses(story, run, event.from)),
+      ...(await visibleWitnesses(story, run, event.to)),
+    ];
+  }
+  if (event.type === "story.event") {
+    const witnessed = new Map<string, PerceptionWitness>();
+    for (const actorId of event.actorIds) {
+      const locationId = run.characterLocations[actorId];
+      if (!locationId) throw new Error("CHARACTER_NOT_FOUND");
+      witnessed.set(actorId, { characterId: actorId, locationId });
+      for (const witness of await visibleWitnesses(story, run, locationId)) {
+        witnessed.set(witness.characterId, witness);
+      }
+    }
+    return [...witnessed.values()];
+  }
+  if (event.type === "character.spoke") {
+    const locationId = run.characterLocations[event.actorId];
+    if (!locationId) throw new Error("CHARACTER_NOT_FOUND");
+    return [
+      { characterId: event.actorId, locationId },
+      ...(await visibleWitnesses(story, run, locationId)),
+    ];
+  }
+  return visibleWitnesses(story, run, run.currentLocationId);
+}
+
+function characterState(
+  db: Database,
+  runId: string,
+  characterId: string,
+  locationId: string,
+) {
+  const row = db
+    .query<{ state_json: string; initialized: number }, [string, string]>(
+      "SELECT state_json, initialized FROM characters WHERE run_id = ? AND character_id = ?",
+    )
+    .get(runId, characterId);
+  if (!row) throw new Error("CHARACTER_NOT_FOUND");
+  const values = JSON.parse(row.state_json) as Record<
+    string,
+    string | number | boolean
+  >;
+  return {
+    state: { characterId, locationId, values },
+    initialized: row.initialized === 1,
+  };
+}
+
+async function loadNpc(
+  db: Database,
+  story: StoryRepository,
+  world: ProjectedWorld,
+  characterId: string,
+  stagedPerceptions: MemoryRecord[],
+): Promise<{
+  definition: CharacterDefinition;
+  state: ReturnType<typeof characterState>["state"];
+  location: LocationDefinition;
+  memories: MemoryRecord[];
+  initialMemories: MemoryRecord[];
+  needsInitialization: boolean;
+}> {
+  const definition = await story.loadCharacter(characterId);
+  const locationId = world.run.characterLocations[characterId];
+  if (!locationId) throw new Error("CHARACTER_NOT_FOUND");
+  const loadedState = characterState(db, world.run.id, characterId, locationId);
+  const initialization = previewCharacterInitialization(
+    db,
+    world.run.id,
+    characterId,
+    definition,
+  );
+  const privatePerceptions = stagedPerceptions.filter(
+    (memory) => memory.characterId === characterId,
+  );
+  const memories = [
+    ...initialization.memories,
+    ...privatePerceptions,
+    ...retrieveMemories(db, {
+      runId: world.run.id,
+      characterId,
+      tags: [],
+      locationId,
+      limit: 20,
+    }),
+  ].slice(0, 20);
+  return {
+    definition,
+    state: loadedState.state,
+    location: await story.loadLocation(locationId),
+    memories,
+    initialMemories: initialization.memories,
+    needsInitialization: !initialization.initialized,
+  };
+}
+
+function allCharacterProjection(
+  db: Database,
+  world: ProjectedWorld,
+  initializedIds: Set<string>,
+): TurnCommitProjection["characters"] {
+  return db
+    .query<
+      {
+        character_id: string;
+        state_json: string;
+        initialized: number;
+      },
+      [string]
+    >(
+      "SELECT character_id, state_json, initialized FROM characters WHERE run_id = ? ORDER BY character_id",
+    )
+    .all(world.run.id)
+    .map((row) => ({
+      characterId: row.character_id,
+      locationId: world.run.characterLocations[row.character_id]!,
+      values: JSON.parse(row.state_json),
+      initialized: row.initialized === 1 || initializedIds.has(row.character_id),
+    }));
+}
+
+function allItemProjection(
+  db: Database,
+  world: ProjectedWorld,
+): TurnCommitProjection["items"] {
+  return db
+    .query<{ item_id: string; state_json: string }, [string]>(
+      "SELECT item_id, state_json FROM items WHERE run_id = ? ORDER BY item_id",
+    )
+    .all(world.run.id)
+    .map((row) => ({
+      itemId: row.item_id,
+      holder: world.run.itemHolders[row.item_id]!,
+      state: JSON.parse(row.state_json),
+    }));
+}
+
+async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
+  const existing = loadCommittedRequest(input.db, input.runId, input.requestId);
+  if (existing) return existing;
+  const run = loadRun(input.db, input.runId);
+  if (
+    run.storyId !== input.story.manifest.id ||
+    run.storyVersion !== input.story.manifest.version
+  ) {
+    throw new Error("STORY_MISMATCH");
+  }
+  const context = await ruleContext(
+    input.db,
+    input.story,
+    run,
+    input.action,
+  );
+  const validation = validateAction(context, input.action);
+  if (!validation.ok) throw new Error(validation.code);
+  if (input.action.type === "phone.search") {
+    normalizeSearchQuery(input.action.query);
+  }
+
+  const slice: WorldSlice = await retrieveWorldSlice({
+    db: input.db,
+    story: input.story,
+    runId: input.runId,
+    action: input.action,
+  });
+  const world = projectWorld(input.db, run);
+  const oldPhaseId = run.phaseId;
+  const narrative: string[] = [];
+  const events = applyAction(context, input.action);
+  projectPlayerAction(world, input.action);
+  const stagedPerceptions: MemoryRecord[] = stagePerceptions(
+    run.turn + 1,
+    events[0]!,
+    await eventWitnesses(input.story, world.run, events[0]!),
+  );
+  const seenMutations = new Map<string, string>();
+  await applyEligibleBeats(input.story, world, narrative, seenMutations);
+  const director = await planStoryEvents(
+    input.story,
+    world,
+    oldPhaseId,
+    input.model,
+  );
+  for (const definition of director.definitions) {
+    applyMutations(
+      input.story,
+      world,
+      applyEffects(world.run, definition.effects),
+      seenMutations,
+    );
+    world.discoveredEventIds.add(definition.id);
+    narrative.push(...definition.narrative);
+    const event: WorldEvent = {
+      id: `${run.id}:${run.turn + 1}:story:${definition.id}`,
+      type: "story.event",
+      eventId: definition.id,
+      actorIds: definition.actorIds,
+    };
+    events.push(event);
+    stagedPerceptions.push(
+      ...stagePerceptions(
+        run.turn + 1,
+        event,
+        await eventWitnesses(input.story, world.run, event),
+      ),
+    );
+  }
+  await resolvePhoneSearch(input.story, world, input.action);
+
+  const perceivedCharacterIds = new Set(
+    stagedPerceptions.map(({ characterId }) => characterId),
+  );
+  const affectedCharacterIds = new Set([
+    ...slice.affectedCharacterIds.filter((id) =>
+      perceivedCharacterIds.has(id),
+    ),
+    ...director.awakenCharacterIds,
+    ...director.definitions.flatMap(({ actorIds }) => actorIds),
+    ...stagedPerceptions.map(({ characterId }) => characterId),
+  ]);
+  const npcs = await Promise.all(
+    [...affectedCharacterIds]
+      .sort(compareIds)
+      .map((characterId) =>
+        loadNpc(
+          input.db,
+          input.story,
+          world,
+          characterId,
+          stagedPerceptions,
+        ),
+      ),
+  );
+  const decisions = await Promise.all(
+    npcs.map((npc) =>
+      decideNpc(
+        {
+          character: npc.definition,
+          state: npc.state,
+          memories: npc.memories,
+          location: npc.location,
+          playerAction: input.action,
+          allowedActions: [],
+        },
+        input.model,
+      ),
+    ),
+  );
+
+  const stagedMemories: MemoryRecord[] = [
+    ...npcs.flatMap(({ initialMemories }) => initialMemories),
+    ...stagedPerceptions,
+  ];
+  for (const decision of decisions) {
+    if (decision.speech) {
+      const event: WorldEvent = {
+        id: `${run.id}:${run.turn + 1}:speech:${decision.characterId}`,
+        type: "character.spoke",
+        actorId: decision.characterId,
+        text: decision.speech,
+      };
+      events.push(event);
+      narrative.push(`${decision.characterId}: ${decision.speech}`);
+      stagedMemories.push(
+        ...stagePerceptions(
+          run.turn + 1,
+          event,
+          await eventWitnesses(input.story, world.run, event),
+        ),
+      );
+    }
+    if (decision.belief) {
+      stagedMemories.push({
+        id: `${run.id}:${run.turn + 1}:belief:${decision.characterId}`,
+        characterId: decision.characterId,
+        eventId: `${run.id}:${run.turn + 1}:belief`,
+        kind: "experienced",
+        turn: run.turn + 1,
+        locationId: world.run.characterLocations[decision.characterId]!,
+        summary: decision.belief.summary,
+        importance: 60,
+        tags: [...new Set(decision.belief.tags)],
+      });
+    }
+  }
+
+  const result: TurnResult = {
+    turn: run.turn + 1,
+    narrative,
+    events,
+  };
+  const initializedIds = new Set(
+    npcs
+      .filter(({ needsInitialization }) => needsInitialization)
+      .map(({ definition }) => definition.id),
+  );
+  return commitTurn(
+    input.db,
+    run.id,
+    input.requestId,
+    run.turn,
+    result,
+    {
+      currentLocationId: world.run.currentLocationId,
+      phaseId: world.run.phaseId,
+      ...(world.run.endingId === undefined
+        ? {}
+        : { endingId: world.run.endingId }),
+      flags: world.run.flags,
+      stagnationCount: world.stagnationCount,
+      recoveryCounts: world.recoveryCounts,
+      characters: allCharacterProjection(input.db, world, initializedIds),
+      items: allItemProjection(input.db, world),
+      discoveries: [
+        ...[...world.confirmedLocationIds].map((id) => ({
+          kind: "location" as const,
+          id,
+        })),
+        ...[...world.completedBeatIds].map((id) => ({
+          kind: "beat" as const,
+          id,
+        })),
+        ...[...world.discoveredEventIds].map((id) => ({
+          kind: "event" as const,
+          id,
+        })),
+        ...[...world.discoveredPageIds].map((id) => ({
+          kind: "page" as const,
+          id,
+        })),
+      ],
+      memories: stagedMemories,
+    },
+  );
+}
+
+export async function runTurn(input: RunTurnInput): Promise<TurnResult> {
+  requireText(input.runId, "RUN_ID_REQUIRED");
+  requireText(input.requestId, "REQUEST_ID_REQUIRED");
+  const committed = loadCommittedRequest(input.db, input.runId, input.requestId);
+  if (committed) return committed;
+  return queued(input.runId, () => executeTurn(input));
+}

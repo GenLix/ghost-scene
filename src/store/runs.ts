@@ -1,8 +1,14 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 
-import type { RunSnapshot, TurnResult } from "../contracts";
+import type {
+  CharacterState,
+  MemoryRecord,
+  RunSnapshot,
+  TurnResult,
+} from "../contracts";
 import type { StoryRepository } from "../story/repository";
+import type { CharacterDefinition } from "../story/schema";
 
 interface RunRow {
   id: string;
@@ -92,7 +98,15 @@ const WorldEventSchema = z.union([
       targetId: z.string().optional(),
     })
     .strict(),
-  PhoneUsedEventSchema,
+  ...PhoneUsedEventSchema.options,
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("character.spoke"),
+      actorId: z.string(),
+      text: z.string(),
+    })
+    .strict(),
   z
     .object({
       id: z.string(),
@@ -111,6 +125,69 @@ const TurnResultSchema = z
   })
   .strict();
 
+const ScalarRecordSchema = z.record(
+  z.string(),
+  z.union([z.string(), z.number().finite(), z.boolean()]),
+);
+const TurnCommitProjectionSchema = z
+  .object({
+    currentLocationId: z.string().min(1),
+    phaseId: z.string().min(1),
+    endingId: z.string().min(1).optional(),
+    flags: z.record(z.string(), z.boolean()),
+    stagnationCount: z.number().int().nonnegative(),
+    recoveryCounts: z.record(z.string(), z.number().int().nonnegative()),
+    characters: z.array(
+      z
+        .object({
+          characterId: z.string().min(1),
+          locationId: z.string().min(1),
+          values: ScalarRecordSchema,
+          initialized: z.boolean(),
+        })
+        .strict(),
+    ),
+    items: z.array(
+      z
+        .object({
+          itemId: z.string().min(1),
+          holder: z
+            .object({
+              type: z.enum(["player", "location", "character"]),
+              id: z.string().min(1),
+            })
+            .strict(),
+          state: ScalarRecordSchema,
+        })
+        .strict(),
+    ),
+    discoveries: z.array(
+      z
+        .object({
+          kind: z.enum(["location", "beat", "event", "page"]),
+          id: z.string().min(1),
+        })
+        .strict(),
+    ),
+    memories: z.array(
+      z
+        .object({
+          id: z.string().min(1),
+          characterId: z.string().min(1),
+          eventId: z.string().min(1),
+          kind: z.enum(["experienced", "witnessed", "hearsay"]),
+          sourceCharacterId: z.string().min(1).optional(),
+          turn: z.number().int().nonnegative(),
+          locationId: z.string().min(1),
+          summary: z.string().min(1),
+          importance: z.number().int().min(0).max(100),
+          tags: z.array(z.string().min(1)),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+
 function requireId(value: string, code: string): void {
   if (value.trim().length === 0) throw new Error(code);
 }
@@ -121,16 +198,35 @@ function parseTurnResult(value: unknown): TurnResult {
   return result.data;
 }
 
-function snapshot(db: Database, row: RunRow): RunSnapshot {
-  const flags = JSON.parse(row.flags_json) as unknown;
+function parseBooleanRecord(value: string, code: string): Record<string, boolean> {
+  const parsed = JSON.parse(value) as unknown;
   if (
-    flags === null ||
-    Array.isArray(flags) ||
-    typeof flags !== "object" ||
-    Object.values(flags).some((value) => typeof value !== "boolean")
+    parsed === null ||
+    Array.isArray(parsed) ||
+    typeof parsed !== "object" ||
+    Object.values(parsed).some((entry) => typeof entry !== "boolean")
   ) {
-    throw new Error("INVALID_RUN_FLAGS");
+    throw new Error(code);
   }
+  return parsed as Record<string, boolean>;
+}
+
+function parseCountRecord(value: string): Record<string, number> {
+  const parsed = JSON.parse(value) as unknown;
+  if (
+    parsed === null ||
+    Array.isArray(parsed) ||
+    typeof parsed !== "object" ||
+    Object.values(parsed).some(
+      (entry) => !Number.isInteger(entry) || (entry as number) < 0,
+    )
+  ) {
+    throw new Error("INVALID_RECOVERY_COUNTS");
+  }
+  return parsed as Record<string, number>;
+}
+
+function snapshot(db: Database, row: RunRow): RunSnapshot {
   return {
     id: row.id,
     installationId: row.installation_id,
@@ -140,7 +236,7 @@ function snapshot(db: Database, row: RunRow): RunSnapshot {
     currentLocationId: row.current_location_id,
     phaseId: row.phase_id,
     ...(row.ending_id === null ? {} : { endingId: row.ending_id }),
-    flags: flags as Record<string, boolean>,
+    flags: parseBooleanRecord(row.flags_json, "INVALID_RUN_FLAGS"),
     characterLocations: Object.fromEntries(
       db
         .query<{ character_id: string; location_id: string }, [string]>(
@@ -168,6 +264,30 @@ function snapshot(db: Database, row: RunRow): RunSnapshot {
   };
 }
 
+export function loadRunEngineState(
+  db: Database,
+  runId: string,
+): { stagnationCount: number; recoveryCounts: Record<string, number> } {
+  const row = db
+    .query<
+      { stagnation_count: number; recovery_counts_json: string },
+      [string]
+    >(
+      "SELECT stagnation_count, recovery_counts_json FROM run_engine_state WHERE run_id = ?",
+    )
+    .get(runId);
+  if (!row) {
+    if (!db.query("SELECT 1 FROM runs WHERE id = ?").get(runId)) {
+      throw new Error("RUN_NOT_FOUND");
+    }
+    return { stagnationCount: 0, recoveryCounts: {} };
+  }
+  return {
+    stagnationCount: row.stagnation_count,
+    recoveryCounts: parseCountRecord(row.recovery_counts_json),
+  };
+}
+
 export function loadRun(db: Database, runId: string): RunSnapshot {
   requireId(runId, "RUN_ID_REQUIRED");
   const row = db.query<RunRow, [string]>("SELECT * FROM runs WHERE id = ?").get(runId);
@@ -175,7 +295,11 @@ export function loadRun(db: Database, runId: string): RunSnapshot {
   return snapshot(db, row);
 }
 
-function createRun(db: Database, installationId: string, story: StoryRepository): RunSnapshot {
+function createRun(
+  db: Database,
+  installationId: string,
+  story: StoryRepository,
+): RunSnapshot {
   const id = crypto.randomUUID();
   const manifest = story.manifest;
   db.query(
@@ -188,11 +312,18 @@ function createRun(db: Database, installationId: string, story: StoryRepository)
     manifest.initialLocationId,
     manifest.initialPhaseId,
   );
+  db.query("INSERT INTO run_engine_state (run_id) VALUES (?)").run(id);
   const insertCharacter = db.query(
     "INSERT INTO characters (run_id, character_id, location_id, initialized) VALUES (?, ?, ?, 0)",
   );
   for (const character of story.characterIndex.characters) {
     insertCharacter.run(id, character.id, character.initialLocationId);
+  }
+  const insertItem = db.query(
+    "INSERT INTO items (run_id, item_id, holder_type, holder_id) VALUES (?, ?, ?, ?)",
+  );
+  for (const item of manifest.initialItemHolders) {
+    insertItem.run(id, item.itemId, item.holder.type, item.holder.id);
   }
   const insertDiscovery = db.query(
     "INSERT INTO discoveries (run_id, kind, discovery_id) VALUES (?, 'location', ?)",
@@ -209,21 +340,35 @@ export async function getOrCreateRun(
   story: StoryRepository,
 ): Promise<RunSnapshot> {
   requireId(installationId, "INSTALLATION_ID_REQUIRED");
+  const existing = db
+    .query<{ id: string; story_id: string; story_version: string }, [string]>(
+      "SELECT id, story_id, story_version FROM runs WHERE installation_id = ?",
+    )
+    .get(installationId);
+  if (existing) {
+    if (
+      existing.story_id !== story.manifest.id ||
+      existing.story_version !== story.manifest.version
+    ) {
+      throw new Error("STORY_MISMATCH");
+    }
+    return loadRun(db, existing.id);
+  }
   return db
     .transaction(() => {
-      const existing = db
+      const raced = db
         .query<{ id: string; story_id: string; story_version: string }, [string]>(
           "SELECT id, story_id, story_version FROM runs WHERE installation_id = ?",
         )
         .get(installationId);
-      if (!existing) return createRun(db, installationId, story);
+      if (!raced) return createRun(db, installationId, story);
       if (
-        existing.story_id !== story.manifest.id ||
-        existing.story_version !== story.manifest.version
+        raced.story_id !== story.manifest.id ||
+        raced.story_version !== story.manifest.version
       ) {
         throw new Error("STORY_MISMATCH");
       }
-      return loadRun(db, existing.id);
+      return loadRun(db, raced.id);
     })
     .immediate();
 }
@@ -240,6 +385,41 @@ export async function restartRun(
       return createRun(db, installationId, story);
     })
     .immediate();
+}
+
+export interface CharacterInitializationPreview {
+  initialized: boolean;
+  memories: MemoryRecord[];
+}
+
+export function previewCharacterInitialization(
+  db: Database,
+  runId: string,
+  characterId: string,
+  definition: CharacterDefinition,
+): CharacterInitializationPreview {
+  const row = db
+    .query<{ initialized: number; location_id: string }, [string, string]>(
+      "SELECT initialized, location_id FROM characters WHERE run_id = ? AND character_id = ?",
+    )
+    .get(runId, characterId);
+  if (!row) throw new Error("CHARACTER_NOT_FOUND");
+  if (definition.id !== characterId) throw new Error("CHARACTER_STORY_MISMATCH");
+  if (row.initialized === 1) return { initialized: true, memories: [] };
+  return {
+    initialized: false,
+    memories: definition.initialMemories.map((memory, index) => ({
+      id: `initial:${runId}:${characterId}:${index}`,
+      characterId,
+      eventId: `initial:${characterId}:${index}`,
+      kind: "experienced",
+      turn: 0,
+      locationId: row.location_id,
+      summary: memory.summary,
+      importance: memory.importance,
+      tags: [...new Set(memory.tags)],
+    })),
+  };
 }
 
 export async function ensureCharacterInitialized(
@@ -268,6 +448,13 @@ export async function ensureCharacterInitialized(
   if (character.initialized === 1) return;
 
   const definition = await story.loadCharacter(characterId);
+  const preview = previewCharacterInitialization(
+    db,
+    runId,
+    characterId,
+    definition,
+  );
+  if (preview.initialized) return;
   db.transaction(() => {
     const current = db
       .query<{ initialized: number; location_id: string }, [string, string]>(
@@ -281,13 +468,13 @@ export async function ensureCharacterInitialized(
       "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance) VALUES (?, ?, ?, ?, 'experienced', NULL, 0, ?, ?, ?)",
     );
     const insertTag = db.query("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)");
-    for (const [index, memory] of definition.initialMemories.entries()) {
-      const memoryId = crypto.randomUUID();
+    for (const memory of preview.memories) {
+      const memoryId = memory.id;
       insertMemory.run(
         memoryId,
         runId,
         characterId,
-        `initial:${characterId}:${index}`,
+        memory.eventId,
         current.location_id,
         memory.summary,
         memory.importance,
@@ -341,11 +528,19 @@ export function commitTurn(
   requestId: string,
   expectedTurn: number,
   result: TurnResult,
-): void {
+  projection?: TurnCommitProjection,
+): TurnResult {
   requireId(runId, "RUN_ID_REQUIRED");
   requireId(requestId, "REQUEST_ID_REQUIRED");
   if (!Number.isInteger(expectedTurn) || expectedTurn < 0) throw new Error("INVALID_EXPECTED_TURN");
   const parsedResult = parseTurnResult(result);
+  const parsedProjection = projection
+    ? TurnCommitProjectionSchema.safeParse(projection)
+    : undefined;
+  if (parsedProjection && !parsedProjection.success) {
+    throw new Error("INVALID_TURN_PROJECTION");
+  }
+  const safeProjection = parsedProjection?.data;
   const resultJson = JSON.stringify(parsedResult);
 
   db.transaction(() => {
@@ -360,11 +555,136 @@ export function commitTurn(
     }
     if (parsedResult.turn !== expectedTurn + 1) throw new Error("RESULT_TURN_MISMATCH");
     const update = db
-      .query("UPDATE runs SET turn = turn + 1 WHERE id = ? AND turn = ?")
-      .run(runId, expectedTurn);
+      .query(
+        safeProjection
+          ? "UPDATE runs SET turn = turn + 1, current_location_id = ?, phase_id = ?, ending_id = ?, flags_json = ? WHERE id = ? AND turn = ?"
+          : "UPDATE runs SET turn = turn + 1 WHERE id = ? AND turn = ?",
+      )
+      .run(
+        ...(safeProjection
+          ? [
+              safeProjection.currentLocationId,
+              safeProjection.phaseId,
+              safeProjection.endingId ?? null,
+              JSON.stringify(safeProjection.flags),
+              runId,
+              expectedTurn,
+            ]
+          : [runId, expectedTurn]),
+      );
     if (update.changes !== 1) throw new Error("TURN_CONFLICT");
+    if (safeProjection) {
+      db.query(
+        "INSERT INTO run_engine_state (run_id, stagnation_count, recovery_counts_json) VALUES (?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET stagnation_count = excluded.stagnation_count, recovery_counts_json = excluded.recovery_counts_json",
+      ).run(
+        runId,
+        safeProjection.stagnationCount,
+        JSON.stringify(safeProjection.recoveryCounts),
+      );
+      commitProjection(db, runId, safeProjection);
+    }
     db.query(
       "INSERT INTO turn_requests (run_id, request_id, result_json) VALUES (?, ?, ?)",
     ).run(runId, requestId, resultJson);
   }).immediate();
+  const committed = loadCommittedRequest(db, runId, requestId);
+  if (!committed) throw new Error("REQUEST_COMMIT_FAILED");
+  return committed;
+}
+
+export interface TurnCommitProjection {
+  currentLocationId: string;
+  phaseId: string;
+  endingId?: string;
+  flags: Record<string, boolean>;
+  stagnationCount: number;
+  recoveryCounts: Record<string, number>;
+  characters: Array<CharacterState & { initialized: boolean }>;
+  items: Array<{
+    itemId: string;
+    holder: { type: "player" | "location" | "character"; id: string };
+    state: Record<string, string | number | boolean>;
+  }>;
+  discoveries: Array<{ kind: "location" | "beat" | "event" | "page"; id: string }>;
+  memories: MemoryRecord[];
+}
+
+function commitProjection(
+  db: Database,
+  runId: string,
+  projection: TurnCommitProjection,
+): void {
+  requireId(projection.currentLocationId, "LOCATION_ID_REQUIRED");
+  requireId(projection.phaseId, "PHASE_ID_REQUIRED");
+  if (
+    !Number.isInteger(projection.stagnationCount) ||
+    projection.stagnationCount < 0
+  ) {
+    throw new Error("INVALID_STAGNATION_COUNT");
+  }
+  parseBooleanRecord(JSON.stringify(projection.flags), "INVALID_RUN_FLAGS");
+  parseCountRecord(JSON.stringify(projection.recoveryCounts));
+
+  const updateCharacter = db.query(
+    "UPDATE characters SET location_id = ?, initialized = ?, state_json = ? WHERE run_id = ? AND character_id = ?",
+  );
+  for (const character of projection.characters) {
+    const update = updateCharacter.run(
+      character.locationId,
+      character.initialized ? 1 : 0,
+      JSON.stringify(character.values),
+      runId,
+      character.characterId,
+    );
+    if (update.changes !== 1) throw new Error("CHARACTER_NOT_FOUND");
+  }
+
+  const updateItem = db.query(
+    "UPDATE items SET holder_type = ?, holder_id = ?, state_json = ? WHERE run_id = ? AND item_id = ?",
+  );
+  for (const item of projection.items) {
+    const update = updateItem.run(
+      item.holder.type,
+      item.holder.id,
+      JSON.stringify(item.state),
+      runId,
+      item.itemId,
+    );
+    if (update.changes !== 1) throw new Error("ITEM_NOT_FOUND");
+  }
+
+  const insertDiscovery = db.query(
+    "INSERT OR IGNORE INTO discoveries (run_id, kind, discovery_id) VALUES (?, ?, ?)",
+  );
+  for (const discovery of projection.discoveries) {
+    insertDiscovery.run(runId, discovery.kind, discovery.id);
+  }
+
+  const findCharacter = db.query(
+    "SELECT 1 FROM characters WHERE run_id = ? AND character_id = ?",
+  );
+  const insertMemory = db.query(
+    "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  const insertTag = db.query(
+    "INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)",
+  );
+  for (const memory of projection.memories) {
+    if (!findCharacter.get(runId, memory.characterId)) {
+      throw new Error("CHARACTER_NOT_FOUND");
+    }
+    insertMemory.run(
+      memory.id,
+      runId,
+      memory.characterId,
+      memory.eventId,
+      memory.kind,
+      memory.sourceCharacterId ?? null,
+      memory.turn,
+      memory.locationId,
+      memory.summary,
+      memory.importance,
+    );
+    for (const tag of new Set(memory.tags)) insertTag.run(memory.id, tag);
+  }
 }

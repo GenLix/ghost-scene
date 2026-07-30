@@ -95,6 +95,21 @@ export const ManifestSchema = z
       })
       .strict(),
     itemsFile: NonEmptyString,
+    initialItemHolders: z
+      .array(
+        z
+          .object({
+            itemId: NonEmptyString,
+            holder: z
+              .object({
+                type: z.enum(["player", "location", "character"]),
+                id: NonEmptyString,
+              })
+              .strict(),
+          })
+          .strict(),
+      )
+      .default([]),
     assets: z.array(NonEmptyString),
   })
   .strict();
@@ -203,6 +218,24 @@ const EventIndexEntrySchema = StoryChunkIndexEntrySchema.extend({
   actorIds: z.array(DirectorId).max(MAX_EVENT_ACTOR_IDS).default([]),
   forced: z.boolean().default(false),
   blockedGoalTags: z.array(NonEmptyString).default([]),
+  trigger: z
+    .discriminatedUnion("type", [
+      z
+        .object({
+          type: z.literal("stagnation"),
+          afterTurns: z.number().int().positive(),
+        })
+        .strict(),
+      z.object({ type: z.literal("phase_entry") }).strict(),
+      z
+        .object({
+          type: z.literal("blocked_goal"),
+          goalId: NonEmptyString,
+        })
+        .strict(),
+    ])
+    .optional(),
+  repeatable: z.boolean().default(false),
 }).strict();
 
 const EndingIndexEntrySchema = z

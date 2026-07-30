@@ -10,7 +10,10 @@ import { retrieveMemories } from "../core/perception";
 import { MAX_DIRECTOR_CANDIDATE_EVENTS } from "../story/limits";
 import type { StoryRepository } from "../story/repository";
 import type { CharacterDefinition, LocationDefinition } from "../story/schema";
-import { ensureCharacterInitialized, loadRun } from "../store/runs";
+import {
+  loadRun,
+  previewCharacterInitialization,
+} from "../store/runs";
 
 const MEMORY_LIMIT = 20;
 
@@ -29,6 +32,7 @@ export interface WorldSlice {
     definition: CharacterDefinition;
     state: CharacterState;
     memories: MemoryRecord[];
+    needsInitialization: boolean;
   }>;
   candidateBeatIds: string[];
   candidateEventIds: string[];
@@ -113,6 +117,12 @@ function actionIds(action: PlayerAction): string[] {
     case "phone.search":
       return [];
   }
+}
+
+function actionIsLocallyPerceptible(action: PlayerAction): boolean {
+  return action.type !== "phone.search" &&
+    action.type !== "phone.call" &&
+    action.type !== "phone.message";
 }
 
 function characterState(db: Database, runId: string, characterId: string): CharacterState {
@@ -227,7 +237,12 @@ async function retrieveWorldSliceWithoutTrace(
   if (explicitCharacterId !== undefined) affectedIds.add(explicitCharacterId);
   for (const id of location.visibleCharacterIds) {
     requireKnownCharacter(id);
-    if (run.characterLocations[id] === run.currentLocationId) affectedIds.add(id);
+    if (
+      actionIsLocallyPerceptible(input.action) &&
+      run.characterLocations[id] === run.currentLocationId
+    ) {
+      affectedIds.add(id);
+    }
   }
   for (const event of candidateEvents) {
     if (event.forced) {
@@ -244,19 +259,29 @@ async function retrieveWorldSliceWithoutTrace(
   ]);
   const characters: WorldSlice["characters"] = [];
   for (const characterId of affectedCharacterIds) {
-    await ensureCharacterInitialized(input.db, run.id, characterId, input.story);
     const definition = await input.story.loadCharacter(characterId);
     if (definition.id !== characterId) throw new Error("CHARACTER_STORY_MISMATCH");
+    const state = characterState(input.db, run.id, characterId);
+    const initialization = previewCharacterInitialization(
+      input.db,
+      run.id,
+      characterId,
+      definition,
+    );
     characters.push({
       definition,
-      state: characterState(input.db, run.id, characterId),
-      memories: retrieveMemories(input.db, {
-        runId: run.id,
-        characterId,
-        tags: memoryTags,
-        locationId: run.currentLocationId,
-        limit: MEMORY_LIMIT,
-      }),
+      state,
+      memories: [
+        ...initialization.memories,
+        ...retrieveMemories(input.db, {
+          runId: run.id,
+          characterId,
+          tags: memoryTags,
+          locationId: state.locationId,
+          limit: MEMORY_LIMIT,
+        }),
+      ].slice(0, MEMORY_LIMIT),
+      needsInitialization: !initialization.initialized,
     });
   }
 
