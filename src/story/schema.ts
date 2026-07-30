@@ -185,6 +185,10 @@ const StoryChunkIndexEntrySchema = z
   })
   .strict();
 
+const BeatIndexEntrySchema = StoryChunkIndexEntrySchema.extend({
+  requiresBeatIds: z.array(NonEmptyString).default([]),
+}).strict();
+
 const EventIndexEntrySchema = StoryChunkIndexEntrySchema.extend({
   actorIds: z.array(NonEmptyString).default([]),
   forced: z.boolean().default(false),
@@ -202,7 +206,7 @@ const EndingIndexEntrySchema = z
 export const StoryIndexSchema = z
   .object({
     phases: z.array(z.object({ id: NonEmptyString }).strict()),
-    beats: z.array(StoryChunkIndexEntrySchema),
+    beats: z.array(BeatIndexEntrySchema),
     events: z.array(EventIndexEntrySchema),
     endings: z.array(EndingIndexEntrySchema).default([]),
   })

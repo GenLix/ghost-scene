@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { relative, resolve, sep } from "node:path";
 
 import type { z } from "zod";
 
@@ -27,6 +27,7 @@ import {
   type StoryIndex,
   type WorldIndex,
 } from "./schema";
+import { readStoryJson } from "./read";
 
 export class StoryRepository {
   private readonly cache = new Map<string, unknown>();
@@ -129,7 +130,7 @@ export class StoryRepository {
   private async read<T>(relative: string, schema: z.ZodType<T>): Promise<T> {
     const cached = this.cache.get(relative);
     if (cached) return cached as T;
-    const parsed = schema.parse(JSON.parse(await Bun.file(join(this.root, relative)).text()));
+    const parsed = await readStoryJson(this.root, relative, schema);
     this.cache.set(relative, parsed);
     this.reads.push(relative);
     return parsed;

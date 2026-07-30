@@ -15,6 +15,10 @@ function readJson(path: string): any {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
+function writeJson(path: string, value: unknown): void {
+  writeFileSync(path, JSON.stringify(value));
+}
+
 test("fixture story has no diagnostics", async () => {
   expect(await validateStory("stories/fixture")).toEqual([]);
 });
@@ -35,13 +39,35 @@ test("aggregates and sorts an unreachable ending and missing asset", async () =>
   expect(diagnostics.map(({ code }) => code)).toEqual([
     "MISSING_ASSET",
     "UNKNOWN_BEAT",
+    "UNKNOWN_ENDING",
     "UNREACHABLE_ENDING",
   ]);
   expect(diagnostics.map(({ path }) => path)).toEqual([
     "assets/missing.svg",
-    "story/index.json#endings/never/requiresBeatIds/missing-beat",
+    "story/index.json#endings/0/requiresBeatIds/0",
+    "story/beats/opening.json#effects/0",
     "story/index.json#endings/never",
   ]);
+});
+
+test("an ending is unreachable when its required beat never reaches it", async () => {
+  const root = copyFixture();
+  const beatPath = join(root, "story/beats/opening.json");
+  const beat = readJson(beatPath);
+  beat.effects = [];
+  writeJson(beatPath, beat);
+
+  expect((await validateStory(root)).map(({ code }) => code)).toContain("UNREACHABLE_ENDING");
+});
+
+test("a beat dependency cycle is structurally unreachable", async () => {
+  const root = copyFixture();
+  const storyIndexPath = join(root, "story/index.json");
+  const storyIndex = readJson(storyIndexPath);
+  storyIndex.beats[0].requiresBeatIds = ["opening"];
+  writeJson(storyIndexPath, storyIndex);
+
+  expect((await validateStory(root)).map(({ code }) => code)).toContain("UNREACHABLE_ENDING");
 });
 
 test("reports all broken indexed references without stopping", async () => {
@@ -104,6 +130,16 @@ test("requires exactly one alternate target for each blocked actor", async () =>
   }
 });
 
+test("rejects a blocked actor that alternates to its own beat", async () => {
+  const root = copyFixture();
+  const beatPath = join(root, "story/beats/opening.json");
+  const beat = readJson(beatPath);
+  beat.blockedActors = [{ characterId: "chief", alternateBeatId: "opening" }];
+  writeJson(beatPath, beat);
+
+  expect((await validateStory(root)).map(({ code }) => code)).toContain("SELF_ALTERNATE_BEAT");
+});
+
 test("rejects a phone index reference when phone is disabled", async () => {
   const root = copyFixture();
   const manifestPath = join(root, "manifest.json");
@@ -112,6 +148,93 @@ test("rejects a phone index reference when phone is disabled", async () => {
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   expect((await validateStory(root)).map(({ code }) => code)).toContain("PHONE_DISABLED_REFERENCE");
+});
+
+test("invalid startup indexes and a disabled-phone reference aggregate independently", async () => {
+  const root = copyFixture();
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.capabilities.phone = { enabled: false, index: "phone/index.json" };
+  writeJson(manifestPath, manifest);
+  writeFileSync(join(root, "world/index.json"), "{bad-world");
+  writeFileSync(join(root, "characters/index.json"), "{bad-characters");
+
+  const diagnostics = await validateStory(root);
+  expect(diagnostics.map(({ code }) => code)).toContain("PHONE_DISABLED_REFERENCE");
+  expect(
+    diagnostics.filter(({ code }) => code === "INVALID_INDEX").map(({ path }) => path),
+  ).toEqual(["characters/index.json", "world/index.json"]);
+});
+
+test("reports duplicate IDs and still parses every duplicate indexed file", async () => {
+  const root = copyFixture();
+
+  const worldPath = join(root, "world/index.json");
+  const world = readJson(worldPath);
+  world.locations.push({ ...world.locations[0], file: "world/duplicate.json" });
+  writeJson(worldPath, world);
+  writeFileSync(join(root, "world/duplicate.json"), "{bad-location");
+
+  const charactersPath = join(root, "characters/index.json");
+  const characters = readJson(charactersPath);
+  characters.characters.push({ ...characters.characters[0] });
+  writeJson(charactersPath, characters);
+
+  const storyPath = join(root, "story/index.json");
+  const story = readJson(storyPath);
+  story.phases.push({ ...story.phases[0] });
+  story.beats.push({ ...story.beats[0], file: "story/beats/duplicate.json" });
+  story.events.push({ ...story.events[0] });
+  story.endings.push({ ...story.endings[0] });
+  writeJson(storyPath, story);
+  writeFileSync(join(root, "story/beats/duplicate.json"), "{bad-beat");
+
+  const item = {
+    id: "rope",
+    name: "绳子",
+    description: "一根绳子。",
+    initialHolder: { type: "player", id: "player" },
+    actions: ["inspect"],
+  };
+  writeJson(join(root, "items.json"), [item, item]);
+
+  const phonePath = join(root, "phone/index.json");
+  const phone = readJson(phonePath);
+  phone.pages.push({ ...phone.pages[0] });
+  writeJson(phonePath, phone);
+
+  const diagnostics = await validateStory(root);
+  expect(
+    diagnostics.filter(({ code }) => code === "DUPLICATE_ID").map(({ path }) => path),
+  ).toEqual([
+    "characters/index.json#characters/2/id",
+    "items.json#items/1/id",
+    "phone/index.json#pages/1/id",
+    "story/index.json#beats/1/id",
+    "story/index.json#endings/1/id",
+    "story/index.json#events/1/id",
+    "story/index.json#phases/1/id",
+    "world/index.json#locations/2/id",
+  ]);
+  expect(
+    diagnostics.filter(({ code }) => code === "INVALID_CHUNK").map(({ path }) => path),
+  ).toEqual(["story/beats/duplicate.json", "world/duplicate.json"]);
+});
+
+test("missing-asset ordering and messages are root-independent", async () => {
+  const validateMissingAssets = async () => {
+    const root = copyFixture();
+    const manifestPath = join(root, "manifest.json");
+    const manifest = readJson(manifestPath);
+    manifest.assets.push("assets/ä.svg", "assets/z.svg");
+    writeJson(manifestPath, manifest);
+    return (await validateStory(root)).filter(({ code }) => code === "MISSING_ASSET");
+  };
+
+  const first = await validateMissingAssets();
+  const second = await validateMissingAssets();
+  expect(first.map(({ path }) => path)).toEqual(["assets/z.svg", "assets/ä.svg"]);
+  expect(second).toEqual(first);
 });
 
 test("ignores development checkpoints during release validation", async () => {

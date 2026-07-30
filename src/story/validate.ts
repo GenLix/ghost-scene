@@ -1,12 +1,30 @@
-import { join } from "node:path";
+import { ZodError, type ZodType } from "zod";
 
-import { StoryRepository } from "./repository";
-import type {
-  Condition,
-  Effect,
-  EventDefinition,
-  ItemDefinition,
-  LocationDefinition,
+import { readStoryJson, resolveStoryPath, StoryPathError } from "./read";
+import {
+  BeatSchema,
+  CharacterIndexSchema,
+  CharacterSchema,
+  EventSchema,
+  ItemsSchema,
+  LocationSchema,
+  ManifestSchema,
+  PhoneIndexSchema,
+  PhonePageSchema,
+  StoryIndexSchema,
+  WorldIndexSchema,
+  type BeatDefinition,
+  type CharacterDefinition,
+  type CharacterIndex,
+  type Condition,
+  type Effect,
+  type EventDefinition,
+  type ItemDefinition,
+  type LocationDefinition,
+  type Manifest,
+  type PhoneIndex,
+  type StoryIndex,
+  type WorldIndex,
 } from "./schema";
 
 export interface Diagnostic {
@@ -15,20 +33,18 @@ export interface Diagnostic {
   message: string;
 }
 
+type AddDiagnostic = (code: string, path: string, message: string) => void;
 type RecordValue = Record<string, unknown>;
+type Loaded<TEntry, TValue> = { entry: TEntry; index: number; value: TValue };
 
 function record(value: unknown): RecordValue | undefined {
   return typeof value === "object" && value !== null ? (value as RecordValue) : undefined;
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 export async function validateStory(root: string): Promise<Diagnostic[]> {
   const diagnostics: Diagnostic[] = [];
   const seen = new Set<string>();
-  const add = (code: string, path: string, message: string): void => {
+  const add: AddDiagnostic = (code, path, message) => {
     const key = `${code}\0${path}\0${message}`;
     if (!seen.has(key)) {
       seen.add(key);
@@ -36,376 +52,502 @@ export async function validateStory(root: string): Promise<Diagnostic[]> {
     }
   };
 
-  let rawManifest: RecordValue;
-  try {
-    rawManifest = record(JSON.parse(await Bun.file(join(root, "manifest.json")).text())) ?? {};
-  } catch (error) {
-    add("INVALID_STORY", "manifest.json", errorMessage(error));
-    return sortDiagnostics(diagnostics);
+  const [manifest, worldIndex, characterIndex, storyIndex] = await Promise.all([
+    inspectManifest(root, add),
+    inspect(root, "world/index.json", WorldIndexSchema, "INVALID_INDEX", "map index", add),
+    inspect(
+      root,
+      "characters/index.json",
+      CharacterIndexSchema,
+      "INVALID_INDEX",
+      "character index",
+      add,
+    ),
+    inspect(root, "story/index.json", StoryIndexSchema, "INVALID_INDEX", "story index", add),
+  ]);
+
+  const locationEntries = worldIndex?.locations ?? [];
+  const characterEntries = characterIndex?.characters ?? [];
+  const beatEntries = storyIndex?.beats ?? [];
+  const eventEntries = storyIndex?.events ?? [];
+  const endings = storyIndex?.endings ?? [];
+
+  validateDuplicateIds(locationEntries, "world/index.json#locations", "location", add);
+  validateDuplicateIds(characterEntries, "characters/index.json#characters", "character", add);
+  validateDuplicateIds(storyIndex?.phases ?? [], "story/index.json#phases", "phase", add);
+  validateDuplicateIds(beatEntries, "story/index.json#beats", "beat", add);
+  validateDuplicateIds(eventEntries, "story/index.json#events", "event", add);
+  validateDuplicateIds(endings, "story/index.json#endings", "ending", add);
+
+  const locations = await inspectEntries(root, locationEntries, LocationSchema, "location", add);
+  const characters = await inspectEntries(
+    root,
+    characterEntries,
+    CharacterSchema,
+    "character",
+    add,
+  );
+  const beats = await inspectEntries(root, beatEntries, BeatSchema, "beat", add);
+  const events = await inspectEntries(root, eventEntries, EventSchema, "event", add);
+
+  const items =
+    manifest === undefined
+      ? []
+      : ((await inspect(
+          root,
+          manifest.itemsFile,
+          ItemsSchema,
+          "INVALID_CHUNK",
+          "items file",
+          add,
+        )) ?? []);
+  validateDuplicateIds(items, `${manifest?.itemsFile ?? "items.json"}#items`, "item", add);
+
+  const phoneIndex =
+    manifest?.capabilities.phone.enabled === true
+      ? await inspect(
+          root,
+          manifest.capabilities.phone.index,
+          PhoneIndexSchema,
+          "INVALID_CHUNK",
+          "phone index",
+          add,
+        )
+      : undefined;
+  if (phoneIndex && manifest?.capabilities.phone.enabled) {
+    validateDuplicateIds(
+      phoneIndex.pages,
+      `${manifest.capabilities.phone.index}#pages`,
+      "phone page",
+      add,
+    );
+    await inspectEntries(root, phoneIndex.pages, PhonePageSchema, "phone page", add);
   }
 
-  const phone = record(record(rawManifest.capabilities)?.phone);
+  if (manifest) await validateAssets(root, manifest, add);
+  validateReferences({
+    manifest,
+    worldIndex,
+    characterIndex,
+    storyIndex,
+    locations,
+    characters,
+    beats,
+    events,
+    items,
+    phoneIndex,
+    add,
+  });
+
+  return diagnostics.sort(compareDiagnostics);
+}
+
+async function inspectManifest(root: string, add: AddDiagnostic): Promise<Manifest | undefined> {
+  let raw: unknown;
+  try {
+    raw = await readStoryJson(root, "manifest.json");
+  } catch (error) {
+    add("INVALID_STORY", "manifest.json", stableReadMessage(error, "manifest"));
+    return undefined;
+  }
+
+  const rawRecord = record(raw);
+  const capabilities = record(rawRecord?.capabilities);
+  const phone = record(capabilities?.phone);
+  let candidate = raw;
   if (phone?.enabled === false && "index" in phone) {
     add(
       "PHONE_DISABLED_REFERENCE",
       "manifest.json#capabilities/phone/index",
       "disabled phone capability must not reference an index",
     );
-    return sortDiagnostics(diagnostics);
+    candidate = {
+      ...rawRecord,
+      capabilities: {
+        ...capabilities,
+        phone: { enabled: false },
+      },
+    };
   }
 
-  if (!(await Bun.file(join(root, "world/index.json")).exists())) {
-    add("MISSING_MAP_INDEX", "world/index.json", "story must define a map index");
-  }
+  const parsed = ManifestSchema.safeParse(candidate);
+  if (parsed.success) return parsed.data;
+  add("INVALID_STORY", "manifest.json", stableReadMessage(parsed.error, "manifest"));
+  return undefined;
+}
 
-  let story: StoryRepository;
+async function inspect<T>(
+  root: string,
+  path: string,
+  schema: ZodType<T>,
+  code: string,
+  subject: string,
+  add: AddDiagnostic,
+): Promise<T | undefined> {
   try {
-    story = await StoryRepository.open(root);
+    return await readStoryJson(root, path, schema);
   } catch (error) {
-    add("INVALID_STORY", "story", errorMessage(error));
-    return sortDiagnostics(diagnostics);
+    const diagnosticCode =
+      path === "world/index.json" && filesystemCode(error) === "ENOENT"
+        ? "MISSING_MAP_INDEX"
+        : code;
+    add(diagnosticCode, path, stableReadMessage(error, subject));
+    return undefined;
   }
+}
 
-  const locationIds = new Set(story.worldIndex.locations.map(({ id }) => id));
-  const characterIds = new Set(story.characterIndex.characters.map(({ id }) => id));
-  const phaseIds = new Set(story.storyIndex.phases.map(({ id }) => id));
-  const beatIds = new Set(story.storyIndex.beats.map(({ id }) => id));
-  const eventIds = new Set(story.storyIndex.events.map(({ id }) => id));
-  const endingIds = new Set(story.storyIndex.endings.map(({ id }) => id));
-  const locations = new Map<string, LocationDefinition>();
-  const items = new Map<string, ItemDefinition>();
-
-  for (const entry of story.worldIndex.locations) {
-    try {
-      const location = await story.loadLocation(entry.id);
-      locations.set(entry.id, location);
-      if (location.id !== entry.id) {
-        add("ID_MISMATCH", entry.file, `expected location id ${entry.id}, found ${location.id}`);
-      }
-    } catch (error) {
-      add("INVALID_CHUNK", entry.file, errorMessage(error));
+async function inspectEntries<TEntry extends { id: string; file: string }, TValue>(
+  root: string,
+  entries: TEntry[],
+  schema: ZodType<TValue>,
+  subject: string,
+  add: AddDiagnostic,
+): Promise<Array<Loaded<TEntry, TValue>>> {
+  const loaded: Array<Loaded<TEntry, TValue>> = [];
+  for (const [index, entry] of entries.entries()) {
+    const value = await inspect(root, entry.file, schema, "INVALID_CHUNK", subject, add);
+    if (value === undefined) continue;
+    loaded.push({ entry, index, value });
+    const valueRecord = record(value);
+    if (valueRecord?.id !== entry.id) {
+      add("ID_MISMATCH", entry.file, `expected ${subject} id ${entry.id}, found ${String(valueRecord?.id)}`);
     }
   }
+  return loaded;
+}
 
-  const characters = new Map<string, Awaited<ReturnType<StoryRepository["loadCharacter"]>>>();
-  for (const entry of story.characterIndex.characters) {
+async function validateAssets(root: string, manifest: Manifest, add: AddDiagnostic): Promise<void> {
+  for (const asset of manifest.assets) {
     try {
-      const character = await story.loadCharacter(entry.id);
-      characters.set(entry.id, character);
-      if (character.id !== entry.id) {
-        add("ID_MISMATCH", entry.file, `expected character id ${entry.id}, found ${character.id}`);
-      }
+      if (!asset.startsWith("assets/")) throw new StoryPathError(`invalid asset path: ${asset}`);
+      await resolveStoryPath(root, asset);
     } catch (error) {
-      add("INVALID_CHUNK", entry.file, errorMessage(error));
+      if (filesystemCode(error) === "ENOENT") {
+        add("MISSING_ASSET", asset, "asset does not exist");
+      } else {
+        add("INVALID_ASSET", asset, "asset path is invalid");
+      }
     }
   }
+}
 
-  const beats = new Map<string, Awaited<ReturnType<StoryRepository["loadBeat"]>>>();
-  for (const entry of story.storyIndex.beats) {
-    try {
-      const beat = await story.loadBeat(entry.id);
-      beats.set(entry.id, beat);
-      if (beat.id !== entry.id) {
-        add("ID_MISMATCH", entry.file, `expected beat id ${entry.id}, found ${beat.id}`);
-      }
-    } catch (error) {
-      add("INVALID_CHUNK", entry.file, errorMessage(error));
-    }
-  }
-
-  const events = new Map<string, EventDefinition>();
-  for (const entry of story.storyIndex.events) {
-    try {
-      const event = await story.loadEvent(entry.id);
-      events.set(entry.id, event);
-      if (event.id !== entry.id) {
-        add("ID_MISMATCH", entry.file, `expected event id ${entry.id}, found ${event.id}`);
-      }
-    } catch (error) {
-      add("INVALID_CHUNK", entry.file, errorMessage(error));
-    }
-  }
-
-  try {
-    for (const item of await story.loadItems()) items.set(item.id, item);
-  } catch (error) {
-    add("INVALID_CHUNK", story.manifest.itemsFile, errorMessage(error));
-  }
-  const itemIds = new Set(items.keys());
-
-  for (const asset of story.manifest.assets) {
-    try {
-      await story.loadAsset(asset);
-    } catch (error) {
-      add(
-        errorMessage(error).includes("ENOENT") ? "MISSING_ASSET" : "INVALID_ASSET",
-        asset,
-        errorMessage(error),
-      );
-    }
-  }
-
-  if (story.manifest.capabilities.phone.enabled) {
-    try {
-      const index = await story.loadPhoneIndex();
-      for (const contact of index.contacts) {
-        reference(
-          characterIds,
-          contact.id,
-          "UNKNOWN_CHARACTER",
-          `${story.manifest.capabilities.phone.index}#contacts/${contact.id}`,
-          add,
-        );
-      }
-      for (const pageEntry of index.pages) {
-        try {
-          const page = await story.loadPhonePage(pageEntry.id);
-          if (page.id !== pageEntry.id) {
-            add(
-              "ID_MISMATCH",
-              pageEntry.file,
-              `expected phone page id ${pageEntry.id}, found ${page.id}`,
-            );
-          }
-        } catch (error) {
-          add("INVALID_CHUNK", pageEntry.file, errorMessage(error));
-        }
-        validateConditions(
-          pageEntry.conditions,
-          `${story.manifest.capabilities.phone.index}#pages/${pageEntry.id}`,
-          locationIds,
-          characterIds,
-          itemIds,
-          add,
-        );
-      }
-    } catch (error) {
-      add("INVALID_CHUNK", story.manifest.capabilities.phone.index, errorMessage(error));
-    }
-  }
-
-  if (!story.manifest.capabilities.map) {
-    add("MAP_REQUIRED", "manifest.json#capabilities/map", "every story must enable the map");
-  }
-  reference(
-    locationIds,
-    story.manifest.initialLocationId,
-    "UNKNOWN_LOCATION",
-    "manifest.json#initialLocationId",
+function validateReferences(input: {
+  manifest: Manifest | undefined;
+  worldIndex: WorldIndex | undefined;
+  characterIndex: CharacterIndex | undefined;
+  storyIndex: StoryIndex | undefined;
+  locations: Array<Loaded<WorldIndex["locations"][number], LocationDefinition>>;
+  characters: Array<Loaded<CharacterIndex["characters"][number], CharacterDefinition>>;
+  beats: Array<Loaded<StoryIndex["beats"][number], BeatDefinition>>;
+  events: Array<Loaded<StoryIndex["events"][number], EventDefinition>>;
+  items: ItemDefinition[];
+  phoneIndex: PhoneIndex | undefined;
+  add: AddDiagnostic;
+}): void {
+  const {
+    manifest,
+    worldIndex,
+    characterIndex,
+    storyIndex,
+    locations,
+    characters,
+    beats,
+    events,
+    items,
+    phoneIndex,
     add,
-  );
-  for (const id of story.manifest.initialConfirmedLocationIds) {
+  } = input;
+  const locationIds = new Set(worldIndex?.locations.map(({ id }) => id) ?? []);
+  const characterIds = new Set(characterIndex?.characters.map(({ id }) => id) ?? []);
+  const phaseIds = new Set(storyIndex?.phases.map(({ id }) => id) ?? []);
+  const beatIds = new Set(storyIndex?.beats.map(({ id }) => id) ?? []);
+  const eventIds = new Set(storyIndex?.events.map(({ id }) => id) ?? []);
+  const endingIds = new Set(storyIndex?.endings.map(({ id }) => id) ?? []);
+  const itemIds = new Set(items.map(({ id }) => id));
+
+  if (manifest) {
+    if (!manifest.capabilities.map) {
+      add("MAP_REQUIRED", "manifest.json#capabilities/map", "every story must enable the map");
+    }
     reference(
       locationIds,
-      id,
+      manifest.initialLocationId,
       "UNKNOWN_LOCATION",
-      `manifest.json#initialConfirmedLocationIds/${id}`,
+      "manifest.json#initialLocationId",
       add,
     );
-  }
-  if (!story.manifest.initialConfirmedLocationIds.includes(story.manifest.initialLocationId)) {
-    add(
-      "INITIAL_LOCATION_UNCONFIRMED",
-      "manifest.json#initialConfirmedLocationIds",
-      `initial location ${story.manifest.initialLocationId} must be confirmed`,
-    );
-  }
-  reference(
-    phaseIds,
-    story.manifest.initialPhaseId,
-    "UNKNOWN_PHASE",
-    "manifest.json#initialPhaseId",
-    add,
-  );
-
-  for (const entry of story.worldIndex.locations) {
-    validateExits(
-      entry.id,
-      entry.exits,
-      `world/index.json#locations/${entry.id}`,
-      story.worldIndex.locations.map(({ id, exits }) => ({ id, exits })),
-      locationIds,
+    for (const [index, id] of manifest.initialConfirmedLocationIds.entries()) {
+      reference(
+        locationIds,
+        id,
+        "UNKNOWN_LOCATION",
+        `manifest.json#initialConfirmedLocationIds/${index}`,
+        add,
+      );
+    }
+    if (!manifest.initialConfirmedLocationIds.includes(manifest.initialLocationId)) {
+      add(
+        "INITIAL_LOCATION_UNCONFIRMED",
+        "manifest.json#initialConfirmedLocationIds",
+        `initial location ${manifest.initialLocationId} must be confirmed`,
+      );
+    }
+    reference(
+      phaseIds,
+      manifest.initialPhaseId,
+      "UNKNOWN_PHASE",
+      "manifest.json#initialPhaseId",
       add,
     );
-    const location = locations.get(entry.id);
-    if (!location) continue;
-    validateExits(
-      entry.id,
-      location.exits,
-      entry.file,
-      [...locations.values()],
-      locationIds,
-      add,
-    );
-    for (const id of location.visibleCharacterIds) {
-      reference(characterIds, id, "UNKNOWN_CHARACTER", `${entry.file}#visibleCharacterIds/${id}`, add);
-    }
-    for (const id of location.itemIds) {
-      reference(itemIds, id, "UNKNOWN_ITEM", `${entry.file}#itemIds/${id}`, add);
-    }
-    if (location.image) {
-      if (!story.manifest.assets.includes(location.image)) {
-        add("UNKNOWN_ASSET", `${entry.file}#image`, `unknown asset ${location.image}`);
-      }
-    }
   }
 
-  for (const entry of story.characterIndex.characters) {
+  for (const [index, entry] of (worldIndex?.locations ?? []).entries()) {
+    validateIndexExits(entry.id, entry.exits, index, worldIndex?.locations ?? [], locationIds, add);
+  }
+  for (const { entry, value } of locations) {
+    validateChunkExits(entry, value, locations, locationIds, add);
+    value.visibleCharacterIds.forEach((id, index) =>
+      reference(
+        characterIds,
+        id,
+        "UNKNOWN_CHARACTER",
+        `${entry.file}#visibleCharacterIds/${index}`,
+        add,
+      ),
+    );
+    value.itemIds.forEach((id, index) =>
+      reference(itemIds, id, "UNKNOWN_ITEM", `${entry.file}#itemIds/${index}`, add),
+    );
+    if (value.image && !manifest?.assets.includes(value.image)) {
+      add("UNKNOWN_ASSET", `${entry.file}#image`, `unknown asset ${value.image}`);
+    }
+  }
+
+  for (const [index, entry] of (characterIndex?.characters ?? []).entries()) {
     reference(
       locationIds,
       entry.initialLocationId,
       "UNKNOWN_LOCATION",
-      `characters/index.json#characters/${entry.id}/initialLocationId`,
+      `characters/index.json#characters/${index}/initialLocationId`,
       add,
     );
-    const character = characters.get(entry.id);
-    if (character) {
-      reference(
-        locationIds,
-        character.initialLocationId,
-        "UNKNOWN_LOCATION",
-        `${entry.file}#initialLocationId`,
-        add,
-      );
-    }
+  }
+  for (const { entry, value } of characters) {
+    reference(
+      locationIds,
+      value.initialLocationId,
+      "UNKNOWN_LOCATION",
+      `${entry.file}#initialLocationId`,
+      add,
+    );
   }
 
-  for (const [id, item] of items) {
+  for (const [index, item] of items.entries()) {
+    const path = `${manifest?.itemsFile ?? "items.json"}#items/${index}/initialHolder`;
     if (item.initialHolder.type === "location") {
-      reference(
-        locationIds,
-        item.initialHolder.id,
-        "UNKNOWN_LOCATION",
-        `${story.manifest.itemsFile}#${id}/initialHolder`,
-        add,
-      );
+      reference(locationIds, item.initialHolder.id, "UNKNOWN_LOCATION", path, add);
     } else if (item.initialHolder.type === "character") {
-      reference(
-        characterIds,
-        item.initialHolder.id,
-        "UNKNOWN_CHARACTER",
-        `${story.manifest.itemsFile}#${id}/initialHolder`,
-        add,
-      );
+      reference(characterIds, item.initialHolder.id, "UNKNOWN_CHARACTER", path, add);
     }
   }
 
-  for (const entry of story.storyIndex.beats) {
-    const path = `story/index.json#beats/${entry.id}`;
+  for (const [index, entry] of (storyIndex?.beats ?? []).entries()) {
+    const path = `story/index.json#beats/${index}`;
     reference(phaseIds, entry.phaseId, "UNKNOWN_PHASE", `${path}/phaseId`, add);
     if (entry.locationId) {
       reference(locationIds, entry.locationId, "UNKNOWN_LOCATION", `${path}/locationId`, add);
     }
-    const beat = beats.get(entry.id);
-    if (beat) {
-      validateConditions(beat.conditions, entry.file, locationIds, characterIds, itemIds, add);
-      validateEffects(
-        beat.effects,
-        entry.file,
-        locationIds,
-        characterIds,
-        phaseIds,
-        endingIds,
-        add,
-      );
-      beat.blockedActors.forEach((blocked, index) => {
-        const path = `${entry.file}#blockedActors/${index}`;
-        reference(characterIds, blocked.characterId, "UNKNOWN_CHARACTER", `${path}/characterId`, add);
-        if (blocked.alternateBeatId) {
-          reference(
-            beatIds,
-            blocked.alternateBeatId,
-            "UNKNOWN_BEAT",
-            `${path}/alternateBeatId`,
-            add,
-          );
-        }
-        if (blocked.alternateEventId) {
-          reference(
-            eventIds,
-            blocked.alternateEventId,
-            "UNKNOWN_EVENT",
-            `${path}/alternateEventId`,
-            add,
-          );
-        }
-      });
-    }
-  }
-
-  for (const entry of story.storyIndex.events) {
-    const path = `story/index.json#events/${entry.id}`;
-    reference(phaseIds, entry.phaseId, "UNKNOWN_PHASE", `${path}/phaseId`, add);
-    if (entry.locationId) {
-      reference(locationIds, entry.locationId, "UNKNOWN_LOCATION", `${path}/locationId`, add);
-    }
-    for (const id of entry.actorIds) {
-      reference(characterIds, id, "UNKNOWN_CHARACTER", `${path}/actorIds/${id}`, add);
-    }
-    const event = events.get(entry.id);
-    if (event) {
-      for (const id of event.actorIds) {
-        reference(characterIds, id, "UNKNOWN_CHARACTER", `${entry.file}#actorIds/${id}`, add);
-      }
-      validateConditions(event.conditions, entry.file, locationIds, characterIds, itemIds, add);
-      validateEffects(
-        event.effects,
-        entry.file,
-        locationIds,
-        characterIds,
-        phaseIds,
-        endingIds,
-        add,
-      );
-    }
-  }
-
-  let reachableEnding = false;
-  for (const ending of story.storyIndex.endings) {
-    const missing = ending.requiresBeatIds.filter((id) => !beatIds.has(id));
-    for (const id of missing) {
+    entry.requiresBeatIds.forEach((id, dependencyIndex) =>
       reference(
         beatIds,
         id,
         "UNKNOWN_BEAT",
-        `story/index.json#endings/${ending.id}/requiresBeatIds/${id}`,
+        `${path}/requiresBeatIds/${dependencyIndex}`,
         add,
-      );
+      ),
+    );
+  }
+  for (const { entry, value } of beats) {
+    validateConditions(value.conditions, entry.file, locationIds, characterIds, itemIds, add);
+    validateEffects(value.effects, entry.file, locationIds, characterIds, phaseIds, endingIds, add);
+    value.blockedActors.forEach((blocked, index) => {
+      const path = `${entry.file}#blockedActors/${index}`;
+      reference(characterIds, blocked.characterId, "UNKNOWN_CHARACTER", `${path}/characterId`, add);
+      if (blocked.alternateBeatId) {
+        reference(beatIds, blocked.alternateBeatId, "UNKNOWN_BEAT", `${path}/alternateBeatId`, add);
+        if (blocked.alternateBeatId === entry.id) {
+          add(
+            "SELF_ALTERNATE_BEAT",
+            `${path}/alternateBeatId`,
+            `beat ${entry.id} cannot alternate to itself`,
+          );
+        }
+      }
+      if (blocked.alternateEventId) {
+        reference(
+          eventIds,
+          blocked.alternateEventId,
+          "UNKNOWN_EVENT",
+          `${path}/alternateEventId`,
+          add,
+        );
+      }
+    });
+  }
+
+  for (const [index, entry] of (storyIndex?.events ?? []).entries()) {
+    const path = `story/index.json#events/${index}`;
+    reference(phaseIds, entry.phaseId, "UNKNOWN_PHASE", `${path}/phaseId`, add);
+    if (entry.locationId) {
+      reference(locationIds, entry.locationId, "UNKNOWN_LOCATION", `${path}/locationId`, add);
     }
-    if (missing.length === 0) {
-      reachableEnding = true;
-    } else {
+    entry.actorIds.forEach((id, actorIndex) =>
+      reference(characterIds, id, "UNKNOWN_CHARACTER", `${path}/actorIds/${actorIndex}`, add),
+    );
+  }
+  for (const { entry, value } of events) {
+    value.actorIds.forEach((id, index) =>
+      reference(characterIds, id, "UNKNOWN_CHARACTER", `${entry.file}#actorIds/${index}`, add),
+    );
+    validateConditions(value.conditions, entry.file, locationIds, characterIds, itemIds, add);
+    validateEffects(value.effects, entry.file, locationIds, characterIds, phaseIds, endingIds, add);
+  }
+
+  if (manifest?.capabilities.phone.enabled && phoneIndex) {
+    const phonePath = manifest.capabilities.phone.index;
+    phoneIndex.contacts.forEach((contact, index) =>
+      reference(
+        characterIds,
+        contact.id,
+        "UNKNOWN_CHARACTER",
+        `${phonePath}#contacts/${index}/id`,
+        add,
+      ),
+    );
+    phoneIndex.pages.forEach((page, index) =>
+      validateConditions(
+        page.conditions,
+        `${phonePath}#pages/${index}`,
+        locationIds,
+        characterIds,
+        itemIds,
+        add,
+      ),
+    );
+  }
+
+  validateEndings(storyIndex, beats, beatIds, add);
+}
+
+function validateEndings(
+  storyIndex: StoryIndex | undefined,
+  beats: Array<Loaded<StoryIndex["beats"][number], BeatDefinition>>,
+  beatIds: Set<string>,
+  add: AddDiagnostic,
+): void {
+  if (!storyIndex) return;
+  const loadedByIndex = new Map(beats.map((beat) => [beat.index, beat.value]));
+  const reachable = new Set<string>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    storyIndex.beats.forEach((entry, index) => {
+      if (
+        !reachable.has(entry.id) &&
+        loadedByIndex.has(index) &&
+        entry.requiresBeatIds.every((id) => beatIds.has(id) && reachable.has(id))
+      ) {
+        reachable.add(entry.id);
+        changed = true;
+      }
+    });
+  }
+
+  storyIndex.endings.forEach((ending, endingIndex) => {
+    ending.requiresBeatIds.forEach((id, dependencyIndex) =>
+      reference(
+        beatIds,
+        id,
+        "UNKNOWN_BEAT",
+        `story/index.json#endings/${endingIndex}/requiresBeatIds/${dependencyIndex}`,
+        add,
+      ),
+    );
+    const dependenciesReachable =
+      ending.requiresBeatIds.length > 0 &&
+      ending.requiresBeatIds.every((id) => reachable.has(id));
+    const reachedByRequiredBeat = beats.some(
+      ({ entry, value }) =>
+        reachable.has(entry.id) &&
+        ending.requiresBeatIds.includes(entry.id) &&
+        value.effects.some(
+          (effect) => effect.type === "reach_ending" && effect.endingId === ending.id,
+        ),
+    );
+    if (!dependenciesReachable || !reachedByRequiredBeat) {
       add(
         "UNREACHABLE_ENDING",
         `story/index.json#endings/${ending.id}`,
-        `missing required beats: ${missing.join(", ")}`,
+        `ending ${ending.id} is not reachable through its required beats`,
       );
     }
-  }
-  if (!reachableEnding && story.storyIndex.endings.length === 0) {
+  });
+  if (storyIndex.endings.length === 0) {
     add("UNREACHABLE_ENDING", "story/index.json#endings", "story has no reachable ending");
   }
-
-  return sortDiagnostics(diagnostics);
 }
 
-function validateExits(
+function validateDuplicateIds(
+  entries: Array<{ id: string }>,
+  path: string,
+  kind: string,
+  add: AddDiagnostic,
+): void {
+  const seen = new Set<string>();
+  entries.forEach((entry, index) => {
+    if (seen.has(entry.id)) {
+      add("DUPLICATE_ID", `${path}/${index}/id`, `duplicate ${kind} id ${entry.id}`);
+    }
+    seen.add(entry.id);
+  });
+}
+
+function validateIndexExits(
   locationId: string,
   exits: string[],
-  path: string,
-  locations: Array<{ id: string; exits: string[] }>,
+  index: number,
+  locations: WorldIndex["locations"],
   locationIds: Set<string>,
-  add: (code: string, path: string, message: string) => void,
+  add: AddDiagnostic,
 ): void {
-  for (const exitId of exits) {
-    if (!locationIds.has(exitId)) {
-      add("UNKNOWN_LOCATION", `${path}#exits/${exitId}`, `unknown location ${exitId}`);
-      continue;
+  exits.forEach((exitId, exitIndex) => {
+    const path = `world/index.json#locations/${index}/exits/${exitIndex}`;
+    if (!reference(locationIds, exitId, "UNKNOWN_LOCATION", path, add)) return;
+    if (!locations.some((location) => location.id === exitId && location.exits.includes(locationId))) {
+      add("ONE_WAY_EXIT", path, `${exitId} does not exit back to ${locationId}`);
     }
-    if (!locations.find(({ id }) => id === exitId)?.exits.includes(locationId)) {
-      add("ONE_WAY_EXIT", `${path}#exits/${exitId}`, `${exitId} does not exit back to ${locationId}`);
+  });
+}
+
+function validateChunkExits(
+  entry: WorldIndex["locations"][number],
+  location: LocationDefinition,
+  locations: Array<Loaded<WorldIndex["locations"][number], LocationDefinition>>,
+  locationIds: Set<string>,
+  add: AddDiagnostic,
+): void {
+  location.exits.forEach((exitId, index) => {
+    const path = `${entry.file}#exits/${index}`;
+    if (!reference(locationIds, exitId, "UNKNOWN_LOCATION", path, add)) return;
+    if (
+      !locations.some(
+        (candidate) =>
+          candidate.entry.id === exitId && candidate.value.exits.includes(entry.id),
+      )
+    ) {
+      add("ONE_WAY_EXIT", path, `${exitId} does not exit back to ${entry.id}`);
     }
-  }
+  });
 }
 
 function validateConditions(
@@ -414,7 +556,7 @@ function validateConditions(
   locationIds: Set<string>,
   characterIds: Set<string>,
   itemIds: Set<string>,
-  add: (code: string, path: string, message: string) => void,
+  add: AddDiagnostic,
 ): void {
   conditions.forEach((condition, index) => {
     const conditionPath = `${path}#conditions/${index}`;
@@ -439,7 +581,7 @@ function validateEffects(
   characterIds: Set<string>,
   phaseIds: Set<string>,
   endingIds: Set<string>,
-  add: (code: string, path: string, message: string) => void,
+  add: AddDiagnostic,
 ): void {
   effects.forEach((effect, index) => {
     const effectPath = `${path}#effects/${index}`;
@@ -461,16 +603,41 @@ function reference(
   id: string,
   code: string,
   path: string,
-  add: (code: string, path: string, message: string) => void,
-): void {
-  if (!ids.has(id)) add(code, path, `unknown id ${id}`);
+  add: AddDiagnostic,
+): boolean {
+  if (ids.has(id)) return true;
+  add(code, path, `unknown id ${id}`);
+  return false;
 }
 
-function sortDiagnostics(diagnostics: Diagnostic[]): Diagnostic[] {
-  return diagnostics.sort(
-    (left, right) =>
-      left.code.localeCompare(right.code) ||
-      left.path.localeCompare(right.path) ||
-      left.message.localeCompare(right.message),
+function stableReadMessage(error: unknown, subject: string): string {
+  const code = filesystemCode(error);
+  if (code === "ENOENT") return `${subject} does not exist`;
+  if (code === "EACCES" || code === "EPERM") return `${subject} is not readable`;
+  if (error instanceof StoryPathError) return `${subject} path is invalid`;
+  if (error instanceof SyntaxError) return `${subject} contains invalid JSON`;
+  if (error instanceof ZodError) {
+    const issues = error.issues
+      .map((issue) => `${issue.path.join("/") || "<root>"}: ${issue.message}`)
+      .join("; ");
+    return `${subject} violates schema: ${issues}`;
+  }
+  return `${subject} could not be read`;
+}
+
+function filesystemCode(error: unknown): string | undefined {
+  const code = record(error)?.code;
+  return typeof code === "string" ? code : undefined;
+}
+
+function compareCodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function compareDiagnostics(left: Diagnostic, right: Diagnostic): number {
+  return (
+    compareCodeUnits(left.code, right.code) ||
+    compareCodeUnits(left.path, right.path) ||
+    compareCodeUnits(left.message, right.message)
   );
 }

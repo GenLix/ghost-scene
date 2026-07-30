@@ -1,6 +1,11 @@
 {
   "id": "opening",
   "conditions": [],
-  "effects": [],
+  "effects": [
+    {
+      "type": "reach_ending",
+      "endingId": "truth"
+    }
+  ],
   "narrative": ["你在浓雾中抵达村口，祠堂的灯还亮着。"]
 }
