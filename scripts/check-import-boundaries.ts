@@ -53,11 +53,7 @@ function forbidden(specifier: string): boolean {
   return specifier
     .split(/[\\/]/)
     .some((segment) =>
-      forbiddenSegments.has(
-        segment.replace(/[A-Z]/g, (letter) =>
-          String.fromCharCode(letter.charCodeAt(0) + 32),
-        ),
-      ),
+      forbiddenSegments.has(segment.normalize("NFKC").toLowerCase()),
     );
 }
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { rmSync, symlinkSync } from "node:fs";
+import { realpathSync, rmSync, symlinkSync } from "node:fs";
 import { dirname } from "node:path";
 
 const harness = new URL("../scripts/check-harness.sh", import.meta.url).pathname;
@@ -73,6 +73,23 @@ test("Harness rejects every static and runtime import form without rg", async ()
       (importPath) => !output.includes(importPath),
     ),
   ).toEqual([]);
+});
+
+test("Harness rejects an APFS-compatible long-s path segment", async () => {
+  const specifier = "../ſcripts/check-import-boundaries";
+  expect(realpathSync(new URL(`${specifier}.ts`, import.meta.url))).toBe(
+    realpathSync(
+      new URL("../scripts/check-import-boundaries.ts", import.meta.url),
+    ),
+  );
+  const project = await makeProject(`import checker from "${specifier}";\n`);
+  const result = Bun.spawnSync(["bash", harness], { cwd: project });
+
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toContain(specifier);
+  expect(result.stderr.toString()).toContain(
+    "production code imports development artifacts",
+  );
 });
 
 test("Harness rejects a production source-file symlink without following it", async () => {
