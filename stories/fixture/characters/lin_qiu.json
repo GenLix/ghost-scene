@@ -3,11 +3,23 @@
   "name": "林秋",
   "profile": "谨慎的返乡者，正在调查一桩失踪案。",
   "goals": ["查明失踪者的去向"],
+  "abilities": ["熟悉雾村旧路"],
+  "relationships": [
+    {
+      "characterId": "player",
+      "description": "协助调查的外来者。"
+    },
+    {
+      "characterId": "chief",
+      "description": "对其有所戒备的村长。"
+    }
+  ],
   "initialLocationId": "village_gate",
   "initialMemories": [
     {
       "summary": "失踪者最后在祠堂附近出现。",
       "importance": 90,
+      "credibility": 90,
       "tags": ["missing_person", "ancestral_hall"]
     }
   ]

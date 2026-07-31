@@ -1285,6 +1285,102 @@ test("NPC speech is public while belief remains private to its owner", async () 
   ]);
 });
 
+test("local NPC speech becomes owner-scoped hearsay without copying the speaker secret", async () => {
+  const { story, db, run } = await fixture();
+  const heardByLin: Array<{
+    memories: Array<{
+      eventId: string;
+      kind: string;
+      sourceCharacterId?: string;
+      summary: string;
+      credibility: number;
+      tags: string[];
+    }>;
+  }> = [];
+
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "chief-speaks",
+    action: { type: "wait" },
+    model: async <T>(request: ModelRequest<T>) => {
+      const characterId = (request.input as { character: { id: string } }).character.id;
+      return {
+        characterId,
+        ...(characterId === "chief"
+          ? { speech: "村长只说祠堂不安全。" }
+          : {}),
+      } as T;
+    },
+  });
+
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "lin-remembers",
+    action: { type: "talk", characterId: "lin_qiu", text: "村长刚才说了什么？" },
+    model: async <T>(request: ModelRequest<T>) => {
+      const input = request.input as {
+        character: { id: string };
+        memories: typeof heardByLin[number]["memories"];
+      };
+      if (input.character.id === "lin_qiu") {
+        heardByLin.push({ memories: input.memories });
+      }
+      return { characterId: input.character.id } as T;
+    },
+  });
+
+  const speechEventId = `${run.id}:1:speech:chief`;
+  expect(
+    db
+      .query(
+        "SELECT character_id, event_id, kind, source_character_id, credibility FROM memories WHERE run_id = ? AND event_id = ? ORDER BY character_id",
+      )
+      .all(run.id, speechEventId),
+  ).toEqual([
+    {
+      character_id: "chief",
+      event_id: speechEventId,
+      kind: "experienced",
+      source_character_id: null,
+      credibility: 100,
+    },
+    {
+      character_id: "lin_qiu",
+      event_id: speechEventId,
+      kind: "hearsay",
+      source_character_id: "chief",
+      credibility: 60,
+    },
+  ]);
+  expect(heardByLin).toHaveLength(1);
+  expect(
+    heardByLin[0]!.memories.filter(({ eventId }) => eventId === speechEventId),
+  ).toEqual([
+    expect.objectContaining({
+      eventId: speechEventId,
+      kind: "hearsay",
+      sourceCharacterId: "chief",
+      summary: expect.stringContaining("村长只说祠堂不安全"),
+      credibility: 60,
+    }),
+  ]);
+  const listenerStorage = JSON.stringify(
+    db
+      .query(
+        "SELECT m.*, t.tag FROM memories m LEFT JOIN memory_tags t ON t.memory_id = m.id WHERE m.run_id = ? AND m.character_id = 'lin_qiu'",
+      )
+      .all(run.id),
+  );
+  expect(listenerStorage).not.toContain("村长知道失踪者进入过祠堂");
+  expect(listenerStorage).not.toContain("chief_only");
+  expect(JSON.stringify(heardByLin[0])).not.toContain("村长知道失踪者进入过祠堂");
+  expect(JSON.stringify(heardByLin[0])).not.toContain("chief_only");
+});
+
 test("direct conversation target experiences the exchange while a bystander witnesses it", async () => {
   const { story, db, run } = await fixture();
   await runTurn({
@@ -1365,7 +1461,7 @@ test("only the phone target uses the phone speech channel while other awakened s
       .all(run.id, `${run.id}:1:speech:chief`),
   ).toEqual([
     { character_id: "chief", kind: "experienced" },
-    { character_id: "lin_qiu", kind: "witnessed" },
+    { character_id: "lin_qiu", kind: "hearsay" },
   ]);
 });
 
@@ -1673,6 +1769,7 @@ test("current direct perception and tagged owner memory survive a full initial-m
     character.initialMemories = Array.from({ length: 20 }, (_, index) => ({
       summary: `initial-${index}`,
       importance: 90,
+      credibility: 90,
       tags: ["initial"],
     }));
   });
@@ -1681,7 +1778,7 @@ test("current direct perception and tagged owner memory survive a full initial-m
   const run = await getOrCreateRun(db, "memory-window", story);
   const memoryId = crypto.randomUUID();
   db.query(
-    "INSERT INTO memories VALUES (?, ?, 'lin_qiu', 'tagged', 'experienced', NULL, 0, 'ancestral_hall', 'owner-tagged-low', 1)",
+    "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility) VALUES (?, ?, 'lin_qiu', 'tagged', 'experienced', NULL, 0, 'ancestral_hall', 'owner-tagged-low', 1, 100)",
   ).run(memoryId, run.id);
   db.query("INSERT INTO memory_tags VALUES (?, 'lin_qiu')").run(memoryId);
   const inputs: Record<string, any> = {};

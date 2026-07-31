@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS memories (
   turn INTEGER NOT NULL CHECK (turn >= 0),
   location_id TEXT NOT NULL,
   summary TEXT NOT NULL,
-  importance INTEGER NOT NULL
+  importance INTEGER NOT NULL,
+  credibility INTEGER NOT NULL CHECK (credibility >= 0 AND credibility <= 100)
 );
 CREATE TABLE IF NOT EXISTS memory_tags (
   memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
@@ -76,6 +77,14 @@ export function openDatabase(path: string): Database {
     db.run("PRAGMA foreign_keys = ON");
     db.run("PRAGMA journal_mode = WAL");
     db.exec(schema);
+    const memoryColumns = db
+      .query<{ name: string }, []>("PRAGMA table_info(memories)")
+      .all();
+    if (!memoryColumns.some(({ name }) => name === "credibility")) {
+      db.exec(
+        "ALTER TABLE memories ADD COLUMN credibility INTEGER NOT NULL DEFAULT 50 CHECK (credibility >= 0 AND credibility <= 100)",
+      );
+    }
     return db;
   } catch (error) {
     db.close();

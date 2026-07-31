@@ -49,6 +49,52 @@ test("fixture story has no diagnostics", async () => {
   expect(await validateStory("stories/fixture")).toEqual([]);
 });
 
+test("relationships reject unknown, duplicate, and self targets", async () => {
+  const root = copyFixture();
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.protagonist.relationships = [
+    { characterId: "chief", description: "first" },
+    { characterId: "chief", description: "duplicate" },
+    { characterId: "player", description: "self" },
+    { characterId: "missing", description: "unknown" },
+  ];
+  writeJson(manifestPath, manifest);
+
+  const characterPath = join(root, "characters/lin_qiu.json");
+  const character = readJson(characterPath);
+  character.relationships = [
+    { characterId: "player", description: "first" },
+    { characterId: "player", description: "duplicate" },
+    { characterId: "lin_qiu", description: "self" },
+    { characterId: "missing", description: "unknown" },
+  ];
+  writeJson(characterPath, character);
+
+  const diagnostics = await validateStory(root);
+  expect(
+    diagnostics.filter(({ code }) => code === "DUPLICATE_RELATIONSHIP"),
+  ).toHaveLength(2);
+  expect(
+    diagnostics.filter(({ code }) => code === "SELF_RELATIONSHIP"),
+  ).toHaveLength(2);
+  expect(
+    diagnostics.filter(({ code }) => code === "UNKNOWN_CHARACTER"),
+  ).toHaveLength(2);
+});
+
+test("protagonist stable ID cannot collide with an NPC ID", async () => {
+  const root = copyFixture();
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.protagonist.id = "chief";
+  writeJson(manifestPath, manifest);
+
+  expect((await validateStory(root)).map(({ code }) => code)).toContain(
+    "DUPLICATE_ID",
+  );
+});
+
 test("aggregates and sorts an unreachable ending and missing asset", async () => {
   const root = copyFixture();
   const manifestPath = join(root, "manifest.json");

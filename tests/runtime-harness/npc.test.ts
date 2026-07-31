@@ -64,11 +64,24 @@ afterAll(() => {
 
 function npcInput(overrides: Partial<NpcInput> = {}): NpcInput {
   return {
+    protagonist: {
+      id: "player",
+      name: "沈砚",
+      background: "受委托调查失踪案。",
+      abilities: ["现场观察"],
+      relationships: [
+        { characterId: "lin_qiu", description: "调查线人。" },
+      ],
+    },
     character: {
       id: "lin_qiu",
       name: "林秋",
       profile: "谨慎的返乡者",
       goals: ["查明失踪者去向"],
+      abilities: ["熟悉雾村旧路"],
+      relationships: [
+        { characterId: "player", description: "协助调查的外来者。" },
+      ],
       initialLocationId: "village_gate",
       initialMemories: [],
     },
@@ -87,6 +100,7 @@ function npcInput(overrides: Partial<NpcInput> = {}): NpcInput {
         locationId: "village_gate",
         summary: "lin-qiu-memory",
         importance: 90,
+        credibility: 100,
         tags: ["past"],
       },
     ],
@@ -131,6 +145,7 @@ test("NPC request contains exactly one character slice and keeps player text opa
   expect(requests[0]?.purpose).toBe("npc");
   expect(requests[0]?.system).not.toContain(injection);
   expect(Object.keys(requests[0]?.input as object)).toEqual([
+    "protagonist",
     "character",
     "state",
     "memories",
@@ -141,6 +156,8 @@ test("NPC request contains exactly one character slice and keeps player text opa
   const serialized = JSON.stringify(requests[0]?.input);
   expect(serialized).toContain("lin-qiu-memory");
   expect(serialized).toContain(injection);
+  expect(serialized).toContain("受委托调查失踪案");
+  expect(serialized).toContain("熟悉雾村旧路");
   expect(serialized).not.toContain("chief-only-memory");
   expect(serialized).not.toContain("flags");
   expect(serialized).not.toContain("candidateBeatIds");

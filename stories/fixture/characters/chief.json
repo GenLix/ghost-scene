@@ -3,11 +3,23 @@
   "name": "村长",
   "profile": "寡言的村长，对祠堂的往事讳莫如深。",
   "goals": ["阻止外人发现村里的秘密"],
+  "abilities": ["熟悉祠堂机关"],
+  "relationships": [
+    {
+      "characterId": "player",
+      "description": "需要提防的调查者。"
+    },
+    {
+      "characterId": "lin_qiu",
+      "description": "知道部分旧事的村民。"
+    }
+  ],
   "initialLocationId": "village_gate",
   "initialMemories": [
     {
       "summary": "村长知道失踪者进入过祠堂。",
       "importance": 100,
+      "credibility": 100,
       "tags": ["chief_only", "missing_person"]
     }
   ]

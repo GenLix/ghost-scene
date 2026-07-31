@@ -277,6 +277,20 @@ function validateReferences(input: {
   const itemIds = new Set(items.map(({ id }) => id));
 
   if (manifest) {
+    if (characterIds.has(manifest.protagonist.id)) {
+      add(
+        "DUPLICATE_ID",
+        "manifest.json#protagonist/id",
+        `protagonist id ${manifest.protagonist.id} conflicts with an NPC id`,
+      );
+    }
+    validateRelationships(
+      manifest.protagonist.relationships,
+      manifest.protagonist.id,
+      characterIds,
+      "manifest.json#protagonist/relationships",
+      add,
+    );
     if (!manifest.capabilities.map) {
       add("MAP_REQUIRED", "manifest.json#capabilities/map", "every story must enable the map");
     }
@@ -408,6 +422,15 @@ function validateReferences(input: {
       `${entry.file}#initialLocationId`,
       add,
     );
+    if (manifest) {
+      validateRelationships(
+        value.relationships,
+        value.id,
+        new Set([...characterIds, manifest.protagonist.id]),
+        `${entry.file}#relationships`,
+        add,
+      );
+    }
   }
 
   for (const [index, item] of items.entries()) {
@@ -824,6 +847,32 @@ function validateDuplicateValues(
       add("DUPLICATE_ID", `${path}/${index}/${field}`, `duplicate ${kind} id ${value}`);
     }
     seen.add(value);
+  });
+}
+
+function validateRelationships(
+  relationships: Array<{ characterId: string }>,
+  ownerId: string,
+  allowedIds: Set<string>,
+  path: string,
+  add: AddDiagnostic,
+): void {
+  const seen = new Set<string>();
+  relationships.forEach(({ characterId }, index) => {
+    const targetPath = `${path}/${index}/characterId`;
+    if (seen.has(characterId)) {
+      add(
+        "DUPLICATE_RELATIONSHIP",
+        targetPath,
+        `duplicate relationship target ${characterId}`,
+      );
+    }
+    seen.add(characterId);
+    if (characterId === ownerId) {
+      add("SELF_RELATIONSHIP", targetPath, "relationship cannot target its owner");
+    } else {
+      reference(allowedIds, characterId, "UNKNOWN_CHARACTER", targetPath, add);
+    }
   });
 }
 

@@ -1,8 +1,16 @@
 import { expect, test } from "bun:test";
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import type { WorldEvent } from "../../src/contracts";
-import { recordHearsay, recordPerceptions, retrieveMemories } from "../../src/core/perception";
+import {
+  recordHearsay,
+  recordPerceptions,
+  retrieveMemories,
+  stagePerceptions,
+} from "../../src/core/perception";
 import { StoryRepository } from "../../src/story/repository";
 import { openDatabase } from "../../src/store/database";
 import { ensureCharacterInitialized, getOrCreateRun } from "../../src/store/runs";
@@ -32,7 +40,7 @@ function seedMemory(
 ) {
   const memoryId = crypto.randomUUID();
   db.query(
-    "INSERT INTO memories VALUES (?, ?, ?, ?, 'experienced', NULL, ?, ?, ?, ?)",
+    "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility) VALUES (?, ?, ?, ?, 'experienced', NULL, ?, ?, ?, ?, 100)",
   ).run(
     memoryId,
     input.runId,
@@ -47,6 +55,75 @@ function seedMemory(
   for (const tag of input.tags) insertTag.run(memoryId, tag);
   return memoryId;
 }
+
+test("experienced and hearsay perceptions carry explicit credibility", () => {
+  const event: WorldEvent = {
+    id: "chief-speaks",
+    type: "character.spoke",
+    actorId: "chief",
+    text: "祠堂不能进去。",
+    channel: "local",
+  };
+
+  expect(
+    stagePerceptions(1, event, [
+      { characterId: "chief", locationId: "village_gate" },
+      { characterId: "lin_qiu", locationId: "village_gate" },
+    ]).map(({ characterId, credibility }) => ({ characterId, credibility })),
+  ).toEqual([
+    { characterId: "chief", credibility: 100 },
+    { characterId: "lin_qiu", credibility: 60 },
+  ]);
+});
+
+test("opening a pre-credibility database preserves rows with a safe default", () => {
+  const path = join(
+    mkdtempSync(join(tmpdir(), "ghost-memory-migration-")),
+    "legacy.sqlite",
+  );
+  const legacy = new Database(path);
+  legacy.exec(`
+    CREATE TABLE memories (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      character_id TEXT NOT NULL,
+      event_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      source_character_id TEXT,
+      turn INTEGER NOT NULL,
+      location_id TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      importance INTEGER NOT NULL
+    );
+    INSERT INTO memories VALUES (
+      'legacy-memory', 'legacy-run', 'chief', 'legacy-event',
+      'experienced', NULL, 0, 'village_gate', 'legacy summary', 80
+    );
+  `);
+  legacy.close();
+
+  const db = openDatabase(path);
+  expect(
+    db
+      .query<{ name: string }, []>("PRAGMA table_info(memories)")
+      .all()
+      .map(({ name }) => name),
+  ).toContain("credibility");
+  expect(
+    db
+      .query<{ id: string; credibility: number }, []>(
+        "SELECT id, credibility FROM memories",
+      )
+      .all(),
+  ).toEqual([{ id: "legacy-memory", credibility: 50 }]);
+  db.close();
+
+  const reopened = openDatabase(path);
+  expect(
+    reopened.query("SELECT count(*) AS count FROM memories").get(),
+  ).toEqual({ count: 1 });
+  reopened.close();
+});
 
 test("a shared event creates private copies and never leaks the absent NPC secret", () => {
   const db = openDatabase(":memory:");
@@ -133,6 +210,7 @@ test("hearsay stores only the supplied summary and tags for the listener", () =>
     sourceMemoryId,
     "村长只说祠堂不安全。",
     ["warning"],
+    37,
   );
 
   const heard = retrieveMemories(db, {
@@ -148,10 +226,42 @@ test("hearsay stores only the supplied summary and tags for the listener", () =>
     sourceCharacterId: "chief",
     turn: 2,
     summary: "村长只说祠堂不安全。",
+    credibility: 37,
     tags: ["warning"],
   });
   expect(heard?.summary).not.toContain("forbidden ritual");
   expect(heard?.tags).not.toContain("chief_only");
+});
+
+test("hearsay rejects invalid credibility before writing", () => {
+  const db = openDatabase(":memory:");
+  seedRunRows(db, { runId: "run-1", characterIds: ["chief", "lin_qiu"] });
+  const sourceMemoryId = seedMemory(db, {
+    runId: "run-1",
+    characterId: "chief",
+    eventId: "source",
+    summary: "source",
+    tags: ["source"],
+  });
+
+  for (const credibility of [-1, 101, 1.5]) {
+    expect(() =>
+      recordHearsay(
+        db,
+        "run-1",
+        1,
+        "chief",
+        "lin_qiu",
+        sourceMemoryId,
+        "summary",
+        ["warning"],
+        credibility,
+      ),
+    ).toThrow("INVALID_MEMORY_CREDIBILITY");
+  }
+  expect(
+    db.query("SELECT count(*) AS count FROM memories WHERE kind = 'hearsay'").get(),
+  ).toEqual({ count: 0 });
 });
 
 test("hearsay validates source ownership and run before writing", () => {
@@ -174,10 +284,30 @@ test("hearsay validates source ownership and run before writing", () => {
   });
 
   expect(() =>
-    recordHearsay(db, "run-1", 1, "chief", "lin_qiu", wrongOwner, "lie", ["lie"]),
+    recordHearsay(
+      db,
+      "run-1",
+      1,
+      "chief",
+      "lin_qiu",
+      wrongOwner,
+      "lie",
+      ["lie"],
+      60,
+    ),
   ).toThrow("SOURCE_MEMORY_NOT_FOUND");
   expect(() =>
-    recordHearsay(db, "run-1", 1, "chief", "lin_qiu", wrongRun, "leak", ["leak"]),
+    recordHearsay(
+      db,
+      "run-1",
+      1,
+      "chief",
+      "lin_qiu",
+      wrongRun,
+      "leak",
+      ["leak"],
+      60,
+    ),
   ).toThrow("SOURCE_MEMORY_NOT_FOUND");
   expect(
     db.query("SELECT count(*) AS count FROM memories WHERE kind = 'hearsay'").get(),
@@ -293,14 +423,15 @@ test("initialization loads one character chunk once and inserts only its private
     { character_id: "lin_qiu", initialized: 1 },
   ]);
   const rows = db
-    .query<{ character_id: string; summary: string }, [string]>(
-      "SELECT character_id, summary FROM memories WHERE run_id = ?",
+    .query<{ character_id: string; summary: string; credibility: number }, [string]>(
+      "SELECT character_id, summary, credibility FROM memories WHERE run_id = ?",
     )
     .all(run.id);
   expect(rows).toEqual([
     {
       character_id: "lin_qiu",
       summary: "失踪者最后在祠堂附近出现。",
+      credibility: 90,
     },
   ]);
 });

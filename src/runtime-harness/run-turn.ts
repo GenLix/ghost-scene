@@ -747,6 +747,7 @@ async function planStoryEvents(
       }
     } else if (eligibleRecovery.length > 0) {
       const directorInput: DirectorInput = {
+        protagonist: story.manifest.protagonist,
         trigger: "blocked_goal",
         failedRecoveryCount,
         maxRecoveryAttempts: blockedGoal.maxRecoveryAttempts,
@@ -799,6 +800,7 @@ async function planStoryEvents(
     );
     if (trigger !== "none" && choices.length > 0) {
       const directorInput: DirectorInput = {
+        protagonist: story.manifest.protagonist,
         trigger,
         failedRecoveryCount: 0,
         maxRecoveryAttempts: 1,
@@ -1209,6 +1211,7 @@ async function executeTurnCore(
       ),
   );
   const npcInput = (npc: (typeof npcs)[number]): NpcInput => ({
+    protagonist: input.story.manifest.protagonist,
     character: npc.definition,
     state: npc.state,
     memories: npc.memories,
@@ -1321,6 +1324,7 @@ async function executeTurnCore(
         locationId: world.run.characterLocations[decision.characterId]!,
         summary: decision.belief.summary,
         importance: 60,
+        credibility: 60,
         tags: [...new Set(decision.belief.tags)],
       });
     }

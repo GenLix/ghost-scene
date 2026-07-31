@@ -390,7 +390,7 @@ test("restart atomically replaces the run and cascades all old world state", asy
   const old = await getOrCreateRun(db, "install-a", story);
   const memoryId = crypto.randomUUID();
   db.query(
-    "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)",
+    "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 100)",
   ).run(
     memoryId,
     old.id,
@@ -664,6 +664,7 @@ test("projected commits validate before writing and roll back unknown memory own
           locationId: run.currentLocationId,
           summary: "must roll back",
           importance: 50,
+          credibility: 90,
           tags: [],
         },
       ],
@@ -846,6 +847,7 @@ test("projected commits reject orphan and unauthored initial memories atomically
         locationId: "village_gate",
         summary: "This event never happened.",
         importance: 50,
+        credibility: 90,
         tags: ["orphan"],
       },
     ];
@@ -896,6 +898,7 @@ test("projected commits reject orphan and unauthored initial memories atomically
         locationId: "village_gate",
         summary: "Invented before the story began.",
         importance: 100,
+        credibility: 100,
         tags: ["invented"],
       },
     ];

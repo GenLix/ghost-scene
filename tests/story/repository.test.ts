@@ -5,6 +5,28 @@ import { join } from "node:path";
 
 import { StoryRepository } from "../../src/story/repository";
 
+test("story identities are authored and strict", async () => {
+  const story = await StoryRepository.open("stories/fixture");
+
+  expect(story.manifest.protagonist).toEqual({
+    id: "player",
+    name: "沈砚",
+    background: "受失踪者家属委托，独自来到雾村调查。",
+    abilities: ["现场观察", "基础取证"],
+    relationships: [
+      { characterId: "lin_qiu", description: "失踪者的旧友，也是调查线人。" },
+      { characterId: "chief", description: "被调查的村长。" },
+    ],
+  });
+  expect(await story.loadCharacter("lin_qiu")).toMatchObject({
+    abilities: ["熟悉雾村旧路"],
+    relationships: [
+      { characterId: "player", description: "协助调查的外来者。" },
+      { characterId: "chief", description: "对其有所戒备的村长。" },
+    ],
+  });
+});
+
 test("opening a story reads indexes but not character or location chunks", async () => {
   const story = await StoryRepository.open("stories/fixture");
   expect(story.readTrace()).toEqual([

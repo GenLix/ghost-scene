@@ -213,6 +213,7 @@ const TurnCommitProjectionSchema = z
           locationId: z.string().min(1),
           summary: z.string().min(1),
           importance: z.number().int().min(0).max(100),
+          credibility: z.number().int().min(0).max(100),
           tags: z.array(z.string().min(1)),
         })
         .strict(),
@@ -527,6 +528,7 @@ export function previewCharacterInitialization(
       locationId: row.location_id,
       summary: memory.summary,
       importance: memory.importance,
+      credibility: memory.credibility,
       tags: [...new Set(memory.tags)],
     })),
   };
@@ -575,7 +577,7 @@ export async function ensureCharacterInitialized(
     if (current.initialized === 1) return;
 
     const insertMemory = db.query(
-      "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance) VALUES (?, ?, ?, ?, 'experienced', NULL, 0, ?, ?, ?)",
+      "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility) VALUES (?, ?, ?, ?, 'experienced', NULL, 0, ?, ?, ?, ?)",
     );
     const insertTag = db.query("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)");
     for (const memory of preview.memories) {
@@ -588,6 +590,7 @@ export async function ensureCharacterInitialized(
         current.location_id,
         memory.summary,
         memory.importance,
+        memory.credibility,
       );
       for (const tag of new Set(memory.tags)) insertTag.run(memoryId, tag);
     }
@@ -804,7 +807,7 @@ function validateProjectionMemories(
   db: Database,
   runId: string,
   expectedTurn: number,
-  resultEventIds: Set<string>,
+  resultEventsById: Map<string, WorldEvent>,
   projection: TurnCommitProjection,
   story: StoryRepository,
   storedCharacters: Array<{
@@ -870,13 +873,23 @@ function validateProjectionMemories(
     if (memory.turn !== expectedTurn + 1) {
       throw new Error("INVALID_MEMORY_TURN");
     }
-    if (!resultEventIds.has(memory.eventId)) {
+    if (!resultEventsById.has(memory.eventId)) {
       throw new Error("MEMORY_EVENT_NOT_FOUND");
     }
     const perceptionId = `${memory.eventId}:memory:${memory.characterId}`;
     const beliefId = `${runId}:${expectedTurn + 1}:belief:${memory.characterId}`;
     if (memory.id === perceptionId) {
-      if (memory.kind === "hearsay" || memory.sourceCharacterId) {
+      const event = resultEventsById.get(memory.eventId)!;
+      const hearsay =
+        event.type === "character.spoke" &&
+        event.channel === "local" &&
+        event.actorId !== memory.characterId;
+      if (
+        hearsay
+          ? memory.kind !== "hearsay" ||
+            memory.sourceCharacterId !== event.actorId
+          : memory.kind === "hearsay" || memory.sourceCharacterId !== undefined
+      ) {
         throw new Error("INVALID_PERCEPTION_MEMORY");
       }
       perceptionKeys.add(`${memory.characterId}\0${memory.eventId}`);
@@ -1133,7 +1146,7 @@ function validateProjectionAuthority(
     db,
     runId,
     expectedTurn,
-    new Set(eventIdsInResult),
+    new Map(result.events.map((event) => [event.id, event])),
     projection,
     story,
     storedCharacters,
@@ -1216,7 +1229,7 @@ function commitProjection(
     "SELECT 1 FROM characters WHERE run_id = ? AND character_id = ?",
   );
   const insertMemory = db.query(
-    "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
   const insertTag = db.query(
     "INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)",
@@ -1236,6 +1249,7 @@ function commitProjection(
       memory.locationId,
       memory.summary,
       memory.importance,
+      memory.credibility,
     );
     for (const tag of new Set(memory.tags)) insertTag.run(memory.id, tag);
   }

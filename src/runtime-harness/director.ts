@@ -2,6 +2,10 @@ import { z } from "zod";
 
 import type { JsonModel, ModelRequest } from "../ai/call-json";
 import {
+  ProtagonistSchema,
+  type ProtagonistDefinition,
+} from "../story/schema";
+import {
   MAX_DIRECTOR_CANDIDATE_EVENTS,
   MAX_DIRECTOR_EVENT_SUMMARY_LENGTH,
   MAX_DIRECTOR_ID_LENGTH,
@@ -28,6 +32,7 @@ const EventActorIds = uniqueIds(MAX_EVENT_ACTOR_IDS);
 
 const DirectorInputSchema = z
   .object({
+    protagonist: ProtagonistSchema,
     trigger: ReasonCode,
     failedRecoveryCount: z.number().int().nonnegative(),
     maxRecoveryAttempts: z.number().int().positive(),
@@ -94,6 +99,7 @@ export interface DirectorPlan {
 }
 
 export interface DirectorInput {
+  protagonist: ProtagonistDefinition;
   trigger: DirectorPlan["reasonCode"];
   failedRecoveryCount: number;
   maxRecoveryAttempts: number;

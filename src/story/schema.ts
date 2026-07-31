@@ -9,6 +9,22 @@ import {
 
 const NonEmptyString = z.string().min(1);
 const DirectorId = NonEmptyString.max(MAX_DIRECTOR_ID_LENGTH);
+export const RelationshipSchema = z
+  .object({
+    characterId: NonEmptyString,
+    description: NonEmptyString,
+  })
+  .strict();
+
+export const ProtagonistSchema = z
+  .object({
+    id: NonEmptyString,
+    name: NonEmptyString,
+    background: NonEmptyString,
+    abilities: z.array(NonEmptyString),
+    relationships: z.array(RelationshipSchema),
+  })
+  .strict();
 
 export const ConditionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("flag"), id: NonEmptyString, equals: z.boolean() }).strict(),
@@ -59,6 +75,7 @@ const InitialMemorySchema = z
   .object({
     summary: NonEmptyString,
     importance: z.number().int().min(0).max(100),
+    credibility: z.number().int().min(0).max(100),
     tags: z.array(NonEmptyString),
   })
   .strict();
@@ -69,6 +86,8 @@ export const CharacterSchema = z
     name: NonEmptyString,
     profile: NonEmptyString,
     goals: z.array(NonEmptyString).min(1),
+    abilities: z.array(NonEmptyString),
+    relationships: z.array(RelationshipSchema),
     initialLocationId: NonEmptyString,
     initialMemories: z.array(InitialMemorySchema),
   })
@@ -84,6 +103,7 @@ export const ManifestSchema = z
     id: NonEmptyString,
     title: NonEmptyString,
     version: NonEmptyString,
+    protagonist: ProtagonistSchema,
     initialLocationId: NonEmptyString,
     initialPhaseId: NonEmptyString,
     initialConfirmedLocationIds: z.array(NonEmptyString).min(1),
@@ -343,6 +363,7 @@ export type Condition = z.infer<typeof ConditionSchema>;
 export type Effect = z.infer<typeof EffectSchema>;
 export type LocationDefinition = z.infer<typeof LocationSchema>;
 export type CharacterDefinition = z.infer<typeof CharacterSchema>;
+export type ProtagonistDefinition = z.infer<typeof ProtagonistSchema>;
 export type Manifest = z.infer<typeof ManifestSchema>;
 export type ItemDefinition = z.infer<typeof ItemSchema>;
 export type BeatDefinition = z.infer<typeof BeatSchema>;

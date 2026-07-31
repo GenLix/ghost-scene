@@ -13,6 +13,7 @@ import type {
 import type {
   CharacterDefinition,
   LocationDefinition,
+  ProtagonistDefinition,
 } from "../story/schema";
 
 const Id = z.string().min(1).max(128);
@@ -71,6 +72,7 @@ export interface NpcDecision {
 }
 
 export interface NpcInput {
+  protagonist: ProtagonistDefinition;
   character: CharacterDefinition;
   state: CharacterState;
   memories: MemoryRecord[];
@@ -102,6 +104,7 @@ export async function decideNpc(
   }
 
   const payload = {
+    protagonist: input.protagonist,
     character: input.character,
     state: input.state,
     memories: input.memories,

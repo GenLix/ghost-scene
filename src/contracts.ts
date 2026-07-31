@@ -42,6 +42,7 @@ export interface MemoryRecord {
   locationId: string;
   summary: string;
   importance: number;
+  credibility: number;
   tags: string[];
 }
 

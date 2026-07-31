@@ -193,7 +193,7 @@ test("free player text is opaque and is never used as a memory retrieval tag", a
   const db = openDatabase(":memory:");
   const run = await getOrCreateRun(db, "install-a", story);
   const insertMemory = db.query(
-    "INSERT INTO memories VALUES (?, ?, 'lin_qiu', ?, 'experienced', NULL, ?, 'ancestral_hall', ?, 1)",
+    "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility) VALUES (?, ?, 'lin_qiu', ?, 'experienced', NULL, ?, 'ancestral_hall', ?, 1, 100)",
   );
   const insertTag = db.query("INSERT INTO memory_tags VALUES (?, ?)");
   const promptMemoryId = crypto.randomUUID();

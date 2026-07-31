@@ -20,6 +20,7 @@ interface MemoryRow {
   location_id: string;
   summary: string;
   importance: number;
+  credibility: number;
 }
 
 function requireText(value: string, code: string): void {
@@ -28,6 +29,12 @@ function requireText(value: string, code: string): void {
 
 function requireTurn(turn: number): void {
   if (!Number.isInteger(turn) || turn < 0) throw new Error("INVALID_MEMORY_TURN");
+}
+
+function requireCredibility(credibility: number): void {
+  if (!Number.isInteger(credibility) || credibility < 0 || credibility > 100) {
+    throw new Error("INVALID_MEMORY_CREDIBILITY");
+  }
 }
 
 function uniqueTexts(values: string[], code: string): string[] {
@@ -99,6 +106,13 @@ function eventDetails(event: WorldEvent): { summary: string; tags: string[]; imp
 }
 
 function eventKind(event: WorldEvent, characterId: string): MemoryKind {
+  if (
+    event.type === "character.spoke" &&
+    event.channel === "local" &&
+    event.actorId !== characterId
+  ) {
+    return "hearsay";
+  }
   if ("actorIds" in event) return event.actorIds.includes(characterId) ? "experienced" : "witnessed";
   if (event.type === "player.spoke" && event.characterId === characterId) {
     return "experienced";
@@ -111,6 +125,10 @@ function eventKind(event: WorldEvent, characterId: string): MemoryKind {
     return "experienced";
   }
   return event.actorId === characterId ? "experienced" : "witnessed";
+}
+
+function memoryCredibility(kind: MemoryKind): number {
+  return kind === "experienced" ? 100 : kind === "witnessed" ? 90 : 60;
 }
 
 export interface PerceptionWitness {
@@ -132,17 +150,24 @@ export function stagePerceptions(
     requireText(witness.locationId, "LOCATION_ID_REQUIRED");
     byCharacter.set(witness.characterId, witness);
   }
-  return [...byCharacter.values()].map(({ characterId, locationId }) => ({
-    id: `${event.id}:memory:${characterId}`,
-    characterId,
-    eventId: event.id,
-    kind: eventKind(event, characterId),
-    turn,
-    locationId,
-    summary: details.summary,
-    importance: details.importance,
-    tags: details.tags,
-  }));
+  return [...byCharacter.values()].map(({ characterId, locationId }) => {
+    const kind = eventKind(event, characterId);
+    return {
+      ...(kind === "hearsay" && event.type === "character.spoke"
+        ? { sourceCharacterId: event.actorId }
+        : {}),
+      id: `${event.id}:memory:${characterId}`,
+      characterId,
+      eventId: event.id,
+      kind,
+      turn,
+      locationId,
+      summary: details.summary,
+      importance: details.importance,
+      credibility: memoryCredibility(kind),
+      tags: details.tags,
+    };
+  });
 }
 
 export function recordPerceptions(
@@ -184,7 +209,7 @@ export function recordPerceptions(
       owners.map((characterId) => ({ characterId, locationId })),
     );
     const insertMemory = db.query(
-      "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)",
+      "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     const insertTag = db.query("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)");
     for (const memory of memories) {
@@ -194,10 +219,12 @@ export function recordPerceptions(
         memory.characterId,
         event.id,
         memory.kind,
+        memory.sourceCharacterId ?? null,
         turn,
         locationId,
         details.summary,
         details.importance,
+        memory.credibility,
       );
       for (const tag of details.tags) insertTag.run(memory.id, tag);
     }
@@ -213,6 +240,7 @@ export function recordHearsay(
   sourceMemoryId: string,
   summary: string,
   tags: string[],
+  credibility: number,
 ): void {
   requireText(runId, "RUN_ID_REQUIRED");
   requireTurn(turn);
@@ -220,6 +248,7 @@ export function recordHearsay(
   requireText(listenerId, "LISTENER_ID_REQUIRED");
   requireText(sourceMemoryId, "SOURCE_MEMORY_ID_REQUIRED");
   requireText(summary, "MEMORY_SUMMARY_REQUIRED");
+  requireCredibility(credibility);
   const safeTags = uniqueTexts(tags, "INVALID_MEMORY_TAG");
 
   db.transaction(() => {
@@ -247,7 +276,7 @@ export function recordHearsay(
 
     const memoryId = crypto.randomUUID();
     db.query(
-      "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance) VALUES (?, ?, ?, ?, 'hearsay', ?, ?, ?, ?, 60)",
+      "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility) VALUES (?, ?, ?, ?, 'hearsay', ?, ?, ?, ?, 60, ?)",
     ).run(
       memoryId,
       runId,
@@ -257,6 +286,7 @@ export function recordHearsay(
       turn,
       run.current_location_id,
       summary,
+      credibility,
     );
     const insertTag = db.query("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)");
     for (const tag of safeTags) insertTag.run(memoryId, tag);
@@ -339,6 +369,7 @@ export function retrieveMemories(db: Database, query: MemoryQuery): MemoryRecord
     locationId: row.location_id,
     summary: row.summary,
     importance: row.importance,
+    credibility: row.credibility,
     tags: tagsByMemory.get(row.id) ?? [],
   }));
 }

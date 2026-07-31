@@ -15,6 +15,15 @@ function returning(value: unknown, requests: ModelRequest<unknown>[] = []): Json
 
 function blockedInput(overrides: Partial<DirectorInput> = {}): DirectorInput {
   return {
+    protagonist: {
+      id: "player",
+      name: "沈砚",
+      background: "受委托调查失踪案。",
+      abilities: ["现场观察"],
+      relationships: [
+        { characterId: "chief", description: "被调查的村长。" },
+      ],
+    },
     trigger: "blocked_goal",
     failedRecoveryCount: 0,
     maxRecoveryAttempts: 2,
@@ -123,6 +132,7 @@ test("Director sends only authored planning bounds and eligible event metadata",
   expect(requests).toHaveLength(1);
   expect(requests[0]?.purpose).toBe("director");
   expect(Object.keys(requests[0]?.input as object)).toEqual([
+    "protagonist",
     "trigger",
     "failedRecoveryCount",
     "maxRecoveryAttempts",
