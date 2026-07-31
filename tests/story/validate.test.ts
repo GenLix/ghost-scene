@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -848,6 +855,21 @@ test("ignores development checkpoints during release validation", async () => {
   expect(await validateStory(root)).toEqual([]);
 });
 
+test("checkpoint exclusion does not reject an allowlisted asset path", async () => {
+  const root = copyFixture();
+  mkdirSync(join(root, "assets/checkpoints"), { recursive: true });
+  cpSync(
+    join(root, "assets/village-gate.svg"),
+    join(root, "assets/checkpoints/village-gate.svg"),
+  );
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.assets.push("assets/checkpoints/village-gate.svg");
+  writeJson(manifestPath, manifest);
+
+  expect(await validateStory(root)).toEqual([]);
+});
+
 test("rejects an indexed release chunk inside a checkpoints directory", async () => {
   const root = copyFixture();
   mkdirSync(join(root, "checkpoints"), { recursive: true });
@@ -867,6 +889,37 @@ test("rejects an indexed release chunk inside a checkpoints directory", async ()
     {
       code: "INVALID_CHUNK",
       path: "checkpoints/chief.json",
+      message: "character path is invalid",
+    },
+  ]);
+});
+
+test("rejects an indexed release symlink that resolves into checkpoints", async () => {
+  const root = copyFixture();
+  mkdirSync(join(root, "checkpoints"), { recursive: true });
+  cpSync(
+    join(root, "characters/chief.json"),
+    join(root, "checkpoints/chief.json"),
+  );
+  writeFileSync(join(root, "checkpoints/broken.json"), "{not-json");
+  symlinkSync(
+    "../checkpoints/chief.json",
+    join(root, "characters/checkpoint-link.json"),
+  );
+  const indexPath = join(root, "characters/index.json");
+  const index = readJson(indexPath);
+  index.characters.find(({ id }: { id: string }) => id === "chief").file =
+    "characters/checkpoint-link.json";
+  writeJson(indexPath, index);
+
+  expect(
+    (await validateStory(root)).filter(
+      ({ path }) => path === "characters/checkpoint-link.json",
+    ),
+  ).toEqual([
+    {
+      code: "INVALID_CHUNK",
+      path: "characters/checkpoint-link.json",
       message: "character path is invalid",
     },
   ]);

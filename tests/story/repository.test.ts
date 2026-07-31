@@ -1,9 +1,17 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { StoryRepository } from "../../src/story/repository";
+import { validateStory } from "../../src/story/validate";
 
 function copyFixture(label: string): string {
   const root = mkdtempSync(join(tmpdir(), `ghost-${label}-`));
@@ -149,6 +157,32 @@ test("an indexed production JSON chunk cannot enter a checkpoints directory", as
   expect(story.readTrace()).not.toContain("checkpoints/chief.json");
 });
 
+test("an indexed production JSON symlink cannot resolve into checkpoints", async () => {
+  const root = copyFixture("indexed-checkpoint-symlink");
+  mkdirSync(join(root, "checkpoints"), { recursive: true });
+  cpSync(
+    join(root, "characters/chief.json"),
+    join(root, "checkpoints/chief.json"),
+  );
+  symlinkSync(
+    "../checkpoints/chief.json",
+    join(root, "characters/checkpoint-link.json"),
+  );
+  const indexPath = join(root, "characters/index.json");
+  const index = readJson(indexPath);
+  index.characters.find(({ id }: { id: string }) => id === "chief").file =
+    "characters/checkpoint-link.json";
+  writeJson(indexPath, index);
+  const story = await StoryRepository.open(root);
+
+  const error = await story.loadCharacter("chief").then(
+    () => undefined,
+    (reason) => reason,
+  );
+  expect(error).toMatchObject({ code: "INVALID_STORY_PATH" });
+  expect(story.readTrace()).not.toContain("characters/checkpoint-link.json");
+});
+
 for (const mismatch of [
   {
     name: "character ID",
@@ -246,6 +280,53 @@ test("lazy item loading requires exact manifest and definition holders", async (
   const story = await StoryRepository.open(root);
 
   await expect(story.loadItems()).rejects.toThrow("INITIAL_ITEM_HOLDER_MISMATCH");
+});
+
+test("release-valid exact Unicode item holders load in reverse author order", async () => {
+  const root = copyFixture("unicode-item-holders");
+  const composed = "é";
+  const decomposed = "e\u0301";
+  const holder = { type: "location", id: "ancestral_hall" };
+
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.initialItemHolders.push(
+    { itemId: composed, holder },
+    { itemId: decomposed, holder },
+  );
+  writeJson(manifestPath, manifest);
+
+  const itemsPath = join(root, "items.json");
+  const items = readJson(itemsPath);
+  items.push(
+    {
+      id: decomposed,
+      name: "分解字符物品",
+      description: "使用分解字符编码的物品。",
+      initialHolder: holder,
+      actions: ["inspect"],
+      useOutcomes: [],
+    },
+    {
+      id: composed,
+      name: "组合字符物品",
+      description: "使用组合字符编码的物品。",
+      initialHolder: holder,
+      actions: ["inspect"],
+      useOutcomes: [],
+    },
+  );
+  writeJson(itemsPath, items);
+
+  const locationPath = join(root, "world/ancestral_hall.json");
+  const location = readJson(locationPath);
+  location.itemIds.push(composed, decomposed);
+  writeJson(locationPath, location);
+
+  expect(await validateStory(root)).toEqual([]);
+  await expect(StoryRepository.open(root).then((story) => story.loadItems())).resolves.toEqual(
+    items,
+  );
 });
 
 test("lazy location loading requires the exact initial location item list", async () => {

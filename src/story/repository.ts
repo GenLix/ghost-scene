@@ -31,6 +31,10 @@ import {
 } from "./schema";
 import { readStoryJson } from "./read";
 
+function compareCodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 export class StoryRepository {
   private readonly cache = new Map<string, unknown>();
   private readonly inflight = new Map<string, Promise<unknown>>();
@@ -143,10 +147,10 @@ export class StoryRepository {
     const items = await this.read(this.manifest.itemsFile, ItemsSchema);
     const expected = this.manifest.initialItemHolders
       .map(({ itemId, holder }) => ({ itemId, holder }))
-      .sort((left, right) => left.itemId.localeCompare(right.itemId));
+      .sort((left, right) => compareCodeUnits(left.itemId, right.itemId));
     const actual = items
       .map(({ id: itemId, initialHolder: holder }) => ({ itemId, holder }))
-      .sort((left, right) => left.itemId.localeCompare(right.itemId));
+      .sort((left, right) => compareCodeUnits(left.itemId, right.itemId));
     if (!isDeepStrictEqual(actual, expected)) {
       throw new Error("INITIAL_ITEM_HOLDER_MISMATCH");
     }
