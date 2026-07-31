@@ -308,8 +308,15 @@ export function createHandler({
       }
 
       const body = await turnRequest(request);
-      const run = await getOrCreateRun(db, installation, story);
-      if (body.runId !== run.id) throw new Error("RUN_MISMATCH");
+      const current = db
+        .query<{ id: string }, [string]>(
+          "SELECT id FROM runs WHERE installation_id = ?",
+        )
+        .get(installation);
+      if (!current || body.runId !== current.id) {
+        throw new Error("RUN_MISMATCH");
+      }
+      const run = loadRun(db, current.id);
       await runTurn({
         db,
         story,

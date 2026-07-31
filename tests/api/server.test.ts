@@ -209,6 +209,51 @@ test("turn requires JSON media type before creating a run or calling the model",
   expect(tableCount(db, "runs")).toBe(accepted.length);
 });
 
+test("an unbound turn cannot create any run state or call the model", async () => {
+  let modelCalls = 0;
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    modelCalls += 1;
+    return scriptedModel(request);
+  };
+  const { db, handler } = await fixture("stories/fixture", model);
+
+  const response = await handler(
+    turn(
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      { type: "wait" },
+    ),
+  );
+
+  expect(response.status).toBe(409);
+  expect(await json(response)).toEqual({ error: "RUN_MISMATCH" });
+  expect(
+    Object.fromEntries(
+      [
+        "runs",
+        "run_engine_state",
+        "run_random_state",
+        "characters",
+        "items",
+        "discoveries",
+        "turn_requests",
+        "memories",
+      ].map((table) => [table, tableCount(db, table)]),
+    ),
+  ).toEqual({
+    runs: 0,
+    run_engine_state: 0,
+    run_random_state: 0,
+    characters: 0,
+    items: 0,
+    discoveries: 0,
+    turn_requests: 0,
+    memories: 0,
+  });
+  expect(modelCalls).toBe(0);
+});
+
 test("declared and streamed bodies over 16 KiB are rejected and the stream is cancelled", async () => {
   const { handler } = await fixture();
   const installationId = crypto.randomUUID();

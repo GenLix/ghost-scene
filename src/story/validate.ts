@@ -851,6 +851,13 @@ function validateChunkExits(
   locationIds: Set<string>,
   add: AddDiagnostic,
 ): void {
+  if (entry.name !== location.name) {
+    add(
+      "LOCATION_INDEX_MISMATCH",
+      `${entry.file}#name`,
+      `location ${entry.id} name must match its map index`,
+    );
+  }
   const indexedExits = [...entry.exits].sort();
   const chunkExits = [...location.exits].sort();
   if (

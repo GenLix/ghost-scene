@@ -199,6 +199,26 @@ test("rejects location chunks whose exits contradict the compact map index", asy
   ]);
 });
 
+test("rejects a location chunk whose name contradicts the compact map index", async () => {
+  const root = copyFixture();
+  const path = join(root, "world/village_gate.json");
+  const location = readJson(path);
+  location.name = "伪造村口";
+  writeJson(path, location);
+
+  expect(
+    (await validateStory(root)).filter(
+      ({ code }) => code === "LOCATION_INDEX_MISMATCH",
+    ),
+  ).toEqual([
+    {
+      code: "LOCATION_INDEX_MISMATCH",
+      path: "world/village_gate.json#name",
+      message: "location village_gate name must match its map index",
+    },
+  ]);
+});
+
 test("reports a blocked actor whose alternate event does not exist", async () => {
   const root = copyFixture();
   const beatPath = join(root, "story/beats/opening.json");
