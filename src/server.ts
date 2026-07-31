@@ -424,7 +424,11 @@ export function createHandler({
     try {
       return await model(request);
     } catch (error) {
-      if (error instanceof Error && error.message === "MODEL_TIMEOUT") {
+      if (
+        error instanceof Error &&
+        (error.message === "MODEL_TIMEOUT" ||
+          error.message === "MODEL_OUTPUT_INVALID")
+      ) {
         throw error;
       }
       throw new Error("MODEL_FAILURE");

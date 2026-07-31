@@ -1,4 +1,4 @@
-import { readdir } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 
 import { API } from "typescript/unstable/async";
@@ -28,27 +28,37 @@ interface Diagnostic {
   specifier: string;
 }
 
-async function sourceFiles(path: string): Promise<string[]> {
-  const files: string[] = [];
+async function scanSources(
+  path: string,
+  files: string[],
+  symlinks: string[],
+): Promise<void> {
   let entries;
   try {
     entries = await readdir(path, { withFileTypes: true });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return files;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
   }
+  entries.sort((left, right) => compareText(left.name, right.name));
   for (const entry of entries) {
     const child = resolve(path, entry.name);
-    if (entry.isDirectory()) files.push(...(await sourceFiles(child)));
+    if (entry.isSymbolicLink()) symlinks.push(child);
+    else if (entry.isDirectory()) await scanSources(child, files, symlinks);
     else if (entry.isFile() && sourceExtension.test(entry.name)) files.push(child);
   }
-  return files;
 }
 
 function forbidden(specifier: string): boolean {
   return specifier
     .split(/[\\/]/)
-    .some((segment) => forbiddenSegments.has(segment));
+    .some((segment) =>
+      forbiddenSegments.has(
+        segment.replace(/[A-Z]/g, (letter) =>
+          String.fromCharCode(letter.charCodeAt(0) + 32),
+        ),
+      ),
+    );
 }
 
 function compareText(left: string, right: string): number {
@@ -80,11 +90,29 @@ function specifierText(node: Node): string | undefined {
     : undefined;
 }
 
-const files = (
-  await Promise.all(process.argv.slice(2).map((path) => sourceFiles(resolve(path))))
-)
-  .flat()
-  .sort(compareText);
+const files: string[] = [];
+const symlinks: string[] = [];
+for (const root of process.argv
+  .slice(2)
+  .map((path) => resolve(path))
+  .sort(compareText)) {
+  try {
+    if ((await lstat(root)).isSymbolicLink()) {
+      symlinks.push(root);
+      continue;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+    throw error;
+  }
+  await scanSources(root, files, symlinks);
+}
+files.sort(compareText);
+symlinks.sort(compareText);
+for (const path of symlinks) {
+  console.log(`${relative(process.cwd(), path)}: symbolic link is not allowed`);
+}
+if (symlinks.length > 0) process.exit(1);
 if (files.length === 0) process.exit(0);
 
 const api = new API({ cwd: process.cwd() });

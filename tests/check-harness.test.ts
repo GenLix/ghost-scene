@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { rmSync, symlinkSync } from "node:fs";
 import { dirname } from "node:path";
 
 const harness = new URL("../scripts/check-harness.sh", import.meta.url).pathname;
@@ -39,6 +40,7 @@ test("Harness rejects every static and runtime import form without rg", async ()
     "../tests/import-equals",
     "../fixtures/required",
     "../checkpoints/required-template",
+    "../ScRiPtS/mixed-case",
   ];
   const project = await makeProject(
     [
@@ -51,6 +53,8 @@ test("Harness rejects every static and runtime import form without rg", async ()
       `import legacy = require("${importPaths[6]}");`,
       `require("${importPaths[7]}");`,
       `require(\`${importPaths[8]}\`);`,
+      `import mixed from "${importPaths[9]}";`,
+      `import windows from "..\\\\TeStS\\\\windows";`,
     ].join("\n"),
   );
   const result = Bun.spawnSync(["bash", harness], {
@@ -63,9 +67,62 @@ test("Harness rejects every static and runtime import form without rg", async ()
 
   expect(result.exitCode).toBe(1);
   expect(result.stderr.toString()).toContain("production code imports development artifacts");
-  for (const importPath of importPaths) {
-    expect(result.stdout.toString()).toContain(importPath);
-  }
+  const output = result.stdout.toString();
+  expect(
+    [...importPaths, "..\\TeStS\\windows"].filter(
+      (importPath) => !output.includes(importPath),
+    ),
+  ).toEqual([]);
+});
+
+test("Harness rejects a production source-file symlink without following it", async () => {
+  const project = await makeProject("");
+  await Bun.write(`${project}/outside.txt`, "not source code");
+  symlinkSync("../outside.txt", `${project}/src/link.txt`);
+  const result = Bun.spawnSync(["bash", harness], { cwd: project });
+
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toBe(
+    "src/link.txt: symbolic link is not allowed\n",
+  );
+  expect(result.stderr.toString()).toContain(
+    "production code imports development artifacts",
+  );
+});
+
+test("Harness rejects a production directory symlink without following it", async () => {
+  const project = await makeProject("");
+  await Bun.write(`${project}/outside/entry.ts`, "export {};\n");
+  symlinkSync("../outside", `${project}/src/link-dir`, "dir");
+  const result = Bun.spawnSync(["bash", harness], { cwd: project });
+
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toBe(
+    "src/link-dir: symbolic link is not allowed\n",
+  );
+  expect(result.stderr.toString()).toContain(
+    "production code imports development artifacts",
+  );
+});
+
+test("Harness rejects a symlink used as a production root", async () => {
+  const project = await makeProject("");
+  rmSync(`${project}/src`, { recursive: true });
+  await Bun.write(
+    `${project}/outside-src/runtime-harness/.gitkeep`,
+    "",
+  );
+  await Bun.write(`${project}/outside-src/entry.ts`, "export {};\n");
+  symlinkSync("outside-src", `${project}/src`, "dir");
+  const result = Bun.spawnSync(["bash", harness], { cwd: project });
+
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toBe(
+    "src: symbolic link is not allowed\n",
+  );
+  expect(result.stderr.toString()).toContain(
+    "production code imports development artifacts",
+  );
 });
 
 test("Harness allows comments, strings, templates, non-segment names, and dynamic require", async () => {

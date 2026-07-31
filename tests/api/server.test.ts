@@ -170,6 +170,54 @@ test("HTTP metrics sink failures never change game authority", async () => {
   expect(loadCurrentRun(db)).toEqual({ id: game.runId, turn: 1 });
 });
 
+test("HTTP preserves model-output rejection metrics while hiding provider details", async () => {
+  const observed: TurnMetrics[] = [];
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    if (request.purpose === "director") {
+      return {
+        eventIds: [],
+        awakenCharacterIds: [],
+        reasonCode: "none",
+      } as T;
+    }
+    const characterId = String(
+      (request.input as { character: { id: string } }).character.id,
+    );
+    if (characterId === "chief") throw new Error("MODEL_OUTPUT_INVALID");
+    return { characterId } as T;
+  };
+  const { db, handler } = await fixture("stories/fixture", model, {
+    metricsSink: (metrics) => {
+      observed.push(metrics);
+    },
+  });
+  const installationId = crypto.randomUUID();
+  const game = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+
+  const response = await handler(
+    turn(installationId, game.runId, crypto.randomUUID(), {
+      type: "talk",
+      characterId: "chief",
+      text: "opaque player text",
+    }),
+  );
+
+  expect(response.status).toBe(502);
+  expect(await json(response)).toEqual({ error: "MODEL_FAILURE" });
+  expect(observed).toHaveLength(1);
+  expect(observed[0]!.rejectedProposals).toEqual([
+    { source: "npc", code: "MODEL_OUTPUT_INVALID" },
+  ]);
+  expect(loadCurrentRun(db)).toEqual({ id: game.runId, turn: 0 });
+  expect(tableCount(db, "turn_requests")).toBe(0);
+});
+
 function copiedFixture(): string {
   const root = mkdtempSync(join(tmpdir(), "ghost-api-story-"));
   cpSync("stories/fixture", root, { recursive: true });
