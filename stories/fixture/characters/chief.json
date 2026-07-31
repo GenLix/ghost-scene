@@ -1,6 +1,7 @@
 {
   "id": "chief",
   "name": "村长",
+  "image": "assets/chief.svg",
   "profile": "寡言的村长，对祠堂的往事讳莫如深。",
   "goals": ["阻止外人发现村里的秘密"],
   "abilities": ["熟悉祠堂机关"],

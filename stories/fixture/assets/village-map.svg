@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540">
+  <rect width="960" height="540" fill="#ded3bb"/>
+  <path d="M230 280h500" stroke="#6e6455" stroke-width="28" stroke-dasharray="20 12"/>
+  <circle cx="250" cy="280" r="78" fill="#727d73" stroke="#313b36" stroke-width="12"/>
+  <rect x="640" y="190" width="180" height="180" fill="#6f4f42" stroke="#3a2923" stroke-width="12"/>
+  <text x="250" y="295" fill="#f4eee2" font-size="38" text-anchor="middle">村口</text>
+  <text x="730" y="295" fill="#f4eee2" font-size="38" text-anchor="middle">祠堂</text>
+  <text x="480" y="500" fill="#3d382f" font-size="44" text-anchor="middle">雾村地图</text>
+</svg>

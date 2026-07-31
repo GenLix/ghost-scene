@@ -48,9 +48,13 @@ function readMap(runId: string): GuessMap {
 export function MapPanel({
   runId,
   confirmed,
+  active,
+  storyTitle,
 }: {
   runId: string;
   confirmed: GameView["confirmedMap"];
+  active: boolean;
+  storyTitle: string;
 }) {
   const [guesses, setGuesses] = useState(() => readMap(runId));
   const [adding, setAdding] = useState(false);
@@ -133,6 +137,13 @@ export function MapPanel({
       <section aria-labelledby="confirmed-map-title">
         <h2 id="confirmed-map-title">确认地图</h2>
         <p>服务器确认，只读</p>
+        {active && confirmed.image && (
+          <img
+            src={confirmed.image}
+            alt={`${storyTitle}地图`}
+            className="formal-map-image"
+          />
+        )}
         <ul>
           {confirmed.nodes.map((node) => (
             <li key={node.id}>{node.name}</li>

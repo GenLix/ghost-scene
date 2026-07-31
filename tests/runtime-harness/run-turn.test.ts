@@ -9,6 +9,7 @@ import { runTurn } from "../../src/runtime-harness/run-turn";
 import { openDatabase } from "../../src/store/database";
 import {
   getOrCreateRun,
+  loadCommittedRequest,
   loadRun,
   loadRunEngineState,
   restartRun,
@@ -199,6 +200,7 @@ test("a reached ending freezes new turns while its committed request remains ret
     join(root, "story/beats/finish.json"),
     JSON.stringify({
       id: "finish",
+      image: "assets/truth-revealed.svg",
       conditions: [],
       effects: [{ type: "reach_ending", endingId: "truth" }],
       narrative: ["真相已经揭开。"],
@@ -216,6 +218,12 @@ test("a reached ending freezes new turns while its committed request remains ret
     action: { type: "wait" },
     model: quietModel,
   });
+  expect(
+    ending.events.find(
+      (event) => event.type === "story.event" && event.eventId === "finish",
+    ),
+  ).toMatchObject({ image: "assets/truth-revealed.svg" });
+  expect(loadCommittedRequest(db, run.id, "reach-ending")).toEqual(ending);
   expect(loadRun(db, run.id).endingId).toBe("truth");
   expect(loadRunEngineState(db, run.id).stagnationCount).toBe(0);
   const before = tableSnapshot(db);
@@ -765,6 +773,9 @@ test("an authored blocked character cannot move until its flag clears", async ()
 test("exact blocked-goal triggers release one recovery and then its alternate", async () => {
   const root = copiedFixture();
   configureSimpleRecovery(root);
+  editJson(root, "story/events/power_cut_escape.json", (event) => {
+    event.image = "assets/truth-revealed.svg";
+  });
   editJson(root, "story/index.json", (index) => {
     const goal = index.recoveryGoals[0];
     goal.maxRecoveryAttempts = 1;
@@ -817,6 +828,13 @@ test("exact blocked-goal triggers release one recovery and then its alternate", 
       .filter((event) => event.type === "story.event")
       .map((event) => event.eventId),
   ).toContain("power_cut_escape");
+  expect(
+    recovery.events.find(
+      (event) =>
+        event.type === "story.event" &&
+        event.eventId === "power_cut_escape",
+    ),
+  ).toMatchObject({ image: "assets/truth-revealed.svg" });
   expect(
     alternate.events
       .filter((event) => event.type === "story.event")

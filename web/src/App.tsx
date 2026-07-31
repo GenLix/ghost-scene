@@ -367,6 +367,14 @@ export function App({ api }: { api: GameApi }) {
             {view.scene.name}
           </h1>
           <p>{view.scene.description}</p>
+          {view.storyImages?.map((storyImage, index) => (
+            <img
+              key={`${index}:${storyImage.image}`}
+              src={storyImage.image}
+              alt={storyImage.alt}
+              className="story-image"
+            />
+          ))}
           {view.narrative.length > 0 && (
             <div className="narrative" aria-live="polite">
               {view.narrative.map((line, index) => (
@@ -419,20 +427,28 @@ export function App({ api }: { api: GameApi }) {
                 <p>这里没有其他人。</p>
               ) : (
                 view.presentCharacters.map((character) => (
-                  <TurnButton
-                    key={character.id}
-                    disabled={ordinaryDisabled}
-                    onClick={() => {
-                      setTalkingTo(character.id);
-                      requestAnimationFrame(() =>
-                        document
-                          .querySelector<HTMLInputElement>("#conversation")
-                          ?.focus(),
-                      );
-                    }}
-                  >
-                    与{character.name}交谈
-                  </TurnButton>
+                  <div className="present-character" key={character.id}>
+                    {character.image && (
+                      <img
+                        src={character.image}
+                        alt={character.name}
+                        className="character-portrait"
+                      />
+                    )}
+                    <TurnButton
+                      disabled={ordinaryDisabled}
+                      onClick={() => {
+                        setTalkingTo(character.id);
+                        requestAnimationFrame(() =>
+                          document
+                            .querySelector<HTMLInputElement>("#conversation")
+                            ?.focus(),
+                        );
+                      }}
+                    >
+                      与{character.name}交谈
+                    </TurnButton>
+                  </div>
                 ))
               )}
               {selected && (
@@ -469,6 +485,8 @@ export function App({ api }: { api: GameApi }) {
           key={view.runId}
           runId={view.runId}
           confirmed={view.confirmedMap}
+          active={activeTab === "map"}
+          storyTitle={view.story.title}
         />
       </div>
 

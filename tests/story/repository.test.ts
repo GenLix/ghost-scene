@@ -87,6 +87,29 @@ test("entity loaders resolve indexed chunks once", async () => {
   expect(story.readTrace().some((path) => path.startsWith("phone/"))).toBe(false);
 });
 
+test("authored visual metadata loads without reading asset bytes", async () => {
+  const root = copyFixture("visual-metadata");
+  const eventPath = join(root, "story/events/mist_bell.json");
+  const event = readJson(eventPath);
+  event.image = "assets/truth-revealed.svg";
+  writeJson(eventPath, event);
+  const story = await StoryRepository.open(root);
+
+  expect(story.worldIndex.formalMapImage).toBe("assets/village-map.svg");
+  expect((await story.loadCharacter("lin_qiu")).image).toBe(
+    "assets/lin-qiu.svg",
+  );
+  expect((await story.loadBeat("truth_revealed")).image).toBe(
+    "assets/truth-revealed.svg",
+  );
+  expect((await story.loadEvent("mist_bell")).image).toBe(
+    "assets/truth-revealed.svg",
+  );
+  expect(story.readTrace().some((path) => path.startsWith("assets/"))).toBe(
+    false,
+  );
+});
+
 test("enabled phone content loads its index and page on demand", async () => {
   const story = await StoryRepository.open("stories/fixture");
 

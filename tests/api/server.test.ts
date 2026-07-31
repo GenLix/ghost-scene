@@ -768,8 +768,16 @@ test("GET creates and reuses one run and returns only a whitelist game view", as
     },
     exits: [{ id: "ancestral_hall", name: "祠堂" }],
     presentCharacters: [
-      { id: "chief", name: "村长" },
-      { id: "lin_qiu", name: "林秋" },
+      {
+        id: "chief",
+        name: "村长",
+        image: "/api/story/assets/chief.svg",
+      },
+      {
+        id: "lin_qiu",
+        name: "林秋",
+        image: "/api/story/assets/lin-qiu.svg",
+      },
     ],
     visibleItems: [],
     inventory: [],
@@ -779,6 +787,7 @@ test("GET creates and reuses one run and returns only a whitelist game view", as
         { id: "village_gate", name: "村口" },
       ],
       edges: [["ancestral_hall", "village_gate"]],
+      image: "/api/story/assets/village-map.svg",
     },
     phone: true,
     narrative: [],
@@ -813,6 +822,31 @@ test("GET creates and reuses one run and returns only a whitelist game view", as
       secret.toLocaleLowerCase(),
     );
   }
+});
+
+test("game projection exposes portraits only for dynamically visible characters", async () => {
+  const { db, handler } = await fixture();
+  const installationId = crypto.randomUUID();
+  const request = () =>
+    new Request("http://test/api/game", {
+      headers: { "x-installation-id": installationId },
+    });
+  const initial = await json(await handler(request()));
+  db.query(
+    "UPDATE characters SET location_id = 'ancestral_hall' WHERE run_id = ? AND character_id = 'chief'",
+  ).run(initial.runId);
+
+  const response = await handler(request());
+  const text = await response.text();
+  expect(response.status).toBe(200);
+  expect(JSON.parse(text).presentCharacters).toEqual([
+    {
+      id: "lin_qiu",
+      name: "林秋",
+      image: "/api/story/assets/lin-qiu.svg",
+    },
+  ]);
+  expect(text).not.toContain("chief.svg");
 });
 
 test("game projection skips item definitions when no item is visible or held", async () => {
@@ -926,6 +960,50 @@ test("turn returns a fresh view, is idempotent under concurrency, and never retu
     db.query<{ turn: number }, []>("SELECT turn FROM runs").get(),
   ).toEqual({ turn: 1 });
   expect(tableCount(db, "turn_requests")).toBe(1);
+});
+
+test("story images come only from the latest committed turn", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/beats/opening.json", (beat) => {
+    beat.image = "assets/truth-revealed.svg";
+  });
+  const { handler } = await fixture(root);
+  const installationId = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+  expect(initial.storyImages).toBeUndefined();
+
+  const illustrated = await json(
+    await handler(
+      turn(installationId, initial.runId, crypto.randomUUID(), {
+        type: "move",
+        to: "ancestral_hall",
+      }),
+    ),
+  );
+  expect(illustrated.storyImages).toEqual([
+    {
+      image: "/api/story/assets/truth-revealed.svg",
+      alt: "你推开祠堂木门，村长紧跟进来，长明灯将两人的影子拉得很长。",
+    },
+  ]);
+  expect(JSON.stringify(illustrated)).not.toContain('"eventId"');
+
+  const next = await json(
+    await handler(
+      turn(installationId, initial.runId, crypto.randomUUID(), {
+        type: "wait",
+      }),
+    ),
+  );
+  expect(next.turn).toBe(2);
+  expect(next.storyImages).toBeUndefined();
+  expect(JSON.stringify(next)).not.toContain("truth-revealed.svg");
 });
 
 test("a GET projection conflicts when the same run advances before its view returns", async () => {

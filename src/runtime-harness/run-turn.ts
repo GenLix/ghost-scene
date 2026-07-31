@@ -542,6 +542,7 @@ async function applyEligibleBeats(
       locationId,
       summary: selected.beat.narrative[0] ?? selected.beat.id,
       narrative: selected.beat.narrative,
+      ...(selected.beat.image ? { image: selected.beat.image } : {}),
     };
     events.push(event);
     stagedPerceptions.push(
@@ -1186,6 +1187,7 @@ async function executeTurnCore(
       locationId: entry.locationId ?? world.run.currentLocationId,
       summary: definition.summary,
       narrative: definition.narrative,
+      ...(definition.image ? { image: definition.image } : {}),
     };
     events.push(event);
     stagedPerceptions.push(

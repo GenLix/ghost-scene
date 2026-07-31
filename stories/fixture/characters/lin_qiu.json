@@ -1,6 +1,7 @@
 {
   "id": "lin_qiu",
   "name": "林秋",
+  "image": "assets/lin-qiu.svg",
   "profile": "谨慎的返乡者，正在调查一桩失踪案。",
   "goals": ["查明失踪者的去向"],
   "abilities": ["熟悉雾村旧路"],

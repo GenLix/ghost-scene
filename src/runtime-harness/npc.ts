@@ -105,9 +105,11 @@ export async function decideNpc(
 
   const {
     initialMemories: omittedInitialMemories,
+    image: omittedImage,
     ...character
   } = input.character;
   void omittedInitialMemories;
+  void omittedImage;
   const payload = {
     protagonist: input.protagonist,
     character,

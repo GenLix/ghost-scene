@@ -277,6 +277,11 @@ function validateReferences(input: {
   const eventIds = new Set(storyIndex?.events.map(({ id }) => id) ?? []);
   const endingIds = new Set(storyIndex?.endings.map(({ id }) => id) ?? []);
   const itemIds = new Set(items.map(({ id }) => id));
+  const validateAsset = (asset: string | undefined, path: string): void => {
+    if (manifest && asset && !manifest.assets.includes(asset)) {
+      add("UNKNOWN_ASSET", path, `unknown asset ${asset}`);
+    }
+  };
 
   if (manifest) {
     if (characterIds.has(manifest.protagonist.id)) {
@@ -385,6 +390,10 @@ function validateReferences(input: {
     }
   }
 
+  validateAsset(
+    worldIndex?.formalMapImage,
+    "world/index.json#formalMapImage",
+  );
   for (const [index, entry] of (worldIndex?.locations ?? []).entries()) {
     validateIndexExits(entry.id, entry.exits, index, worldIndex?.locations ?? [], locationIds, add);
   }
@@ -420,9 +429,7 @@ function validateReferences(input: {
     value.itemIds.forEach((id, index) =>
       reference(itemIds, id, "UNKNOWN_ITEM", `${entry.file}#itemIds/${index}`, add),
     );
-    if (value.image && !manifest?.assets.includes(value.image)) {
-      add("UNKNOWN_ASSET", `${entry.file}#image`, `unknown asset ${value.image}`);
-    }
+    validateAsset(value.image, `${entry.file}#image`);
   }
 
   for (const [index, entry] of (characterIndex?.characters ?? []).entries()) {
@@ -458,6 +465,7 @@ function validateReferences(input: {
         add,
       );
     }
+    validateAsset(value.image, `${entry.file}#image`);
   }
 
   for (const [index, item] of items.entries()) {
@@ -535,6 +543,7 @@ function validateReferences(input: {
     );
   }
   for (const { entry, value } of beats) {
+    validateAsset(value.image, `${entry.file}#image`);
     validateConditions(value.conditions, entry.file, locationIds, characterIds, itemIds, add);
     validateEffects(value.effects, entry.file, locationIds, characterIds, phaseIds, endingIds, add);
     value.blockedActors.forEach((blocked, index) => {
@@ -605,6 +614,7 @@ function validateReferences(input: {
     }
   }
   for (const { entry, value } of events) {
+    validateAsset(value.image, `${entry.file}#image`);
     if (!isDeepStrictEqual(value.actorIds, entry.actorIds)) {
       add(
         "EVENT_INDEX_MISMATCH",

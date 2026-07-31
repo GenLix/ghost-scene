@@ -87,6 +87,7 @@ export type WorldEvent =
       locationId: string;
       summary: string;
       narrative: string[];
+      image?: string;
     };
 
 export type ValidationResult = { ok: true } | { ok: false; code: string };
@@ -126,7 +127,7 @@ export interface GameView {
   turn: number;
   scene: { id: string; name: string; description: string; image?: string };
   exits: Array<{ id: string; name: string }>;
-  presentCharacters: Array<{ id: string; name: string }>;
+  presentCharacters: Array<{ id: string; name: string; image?: string }>;
   visibleItems: Array<{
     id: string;
     name: string;
@@ -141,7 +142,9 @@ export interface GameView {
   confirmedMap: {
     nodes: Array<{ id: string; name: string }>;
     edges: Array<[string, string]>;
+    image?: string;
   };
+  storyImages?: Array<{ image: string; alt: string }>;
   phone?: true;
   ending?: { id: string; title: string };
   narrative: string[];

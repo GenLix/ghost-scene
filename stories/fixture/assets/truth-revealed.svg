@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540">
+  <rect width="960" height="540" fill="#171716"/>
+  <rect x="210" y="80" width="540" height="380" rx="12" fill="#b69a70" stroke="#5d352d" stroke-width="16"/>
+  <path d="M300 170h360M300 230h280M300 290h330M300 350h210" stroke="#513d30" stroke-width="14"/>
+  <path d="M610 330l72 72M682 330l-72 72" stroke="#6f211e" stroke-width="18"/>
+  <text x="480" y="505" fill="#eee6d8" font-size="42" text-anchor="middle">账册中的真相</text>
+</svg>

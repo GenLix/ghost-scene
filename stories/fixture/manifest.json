@@ -48,6 +48,10 @@
   ],
   "assets": [
     "assets/village-gate.svg",
-    "assets/ancestral-hall.svg"
+    "assets/ancestral-hall.svg",
+    "assets/lin-qiu.svg",
+    "assets/chief.svg",
+    "assets/truth-revealed.svg",
+    "assets/village-map.svg"
   ]
 }

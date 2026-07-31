@@ -96,6 +96,44 @@ test("moves only through a server-provided exit", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "祠堂" })).toBeFocused();
 });
 
+test("loads the formal map image only while the map tab is active", async ({
+  page,
+}) => {
+  let mapRequests = 0;
+  page.on("request", (request) => {
+    if (
+      new URL(request.url()).pathname ===
+      "/api/story/assets/village-map.svg"
+    ) {
+      mapRequests += 1;
+    }
+  });
+  await page.goto("/");
+
+  await expect(page.getByRole("heading", { name: "村口" })).toBeVisible();
+  expect(mapRequests).toBe(0);
+  await expect(page.locator("img[alt='雾村地图']")).toHaveCount(0);
+
+  await page.getByRole("tab", { name: "地图" }).click();
+  await expect(page.getByRole("img", { name: "雾村地图" })).toBeVisible();
+  await expect.poll(() => mapRequests).toBe(1);
+
+  await page.getByRole("tab", { name: "场景" }).click();
+  await expect(page.locator("img[alt='雾村地图']")).toHaveCount(0);
+});
+
+test("renders portraits only for characters visible in the current scene", async ({
+  page,
+}) => {
+  await page.goto("/");
+
+  await expect(page.getByRole("img", { name: "村长" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "林秋" })).toBeVisible();
+  await page.getByRole("button", { name: "前往祠堂" }).click();
+  await expect(page.getByRole("img", { name: "村长" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "林秋" })).toHaveCount(0);
+});
+
 test("uses the projected story title with fixture-neutral bootstrap HTML", async ({
   page,
   request,
@@ -859,6 +897,9 @@ test("completes the authored bound counter evidence path and locks the ending", 
   page,
 }) => {
   await page.goto("/");
+  await expect(
+    page.getByRole("img", { name: /账册记录了失踪者/ }),
+  ).toHaveCount(0);
   await page.getByRole("button", { name: "前往祠堂" }).click();
   await page.getByRole("tab", { name: "背包" }).click();
   await page.getByRole("button", { name: "拾取麻绳" }).click();
@@ -884,6 +925,9 @@ test("completes the authored bound counter evidence path and locks the ending", 
   await page.getByRole("tab", { name: "场景" }).click();
 
   await expect(page.getByRole("heading", { name: "雾村真相" })).toBeVisible();
+  await expect(
+    page.getByRole("img", { name: /账册记录了失踪者/ }),
+  ).toBeVisible();
   for (const action of await page.locator("[data-turn-action]").all()) {
     await expect(action).toBeDisabled();
   }

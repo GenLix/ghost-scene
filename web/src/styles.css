@@ -114,10 +114,37 @@ footer {
   font-weight: 500;
 }
 
-.scene-image {
+.scene-image,
+.story-image,
+.formal-map-image,
+.character-portrait {
   display: block;
   width: 100%;
+}
+
+.scene-image,
+.story-image {
   max-height: 24rem;
+  object-fit: cover;
+  filter: saturate(0.45) contrast(1.05);
+}
+
+.story-image,
+.formal-map-image {
+  margin-top: 1rem;
+}
+
+.formal-map-image {
+  max-height: 32rem;
+  object-fit: contain;
+}
+
+.present-character + .present-character {
+  margin-top: 1rem;
+}
+
+.character-portrait {
+  max-height: 12rem;
   object-fit: cover;
   filter: saturate(0.45) contrast(1.05);
 }

@@ -139,6 +139,7 @@ const WorldEventSchema = z.union([
       locationId: z.string(),
       summary: z.string(),
       narrative: z.array(z.string()),
+      image: z.string().min(1).optional(),
     })
     .strict(),
 ]);
@@ -778,7 +779,8 @@ function validateStoryEventAuthority(
       event.actorIds.length !== 0 ||
       event.locationId !== expectedLocationId ||
       event.summary !== (beat.narrative[0] ?? beat.id) ||
-      !isDeepStrictEqual(event.narrative, beat.narrative)
+      !isDeepStrictEqual(event.narrative, beat.narrative) ||
+      event.image !== beat.image
     ) {
       throw new Error("INVALID_STORY_EVENT");
     }
@@ -797,7 +799,8 @@ function validateStoryEventAuthority(
     !isDeepStrictEqual(event.actorIds, entry.actorIds) ||
     event.locationId !== expectedLocationId ||
     event.summary !== authored.summary ||
-    !isDeepStrictEqual(event.narrative, authored.narrative)
+    !isDeepStrictEqual(event.narrative, authored.narrative) ||
+    event.image !== authored.image
   ) {
     throw new Error("INVALID_STORY_EVENT");
   }

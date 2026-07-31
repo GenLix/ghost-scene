@@ -84,6 +84,7 @@ export const CharacterSchema = z
   .object({
     id: NonEmptyString,
     name: NonEmptyString,
+    image: NonEmptyString.optional(),
     profile: NonEmptyString,
     goals: z.array(NonEmptyString).min(1),
     abilities: z.array(NonEmptyString),
@@ -182,6 +183,7 @@ const BlockedActorSchema = z
 export const BeatSchema = z
   .object({
     id: NonEmptyString,
+    image: NonEmptyString.optional(),
     conditions: z.array(ConditionSchema),
     effects: z.array(EffectSchema),
     narrative: z.array(NonEmptyString),
@@ -192,6 +194,7 @@ export const BeatSchema = z
 export const EventSchema = z
   .object({
     id: DirectorId,
+    image: NonEmptyString.optional(),
     summary: NonEmptyString.max(MAX_DIRECTOR_EVENT_SUMMARY_LENGTH),
     actorIds: z.array(DirectorId).max(MAX_EVENT_ACTOR_IDS),
     conditions: z.array(ConditionSchema),
@@ -211,6 +214,7 @@ const LocationIndexEntrySchema = z
 
 export const WorldIndexSchema = z
   .object({
+    formalMapImage: NonEmptyString.optional(),
     locations: z.array(LocationIndexEntrySchema),
   })
   .strict();

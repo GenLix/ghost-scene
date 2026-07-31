@@ -1,4 +1,5 @@
 {
+  "formalMapImage": "assets/village-map.svg",
   "locations": [
     {
       "id": "village_gate",

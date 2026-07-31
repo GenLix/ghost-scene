@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="640" viewBox="0 0 480 640">
+  <rect width="480" height="640" fill="#2b2220"/>
+  <circle cx="240" cy="220" r="102" fill="#a78c72"/>
+  <path d="M88 590c25-174 94-238 152-238s127 64 152 238" fill="#40302b"/>
+  <path d="M145 165c38-82 160-82 194 0-62-22-132-22-194 0" fill="#d2cbc0"/>
+  <path d="M180 260h120" stroke="#514037" stroke-width="12"/>
+  <text x="240" y="610" fill="#eee6d8" font-size="42" text-anchor="middle">村长</text>
+</svg>

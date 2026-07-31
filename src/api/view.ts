@@ -1,6 +1,11 @@
 import type { Database } from "bun:sqlite";
 
-import type { GameView, PhoneView, RunSnapshot } from "../contracts";
+import type {
+  GameView,
+  PhoneView,
+  RunSnapshot,
+  TurnResult,
+} from "../contracts";
 import { loadCommittedRequest } from "../store/runs";
 import type { StoryRepository } from "../story/repository";
 
@@ -16,8 +21,11 @@ function assetUrl(path: string): string {
     .join("/")}`;
 }
 
-function latestNarrative(db: Database, run: RunSnapshot): string[] {
-  if (run.turn === 0) return [];
+function latestTurnResult(
+  db: Database,
+  run: RunSnapshot,
+): TurnResult | undefined {
+  if (run.turn === 0) return undefined;
   const row = db
     .query<{ request_id: string }, [string]>(
       "SELECT request_id FROM turn_requests WHERE run_id = ? ORDER BY rowid DESC LIMIT 1",
@@ -26,7 +34,7 @@ function latestNarrative(db: Database, run: RunSnapshot): string[] {
   if (!row) throw new Error("TURN_RESULT_NOT_FOUND");
   const result = loadCommittedRequest(db, run.id, row.request_id);
   if (!result || result.turn !== run.turn) throw new Error("INVALID_TURN_RESULT");
-  return result.narrative;
+  return result;
 }
 
 export async function toGameView({
@@ -38,6 +46,7 @@ export async function toGameView({
   story: StoryRepository;
   run: RunSnapshot;
 }): Promise<GameView> {
+  const latest = latestTurnResult(db, run);
   const location = await story.loadLocation(run.currentLocationId);
   const confirmed = new Set(
     db
@@ -59,7 +68,11 @@ export async function toGameView({
     await Promise.all(
       presentIds.map(async (id) => {
         const character = await story.loadCharacter(id);
-        return { id: character.id, name: character.name };
+        return {
+          id: character.id,
+          name: character.name,
+          ...(character.image ? { image: assetUrl(character.image) } : {}),
+        };
       }),
     )
   ).sort(compareIds);
@@ -112,7 +125,7 @@ export async function toGameView({
   ): { id: string; name: string } | undefined {
     if (id === location.id) return { id, name: location.name };
     const character = presentById.get(id);
-    if (character) return character;
+    if (character) return { id: character.id, name: character.name };
     const item = visibleById.get(id) ?? inventoryById.get(id);
     return item ? { id, name: item.name } : undefined;
   }
@@ -160,6 +173,11 @@ export async function toGameView({
   const ending = run.endingId
     ? story.storyIndex.endings.find(({ id }) => id === run.endingId)
     : undefined;
+  const storyImages = latest?.events.flatMap((event) =>
+    event.type === "story.event" && event.image
+      ? [{ image: assetUrl(event.image), alt: event.summary }]
+      : [],
+  );
   return {
     runId: run.id,
     story: {
@@ -182,10 +200,17 @@ export async function toGameView({
     presentCharacters,
     visibleItems,
     inventory,
-    confirmedMap: { nodes, edges },
+    confirmedMap: {
+      nodes,
+      edges,
+      ...(story.worldIndex.formalMapImage
+        ? { image: assetUrl(story.worldIndex.formalMapImage) }
+        : {}),
+    },
+    ...(storyImages && storyImages.length > 0 ? { storyImages } : {}),
     ...(story.manifest.capabilities.phone.enabled ? { phone: true as const } : {}),
     ...(ending ? { ending: { id: ending.id, title: ending.title } } : {}),
-    narrative: latestNarrative(db, run),
+    narrative: latest?.narrative ?? [],
   };
 }
 

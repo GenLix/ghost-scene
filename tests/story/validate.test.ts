@@ -56,6 +56,72 @@ test("fixture story has no diagnostics", async () => {
   expect(await validateStory("stories/fixture")).toEqual([]);
 });
 
+test("reports every unknown authored visual reference", async () => {
+  const root = copyFixture();
+  const unknown = "assets/not-allowlisted.svg";
+  const worldPath = join(root, "world/index.json");
+  const world = readJson(worldPath);
+  world.formalMapImage = unknown;
+  writeJson(worldPath, world);
+  for (const relative of [
+    "characters/chief.json",
+    "story/beats/truth_revealed.json",
+    "story/events/mist_bell.json",
+  ]) {
+    const chunkPath = join(root, relative);
+    const chunk = readJson(chunkPath);
+    chunk.image = unknown;
+    writeJson(chunkPath, chunk);
+  }
+
+  expect(
+    (await validateStory(root)).filter(({ code }) => code === "UNKNOWN_ASSET"),
+  ).toEqual([
+    {
+      code: "UNKNOWN_ASSET",
+      path: "characters/chief.json#image",
+      message: `unknown asset ${unknown}`,
+    },
+    {
+      code: "UNKNOWN_ASSET",
+      path: "story/beats/truth_revealed.json#image",
+      message: `unknown asset ${unknown}`,
+    },
+    {
+      code: "UNKNOWN_ASSET",
+      path: "story/events/mist_bell.json#image",
+      message: `unknown asset ${unknown}`,
+    },
+    {
+      code: "UNKNOWN_ASSET",
+      path: "world/index.json#formalMapImage",
+      message: `unknown asset ${unknown}`,
+    },
+  ]);
+});
+
+test("all authored visuals remain optional", async () => {
+  const root = copyFixture();
+  const worldPath = join(root, "world/index.json");
+  const world = readJson(worldPath);
+  delete world.formalMapImage;
+  writeJson(worldPath, world);
+  for (const relative of [
+    "world/village_gate.json",
+    "world/ancestral_hall.json",
+    "characters/lin_qiu.json",
+    "characters/chief.json",
+    "story/beats/truth_revealed.json",
+  ]) {
+    const chunkPath = join(root, relative);
+    const chunk = readJson(chunkPath);
+    delete chunk.image;
+    writeJson(chunkPath, chunk);
+  }
+
+  expect(await validateStory(root)).toEqual([]);
+});
+
 test("relationships reject unknown, duplicate, and self targets", async () => {
   const root = copyFixture();
   const manifestPath = join(root, "manifest.json");

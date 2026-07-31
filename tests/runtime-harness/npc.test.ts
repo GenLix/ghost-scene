@@ -174,6 +174,7 @@ test("NPC payload omits an unperceived player action and profile initial memorie
   const input = npcInput({
     character: {
       ...base.character,
+      image: "assets/lin-qiu.svg",
       initialMemories: [
         {
           summary: "profile-only-secret",
@@ -192,8 +193,10 @@ test("NPC payload omits an unperceived player action and profile initial memorie
   expect(
     Object.hasOwn(payload.character as object, "initialMemories"),
   ).toBe(false);
+  expect(Object.hasOwn(payload.character as object, "image")).toBe(false);
   expect(JSON.stringify(payload)).toContain("lin-qiu-memory");
   expect(JSON.stringify(payload)).not.toContain("profile-only-secret");
+  expect(JSON.stringify(payload)).not.toContain("assets/lin-qiu.svg");
 });
 
 test("NPC decisions reject identity changes, unknown thought fields, and disallowed actions", async () => {

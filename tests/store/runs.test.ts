@@ -741,6 +741,12 @@ test("projected commits reject tampered authored story-event fields before every
         event.locationId = "ancestral_hall";
       },
     },
+    {
+      requestId: "injected-image",
+      mutate: (event: Extract<TurnResult["events"][number], { type: "story.event" }>) => {
+        Object.assign(event, { image: "assets/truth-revealed.svg" });
+      },
+    },
   ];
 
   for (const testCase of cases) {
@@ -768,6 +774,93 @@ test("projected commits reject tampered authored story-event fields before every
         0,
         { turn: 1, narrative: [], events: [event] },
         baseProjection(db, run),
+        story,
+      ),
+    ).toThrow("INVALID_STORY_EVENT");
+    expect(tableSnapshot(db)).toEqual(before);
+  }
+});
+
+test("projected commits require the exact authored beat image before every write", async () => {
+  for (const [requestId, image] of [
+    ["missing-beat-image", undefined],
+    ["replaced-beat-image", "assets/village-gate.svg"],
+  ] as const) {
+    const { story, db } = await fixture();
+    const run = await getOrCreateRun(db, requestId, story);
+    const beat = await story.loadBeat("truth_revealed");
+    const storyEvent = {
+      id: `${run.id}:1:beat:truth_revealed`,
+      type: "story.event",
+      source: "beat",
+      eventId: "truth_revealed",
+      actorIds: [],
+      locationId: "ancestral_hall",
+      summary: beat.narrative[0]!,
+      narrative: beat.narrative,
+      ...(image === undefined ? {} : { image }),
+    } as unknown as Extract<
+      TurnResult["events"][number],
+      { type: "story.event" }
+    >;
+    const before = tableSnapshot(db);
+
+    expect(() =>
+      commitTurn(
+        db,
+        run.id,
+        requestId,
+        0,
+        { turn: 1, narrative: [], events: [storyEvent] },
+        baseProjection(db, run),
+        story,
+      ),
+    ).toThrow("INVALID_STORY_EVENT");
+    expect(tableSnapshot(db)).toEqual(before);
+  }
+});
+
+test("projected commits require the exact authored event image before every write", async () => {
+  for (const [requestId, image] of [
+    ["missing-event-image", undefined],
+    ["replaced-event-image", "assets/village-gate.svg"],
+  ] as const) {
+    const root = mkdtempSync(join(tmpdir(), `ghost-store-${requestId}-`));
+    cpSync("stories/fixture", root, { recursive: true });
+    const eventPath = join(root, "story/events/mist_bell.json");
+    const authoredJson = JSON.parse(readFileSync(eventPath, "utf8"));
+    authoredJson.image = "assets/truth-revealed.svg";
+    writeFileSync(eventPath, JSON.stringify(authoredJson));
+    const story = await StoryRepository.open(root);
+    const db = openDatabase(":memory:");
+    const run = await getOrCreateRun(db, requestId, story);
+    const authored = await story.loadEvent("mist_bell");
+    const storyEvent = {
+      id: `${run.id}:1:story:mist_bell`,
+      type: "story.event",
+      source: "event",
+      eventId: "mist_bell",
+      actorIds: [],
+      locationId: "village_gate",
+      summary: authored.summary,
+      narrative: authored.narrative,
+      ...(image === undefined ? {} : { image }),
+    } as unknown as Extract<
+      TurnResult["events"][number],
+      { type: "story.event" }
+    >;
+    const projection = baseProjection(db, run);
+    projection.randomState.cursor = 1;
+    const before = tableSnapshot(db);
+
+    expect(() =>
+      commitTurn(
+        db,
+        run.id,
+        requestId,
+        0,
+        { turn: 1, narrative: [], events: [storyEvent] },
+        projection,
         story,
       ),
     ).toThrow("INVALID_STORY_EVENT");

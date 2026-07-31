@@ -1,5 +1,6 @@
 {
   "id": "truth_revealed",
+  "image": "assets/truth-revealed.svg",
   "conditions": [
     {
       "type": "flag",

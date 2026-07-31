@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="640" viewBox="0 0 480 640">
+  <rect width="480" height="640" fill="#202729"/>
+  <circle cx="240" cy="220" r="98" fill="#b9a58f"/>
+  <path d="M95 590c18-170 90-238 145-238s127 68 145 238" fill="#48575a"/>
+  <path d="M142 190c22-105 176-125 202 0-58-35-143-35-202 0" fill="#171a1b"/>
+  <text x="240" y="610" fill="#eee6d8" font-size="42" text-anchor="middle">林秋</text>
+</svg>
