@@ -97,11 +97,14 @@ test("opening a story reads indexes but not character or location chunks", async
     "characters/index.json",
     "story/index.json",
   ]);
+  expect(story.storyIndex.solutionFile).toBe("story/solution.json");
+  expect(story.readTrace()).not.toContain("story/solution.json");
 
   await story.loadCharacter("lin_qiu");
   expect(story.readTrace().some((path) => path.endsWith("lin_qiu.json"))).toBe(true);
   expect(story.readTrace().some((path) => path.endsWith("chief.json"))).toBe(false);
   expect(story.readTrace().some((path) => path.endsWith("village_gate.json"))).toBe(false);
+  expect(story.readTrace()).not.toContain("story/solution.json");
 });
 
 test("lazy reads stay under the canonical root after the configured symlink is retargeted", async () => {

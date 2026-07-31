@@ -1,0 +1,109 @@
+{
+  "routes": [
+    {
+      "goalId": "culprit_reaches_victim",
+      "sourceEventId": "power_cut_escape",
+      "endingId": "truth",
+      "seed": 11,
+      "steps": [
+        {
+          "action": { "type": "wait" },
+          "expectEventIds": ["mist_bell"]
+        },
+        {
+          "action": { "type": "move", "to": "ancestral_hall" },
+          "expectEventIds": ["opening"]
+        },
+        { "action": { "type": "take", "itemId": "rope" } },
+        {
+          "action": { "type": "use", "itemId": "rope", "targetId": "chief" }
+        },
+        {
+          "action": { "type": "wait" },
+          "expectEventIds": ["power_cut_escape"]
+        },
+        {
+          "action": { "type": "wait" },
+          "expectEventIds": ["resolve_power_escape"]
+        },
+        {
+          "action": { "type": "take", "itemId": "evidence" },
+          "expectEventIds": ["truth_revealed"]
+        }
+      ]
+    },
+    {
+      "goalId": "culprit_reaches_victim",
+      "sourceEventId": "accomplice_distraction",
+      "endingId": "truth",
+      "seed": 11,
+      "steps": [
+        {
+          "action": { "type": "move", "to": "ancestral_hall" },
+          "expectEventIds": ["opening"]
+        },
+        { "action": { "type": "take", "itemId": "rope" } },
+        {
+          "action": { "type": "use", "itemId": "rope", "targetId": "chief" }
+        },
+        {
+          "action": { "type": "wait" },
+          "expectEventIds": ["power_cut_escape"]
+        },
+        {
+          "action": { "type": "use", "itemId": "rope", "targetId": "chief" }
+        },
+        {
+          "action": { "type": "wait" },
+          "expectEventIds": ["accomplice_distraction"]
+        },
+        {
+          "action": { "type": "wait" },
+          "expectEventIds": ["resolve_distraction_escape"]
+        },
+        {
+          "action": { "type": "take", "itemId": "evidence" },
+          "expectEventIds": ["truth_revealed"]
+        }
+      ]
+    },
+    {
+      "goalId": "culprit_reaches_victim",
+      "sourceEventId": "culprit_remains_bound",
+      "endingId": "truth",
+      "seed": 11,
+      "steps": [
+        {
+          "action": { "type": "move", "to": "ancestral_hall" },
+          "expectEventIds": ["opening"]
+        },
+        { "action": { "type": "take", "itemId": "rope" } },
+        {
+          "action": { "type": "use", "itemId": "rope", "targetId": "chief" }
+        },
+        {
+          "action": { "type": "wait" },
+          "expectEventIds": ["power_cut_escape"]
+        },
+        {
+          "action": { "type": "use", "itemId": "rope", "targetId": "chief" }
+        },
+        {
+          "action": { "type": "wait" },
+          "expectEventIds": ["accomplice_distraction"]
+        },
+        {
+          "action": { "type": "use", "itemId": "rope", "targetId": "chief" }
+        },
+        {
+          "action": { "type": "wait" },
+          "expectEventIds": ["culprit_remains_bound"]
+        },
+        {
+          "action": { "type": "take", "itemId": "evidence" },
+          "expectEventIds": ["truth_revealed"]
+        }
+      ]
+    }
+  ]
+}

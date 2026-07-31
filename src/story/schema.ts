@@ -350,6 +350,7 @@ export const StoryIndexSchema = z
     beats: z.array(BeatIndexEntrySchema),
     events: z.array(EventIndexEntrySchema),
     recoveryGoals: z.array(RecoveryGoalIndexEntrySchema).default([]),
+    solutionFile: NonEmptyString.optional(),
     endings: z.array(EndingIndexEntrySchema).default([]),
   })
   .strict();

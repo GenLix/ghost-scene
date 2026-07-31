@@ -134,6 +134,7 @@
       "alternateEventId": "culprit_remains_bound"
     }
   ],
+  "solutionFile": "story/solution.json",
   "endings": [
     {
       "id": "truth",

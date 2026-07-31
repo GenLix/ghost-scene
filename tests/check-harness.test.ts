@@ -10,7 +10,7 @@ test("compiler is installed for a clean checkout", async () => {
   expect(packageJson.devDependencies.typescript).toBeDefined();
 });
 
-async function makeProject(source: string): Promise<string> {
+async function makeProject(source: string, entry = "entry.ts"): Promise<string> {
   const root = await Bun.$`mktemp -d`.text();
   const project = root.trim();
   await Bun.write(`${project}/AGENTS.md`, "");
@@ -25,9 +25,28 @@ async function makeProject(source: string): Promise<string> {
   );
   await Bun.write(`${project}/scripts/check.sh`, "");
   await Bun.write(`${project}/src/runtime-harness/.gitkeep`, "");
-  await Bun.write(`${project}/src/entry.ts`, source);
+  await Bun.write(`${project}/src/${entry}`, source);
   return project;
 }
+
+test("Harness rejects uppercase executable source extensions without rg", async () => {
+  const project = await makeProject(
+    `import value from "../scripts/private";\nvoid value;\n`,
+    "entry.TS",
+  );
+  const result = Bun.spawnSync(["bash", harness], {
+    cwd: project,
+    env: {
+      ...process.env,
+      PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+    },
+  });
+
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toContain(
+    "src/entry.TS:1:19 ../scripts/private",
+  );
+});
 
 test("Harness rejects every static and runtime import form without rg", async () => {
   const importPaths = [

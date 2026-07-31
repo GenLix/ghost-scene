@@ -19,7 +19,7 @@ const forbiddenSegments = new Set([
   "validation_artifacts",
   "validation artifacts",
 ]);
-const sourceExtension = /\.[cm]?[jt]sx?$/;
+const sourceExtension = /\.[cm]?[jt]sx?$/i;
 
 interface Diagnostic {
   file: string;

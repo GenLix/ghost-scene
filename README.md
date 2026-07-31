@@ -43,6 +43,8 @@ STORY_ROOT=stories/my-story bun run story:check:release
 bun run story:check:release stories/my-story
 ```
 
+声明了 `recoveryGoals` 的故事必须在 `story/index.json` 中提供 `solutionFile`，并为每个恢复事件及替代事件各写一条线性解法路线。发行校验会用路线中的固定随机种子、核心动作和预期事件，从全新内存存档经真实 `runTurn` 确定性回放到声明结局；缺少恢复目标的故事不得携带该文件。解法只属于发行期开发 Harness，生产启动、故事检索和游戏回合都不会读取它。
+
 生产服务器仍按需加载故事，不会在启动时全量读取故事包。每个实际执行的回合会向标准输出写入一行 JSON 指标，保留受影响角色、按角色提交与检索的记忆 ID、读取的故事块、模型调用、被拒提案和总耗时；不记录玩家原文或模型输出。已提交请求的重复重试不会重复写指标，指标输出失败也不会改变游戏状态。
 
 ## 三层边界

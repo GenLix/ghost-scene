@@ -1,3 +1,5 @@
+import { stat } from "node:fs/promises";
+import { relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import { ZodError, type ZodType } from "zod";
@@ -142,7 +144,31 @@ export async function validateStory(root: string): Promise<Diagnostic[]> {
     await inspectEntries(root, phoneIndex.pages, PhonePageSchema, "phone page", add);
   }
 
-  if (manifest) await validateAssets(root, manifest, add);
+  if (manifest) {
+    await validateResources(
+      root,
+      [
+        "manifest.json",
+        "world/index.json",
+        "characters/index.json",
+        "story/index.json",
+        manifest.itemsFile,
+        ...locationEntries.map(({ file }) => file),
+        ...characterEntries.map(({ file }) => file),
+        ...beatEntries.map(({ file }) => file),
+        ...eventEntries.map(({ file }) => file),
+        ...(manifest.capabilities.phone.enabled
+          ? [
+              manifest.capabilities.phone.index,
+              ...(phoneIndex?.pages.map(({ file }) => file) ?? []),
+            ]
+          : []),
+        ...(storyIndex?.solutionFile ? [storyIndex.solutionFile] : []),
+      ],
+      manifest.assets,
+      add,
+    );
+  }
   validateReferences({
     manifest,
     worldIndex,
@@ -236,11 +262,56 @@ async function inspectEntries<TEntry extends { id: string; file: string }, TValu
   return loaded;
 }
 
-async function validateAssets(root: string, manifest: Manifest, add: AddDiagnostic): Promise<void> {
-  for (const asset of manifest.assets) {
+async function validateResources(
+  root: string,
+  jsonPaths: string[],
+  assets: string[],
+  add: AddDiagnostic,
+): Promise<void> {
+  const claims = new Map<
+    string,
+    { json: Set<string>; asset: Set<string> }
+  >();
+  const claim = (canonical: string, type: "json" | "asset", path: string) => {
+    const entry = claims.get(canonical) ?? {
+      json: new Set<string>(),
+      asset: new Set<string>(),
+    };
+    entry[type].add(path);
+    claims.set(canonical, entry);
+  };
+  for (const path of jsonPaths) {
+    try {
+      claim(await resolveStoryPath(root, path), "json", path);
+    } catch {
+      // The owning JSON inspection reports missing or invalid resources.
+    }
+  }
+
+  let assetsRoot: string | undefined;
+  try {
+    assetsRoot = await resolveStoryPath(root, "assets");
+  } catch {
+    // Each allowlisted asset below receives its own stable diagnostic.
+  }
+  for (const asset of assets) {
     try {
       if (!asset.startsWith("assets/")) throw new StoryPathError(`invalid asset path: ${asset}`);
-      await resolveStoryPath(root, asset);
+      const canonical = await resolveStoryPath(root, asset);
+      const fromAssets = assetsRoot ? relative(assetsRoot, canonical) : "..";
+      if (
+        !assetsRoot ||
+        fromAssets === "" ||
+        fromAssets === ".." ||
+        fromAssets.startsWith(`..${sep}`)
+      ) {
+        throw new StoryPathError(`invalid asset path: ${asset}`);
+      }
+      if (!(await stat(canonical)).isFile()) {
+        add("INVALID_ASSET", asset, "asset must be a regular file");
+        continue;
+      }
+      claim(canonical, "asset", asset);
     } catch (error) {
       if (filesystemCode(error) === "ENOENT") {
         add("MISSING_ASSET", asset, "asset does not exist");
@@ -248,6 +319,14 @@ async function validateAssets(root: string, manifest: Manifest, add: AddDiagnost
         add("INVALID_ASSET", asset, "asset path is invalid");
       }
     }
+  }
+  for (const { json, asset } of claims.values()) {
+    if (json.size === 0 || asset.size === 0) continue;
+    add(
+      "RESOURCE_TYPE_CONFLICT",
+      [...asset].sort(compareCodeUnits)[0]!,
+      "resource is claimed as both JSON and asset",
+    );
   }
 }
 

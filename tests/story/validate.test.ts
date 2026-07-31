@@ -1109,6 +1109,111 @@ test("missing-asset ordering and messages are root-independent", async () => {
   expect(second).toEqual(first);
 });
 
+test("rejects an allowlisted asset directory", async () => {
+  const root = copyFixture();
+  mkdirSync(join(root, "assets/directory"));
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.assets.push("assets/directory");
+  writeJson(manifestPath, manifest);
+
+  expect(
+    (await validateStory(root)).filter(
+      ({ path }) => path === "assets/directory",
+    ),
+  ).toEqual([
+    {
+      code: "INVALID_ASSET",
+      path: "assets/directory",
+      message: "asset must be a regular file",
+    },
+  ]);
+});
+
+test("rejects a canonical file claimed as both JSON and asset", async () => {
+  const root = copyFixture();
+  const shared = "assets/village-gate.json";
+  cpSync(join(root, "world/village_gate.json"), join(root, shared));
+  const worldPath = join(root, "world/index.json");
+  const world = readJson(worldPath);
+  world.locations[0].file = shared;
+  writeJson(worldPath, world);
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.assets.push(shared);
+  writeJson(manifestPath, manifest);
+
+  expect(
+    (await validateStory(root)).filter(
+      ({ code }) => code === "RESOURCE_TYPE_CONFLICT",
+    ),
+  ).toEqual([
+    {
+      code: "RESOURCE_TYPE_CONFLICT",
+      path: shared,
+      message: "resource is claimed as both JSON and asset",
+    },
+  ]);
+});
+
+test("rejects a contained asset symlink alias of an indexed JSON file", async () => {
+  const root = copyFixture();
+  const json = "assets/village-gate.json";
+  const alias = "assets/village-gate-alias.json";
+  cpSync(join(root, "world/village_gate.json"), join(root, json));
+  symlinkSync("village-gate.json", join(root, alias));
+  const worldPath = join(root, "world/index.json");
+  const world = readJson(worldPath);
+  world.locations[0].file = json;
+  writeJson(worldPath, world);
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.assets.push(alias);
+  writeJson(manifestPath, manifest);
+
+  expect(
+    (await validateStory(root)).filter(
+      ({ code }) => code === "RESOURCE_TYPE_CONFLICT",
+    ),
+  ).toEqual([
+    {
+      code: "RESOURCE_TYPE_CONFLICT",
+      path: alias,
+      message: "resource is claimed as both JSON and asset",
+    },
+  ]);
+});
+
+test("allows contained asset symlink aliases of regular assets", async () => {
+  const root = copyFixture();
+  const alias = "assets/village-gate-alias.svg";
+  symlinkSync("village-gate.svg", join(root, alias));
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.assets.push(alias);
+  writeJson(manifestPath, manifest);
+
+  expect(await validateStory(root)).toEqual([]);
+});
+
+test("release replay rejects a structurally valid alternate that cannot finish", async () => {
+  const root = copyFixture();
+  const eventPath = join(root, "story/events/culprit_remains_bound.json");
+  const event = readJson(eventPath);
+  event.effects = [];
+  writeJson(eventPath, event);
+  const process = Bun.spawn(
+    ["bun", "run", "story:check:release", root],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const stderr = await new Response(process.stderr).text();
+
+  expect(await process.exited).toBe(1);
+  expect(stderr).toContain(
+    "BROKEN_RECOVERY_ROUTE story/solution.json#routes/2",
+  );
+});
+
 test("ignores development checkpoints during release validation", async () => {
   const root = copyFixture();
   mkdirSync(join(root, "checkpoints"), { recursive: true });
@@ -1216,16 +1321,16 @@ test("rejects an indexed release symlink whose lexical path enters checkpoints",
 test("CLI reserves exit 2 for usage and prints nothing for a valid story", async () => {
   const noStoryRoot = { ...process.env };
   delete noStoryRoot.STORY_ROOT;
-  const missingRoot = Bun.spawn(["bun", "src/story/cli.ts"], {
+  const missingRoot = Bun.spawn(["bun", "scripts/check-story.ts"], {
     stdout: "pipe",
     stderr: "pipe",
     env: noStoryRoot,
   });
   const missingRootError = await new Response(missingRoot.stderr).text();
   expect(await missingRoot.exited).toBe(2);
-  expect(missingRootError).toBe("usage: bun src/story/cli.ts <story-root>\n");
+  expect(missingRootError).toBe("usage: bun scripts/check-story.ts <story-root>\n");
 
-  const valid = Bun.spawn(["bun", "src/story/cli.ts", "stories/fixture"], {
+  const valid = Bun.spawn(["bun", "scripts/check-story.ts", "stories/fixture"], {
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -1260,7 +1365,7 @@ test("release story check accepts configured roots and reserves exit 2 for missi
   });
   expect(await missing.exited).toBe(2);
   expect(await new Response(missing.stderr).text()).toContain(
-    "usage: bun src/story/cli.ts <story-root>",
+    "usage: bun scripts/check-story.ts <story-root>",
   );
 });
 
