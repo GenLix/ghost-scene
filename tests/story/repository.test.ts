@@ -1,9 +1,23 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { StoryRepository } from "../../src/story/repository";
+
+function copyFixture(label: string): string {
+  const root = mkdtempSync(join(tmpdir(), `ghost-${label}-`));
+  cpSync("stories/fixture", root, { recursive: true });
+  return root;
+}
+
+function readJson(path: string): any {
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+function writeJson(path: string, value: unknown): void {
+  writeFileSync(path, JSON.stringify(value));
+}
 
 test("story identities are authored and strict", async () => {
   const story = await StoryRepository.open("stories/fixture");
@@ -111,6 +125,140 @@ test("a location chunk must match its compact map index when loaded", async () =
     "LOCATION_INDEX_MISMATCH",
   );
   expect(story.readTrace()).not.toContain("world/ancestral_hall.json");
+});
+
+test("an indexed production JSON chunk cannot enter a checkpoints directory", async () => {
+  const root = copyFixture("indexed-checkpoint");
+  mkdirSync(join(root, "checkpoints"), { recursive: true });
+  cpSync(
+    join(root, "characters/chief.json"),
+    join(root, "checkpoints/chief.json"),
+  );
+  const indexPath = join(root, "characters/index.json");
+  const index = readJson(indexPath);
+  index.characters.find(({ id }: { id: string }) => id === "chief").file =
+    "checkpoints/chief.json";
+  writeJson(indexPath, index);
+  const story = await StoryRepository.open(root);
+
+  const error = await story.loadCharacter("chief").then(
+    () => undefined,
+    (reason) => reason,
+  );
+  expect(error).toMatchObject({ code: "INVALID_STORY_PATH" });
+  expect(story.readTrace()).not.toContain("checkpoints/chief.json");
+});
+
+for (const mismatch of [
+  {
+    name: "character ID",
+    mutate(root: string) {
+      const path = join(root, "characters/chief.json");
+      const chunk = readJson(path);
+      chunk.id = "impostor";
+      writeJson(path, chunk);
+    },
+    load(story: StoryRepository) {
+      return story.loadCharacter("chief");
+    },
+    code: "CHARACTER_INDEX_MISMATCH",
+  },
+  {
+    name: "character initial location",
+    mutate(root: string) {
+      const path = join(root, "characters/chief.json");
+      const chunk = readJson(path);
+      chunk.initialLocationId = "ancestral_hall";
+      writeJson(path, chunk);
+    },
+    load(story: StoryRepository) {
+      return story.loadCharacter("chief");
+    },
+    code: "CHARACTER_INDEX_MISMATCH",
+  },
+  {
+    name: "event ID",
+    mutate(root: string) {
+      const path = join(root, "story/events/power_cut_escape.json");
+      const chunk = readJson(path);
+      chunk.id = "impostor";
+      writeJson(path, chunk);
+    },
+    load(story: StoryRepository) {
+      return story.loadEvent("power_cut_escape");
+    },
+    code: "EVENT_INDEX_MISMATCH",
+  },
+  {
+    name: "event actors",
+    mutate(root: string) {
+      const path = join(root, "story/events/power_cut_escape.json");
+      const chunk = readJson(path);
+      chunk.actorIds = [];
+      writeJson(path, chunk);
+    },
+    load(story: StoryRepository) {
+      return story.loadEvent("power_cut_escape");
+    },
+    code: "EVENT_INDEX_MISMATCH",
+  },
+  {
+    name: "beat ID",
+    mutate(root: string) {
+      const path = join(root, "story/beats/opening.json");
+      const chunk = readJson(path);
+      chunk.id = "impostor";
+      writeJson(path, chunk);
+    },
+    load(story: StoryRepository) {
+      return story.loadBeat("opening");
+    },
+    code: "BEAT_INDEX_MISMATCH",
+  },
+  {
+    name: "phone page ID",
+    mutate(root: string) {
+      const path = join(root, "phone/pages/missing_person.json");
+      const chunk = readJson(path);
+      chunk.id = "impostor";
+      writeJson(path, chunk);
+    },
+    load(story: StoryRepository) {
+      return story.loadPhonePage("missing_person");
+    },
+    code: "PHONE_PAGE_INDEX_MISMATCH",
+  },
+] as const) {
+  test(`lazy loading rejects a mismatched ${mismatch.name}`, async () => {
+    const root = copyFixture(`lazy-${mismatch.name.replaceAll(" ", "-")}`);
+    mismatch.mutate(root);
+    const story = await StoryRepository.open(root);
+    await expect(mismatch.load(story)).rejects.toThrow(mismatch.code);
+  });
+}
+
+test("lazy item loading requires exact manifest and definition holders", async () => {
+  const root = copyFixture("lazy-item-holder");
+  const path = join(root, "items.json");
+  const items = readJson(path);
+  items[0].initialHolder.id = "village_gate";
+  writeJson(path, items);
+  const story = await StoryRepository.open(root);
+
+  await expect(story.loadItems()).rejects.toThrow("INITIAL_ITEM_HOLDER_MISMATCH");
+});
+
+test("lazy location loading requires the exact initial location item list", async () => {
+  const root = copyFixture("lazy-location-items");
+  const path = join(root, "world/ancestral_hall.json");
+  const location = readJson(path);
+  location.itemIds = ["rope"];
+  writeJson(path, location);
+  const story = await StoryRepository.open(root);
+
+  await expect(story.loadLocation("ancestral_hall")).rejects.toThrow(
+    "LOCATION_INDEX_MISMATCH",
+  );
 });
 
 test("items and allowlisted assets load lazily through the repository", async () => {

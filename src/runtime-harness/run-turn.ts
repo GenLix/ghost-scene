@@ -273,28 +273,30 @@ async function ruleContext(
   action: PlayerAction,
 ): Promise<RuleContext> {
   const currentLocation = await story.loadLocation(run.currentLocationId);
-  const needsItemDefinitions =
-    action.type === "take" ||
-    action.type === "drop" ||
-    action.type === "use";
-  const itemDefinitions = new Map(
-    (needsItemDefinitions ? await story.loadItems() : []).map((item) => [
-      item.id,
-      item,
-    ]),
-  );
   const inventoryItemIds = new Set<string>();
   const visibleItemIds = new Set<string>();
   for (const [itemId, holder] of Object.entries(run.itemHolders)) {
     if (holder.type === "player") inventoryItemIds.add(itemId);
     if (
       holder.type === "location" &&
-      holder.id === run.currentLocationId &&
-      currentLocation.itemIds.includes(itemId)
+      holder.id === run.currentLocationId
     ) {
       visibleItemIds.add(itemId);
     }
   }
+  const needsItemDefinitions =
+    action.type === "take" ||
+    action.type === "drop" ||
+    action.type === "use" ||
+    (action.type === "inspect" &&
+      (inventoryItemIds.has(action.targetId) ||
+        visibleItemIds.has(action.targetId)));
+  const itemDefinitions = new Map(
+    (needsItemDefinitions ? await story.loadItems() : []).map((item) => [
+      item.id,
+      item,
+    ]),
+  );
   const presentCharacterIds = new Set(
     Object.entries(run.characterLocations)
       .filter(
@@ -1084,6 +1086,10 @@ async function executeTurnCore(
   const progressBefore = progressState(world);
   const oldPhaseId = run.phaseId;
   const narrative: string[] = [];
+  if (action.type === "inspect") {
+    const item = context.itemDefinitions.get(action.targetId);
+    if (item) narrative.push(item.description);
+  }
   const events = applyAction(context, action);
   projectPlayerAction(world, action);
   const stagedPerceptions: MemoryRecord[] = stagePerceptions(

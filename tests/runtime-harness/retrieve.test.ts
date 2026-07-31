@@ -57,7 +57,7 @@ test("talking at the gate loads only authoritative witnesses, private memories, 
     ),
   ).toBe(true);
   expect(slice.candidateBeatIds).toEqual([]);
-  expect(slice.candidateEventIds).toEqual([]);
+  expect(slice.candidateEventIds).toEqual(["village_pressure"]);
   expect(slice.storyReads).toEqual([
     "world/village_gate.json",
     "characters/chief.json",

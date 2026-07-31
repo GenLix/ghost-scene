@@ -670,6 +670,33 @@ test("uses status and alert semantics and keeps every control keyboard reachable
   await expect(page.getByText("回合 1")).toBeVisible();
 });
 
+test("inspects authored evidence and can retake it after dropping elsewhere", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "前往祠堂" }).click();
+  await page.getByRole("tab", { name: "背包" }).click();
+  await page.getByRole("button", { name: "查看染血账册" }).click();
+  await page.getByRole("tab", { name: "场景" }).click();
+  await expect(
+    page.getByText("供桌夹层里露出一本边角发黑的旧账册。"),
+  ).toBeVisible();
+
+  await page.getByRole("tab", { name: "背包" }).click();
+  await page.getByRole("button", { name: "拾取染血账册" }).click();
+  await page.getByRole("tab", { name: "场景" }).click();
+  await page.getByRole("button", { name: "前往村口" }).click();
+  await page.getByRole("tab", { name: "背包" }).click();
+  await page.getByRole("button", { name: "丢下染血账册" }).click();
+  await expect(
+    page.getByRole("button", { name: "拾取染血账册" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "拾取染血账册" }).click();
+  await expect(
+    page.getByRole("button", { name: "丢下染血账册" }),
+  ).toBeVisible();
+});
+
 test("completes the authored bound counter evidence path and locks the ending", async ({
   page,
 }) => {

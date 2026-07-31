@@ -446,6 +446,12 @@ test("game projection reads item definitions when a visible item needs a name", 
   editJson(root, "world/village_gate.json", (location) => {
     location.itemIds = ["rope"];
   });
+  editJson(root, "items.json", (items) => {
+    items.find(({ id }: { id: string }) => id === "rope").initialHolder = {
+      type: "location",
+      id: "village_gate",
+    };
+  });
   const { story, handler } = await fixture(root);
 
   const { value: response, reads } = await story.captureReads(() =>
@@ -777,7 +783,7 @@ test("item projection exposes only public legal affordances and accessible autho
       },
       {
         itemId: "hidden",
-        holder: { type: "location", id: "village_gate" },
+        holder: { type: "character", id: "chief" },
       },
       {
         itemId: "remote",
@@ -787,6 +793,9 @@ test("item projection exposes only public legal affordances and accessible autho
   });
   editJson(root, "world/village_gate.json", (location) => {
     location.itemIds = ["stone"];
+  });
+  editJson(root, "world/ancestral_hall.json", (location) => {
+    location.itemIds = ["remote"];
   });
   writeFileSync(
     join(root, "items.json"),
@@ -810,7 +819,7 @@ test("item projection exposes only public legal affordances and accessible autho
         id: "hidden",
         name: "暗格",
         description: "不该被看见",
-        initialHolder: { type: "location", id: "village_gate" },
+        initialHolder: { type: "character", id: "chief" },
         actions: ["inspect", "take"],
       },
       {

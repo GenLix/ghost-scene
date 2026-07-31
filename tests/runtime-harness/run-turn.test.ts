@@ -867,6 +867,74 @@ test("new and restarted runs seed compact authored item holders without loading 
   expect(story.readTrace()).not.toContain("items.json");
 });
 
+test("inspect loads only accessible item definitions and dropped items remain takeable", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.events = [];
+    index.recoveryGoals = [];
+    index.endings = [];
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "item-investigation", story);
+
+  const locationInspect = await story.captureReads(() =>
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "inspect-location",
+      action: { type: "inspect", targetId: "village_gate" },
+      model: quietModel,
+    }),
+  );
+  expect(locationInspect.reads).not.toContain("items.json");
+
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "move-hall",
+    action: { type: "move", to: "ancestral_hall" },
+    model: quietModel,
+  });
+  const itemInspect = await story.captureReads(() =>
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "inspect-evidence",
+      action: { type: "inspect", targetId: "evidence" },
+      model: quietModel,
+    }),
+  );
+  expect(itemInspect.reads).toContain("items.json");
+  expect(itemInspect.value.narrative).toContain(
+    "供桌夹层里露出一本边角发黑的旧账册。",
+  );
+
+  for (const [requestId, action] of [
+    ["take-hall", { type: "take", itemId: "evidence" }],
+    ["move-gate", { type: "move", to: "village_gate" }],
+    ["drop-gate", { type: "drop", itemId: "evidence" }],
+    ["retake-gate", { type: "take", itemId: "evidence" }],
+  ] as const) {
+    await runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId,
+      action,
+      model: quietModel,
+    });
+  }
+  expect(loadRun(db, run.id).itemHolders.evidence).toEqual({
+    type: "player",
+    id: "player",
+  });
+});
+
 test("disabled phone fails before phone content is loaded", async () => {
   const root = copiedFixture();
   editJson(root, "manifest.json", (manifest) => {

@@ -85,12 +85,22 @@ export class StoryRepository {
   async loadLocation(id: string): Promise<LocationDefinition> {
     const entry = this.find(this.worldIndex.locations, id, "location");
     const location = await this.read(entry.file, LocationSchema);
+    const initialItemIds = this.manifest.initialItemHolders
+      .filter(
+        ({ holder }) => holder.type === "location" && holder.id === entry.id,
+      )
+      .map(({ itemId }) => itemId)
+      .sort();
     if (
       location.id !== entry.id ||
       location.name !== entry.name ||
       !isDeepStrictEqual(
         [...location.exits].sort(),
         [...entry.exits].sort(),
+      ) ||
+      !isDeepStrictEqual(
+        [...location.itemIds].sort(),
+        initialItemIds,
       )
     ) {
       throw new Error(`LOCATION_INDEX_MISMATCH: ${id}`);
@@ -98,20 +108,49 @@ export class StoryRepository {
     return location;
   }
 
-  loadCharacter(id: string): Promise<CharacterDefinition> {
-    return this.read(this.find(this.characterIndex.characters, id, "character").file, CharacterSchema);
+  async loadCharacter(id: string): Promise<CharacterDefinition> {
+    const entry = this.find(this.characterIndex.characters, id, "character");
+    const character = await this.read(entry.file, CharacterSchema);
+    if (
+      character.id !== entry.id ||
+      character.initialLocationId !== entry.initialLocationId
+    ) {
+      throw new Error(`CHARACTER_INDEX_MISMATCH: ${id}`);
+    }
+    return character;
   }
 
-  loadBeat(id: string): Promise<BeatDefinition> {
-    return this.read(this.find(this.storyIndex.beats, id, "beat").file, BeatSchema);
+  async loadBeat(id: string): Promise<BeatDefinition> {
+    const entry = this.find(this.storyIndex.beats, id, "beat");
+    const beat = await this.read(entry.file, BeatSchema);
+    if (beat.id !== entry.id) throw new Error(`BEAT_INDEX_MISMATCH: ${id}`);
+    return beat;
   }
 
-  loadEvent(id: string): Promise<EventDefinition> {
-    return this.read(this.find(this.storyIndex.events, id, "event").file, EventSchema);
+  async loadEvent(id: string): Promise<EventDefinition> {
+    const entry = this.find(this.storyIndex.events, id, "event");
+    const event = await this.read(entry.file, EventSchema);
+    if (
+      event.id !== entry.id ||
+      !isDeepStrictEqual(event.actorIds, entry.actorIds)
+    ) {
+      throw new Error(`EVENT_INDEX_MISMATCH: ${id}`);
+    }
+    return event;
   }
 
-  loadItems(): Promise<ItemDefinition[]> {
-    return this.read(this.manifest.itemsFile, ItemsSchema);
+  async loadItems(): Promise<ItemDefinition[]> {
+    const items = await this.read(this.manifest.itemsFile, ItemsSchema);
+    const expected = this.manifest.initialItemHolders
+      .map(({ itemId, holder }) => ({ itemId, holder }))
+      .sort((left, right) => left.itemId.localeCompare(right.itemId));
+    const actual = items
+      .map(({ id: itemId, initialHolder: holder }) => ({ itemId, holder }))
+      .sort((left, right) => left.itemId.localeCompare(right.itemId));
+    if (!isDeepStrictEqual(actual, expected)) {
+      throw new Error("INITIAL_ITEM_HOLDER_MISMATCH");
+    }
+    return items;
   }
 
   async loadPhoneIndex(): Promise<PhoneIndex> {
@@ -121,7 +160,12 @@ export class StoryRepository {
 
   async loadPhonePage(id: string): Promise<PhonePage> {
     const index = await this.loadPhoneIndex();
-    return this.read(this.find(index.pages, id, "phone page").file, PhonePageSchema);
+    const entry = this.find(index.pages, id, "phone page");
+    const page = await this.read(entry.file, PhonePageSchema);
+    if (page.id !== entry.id) {
+      throw new Error(`PHONE_PAGE_INDEX_MISMATCH: ${id}`);
+    }
+    return page;
   }
 
   loadedPhoneIndex(): PhoneIndex | undefined {

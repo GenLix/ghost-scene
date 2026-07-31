@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import { ZodError, type ZodType } from "zod";
 
 import { readStoryJson, resolveStoryPath, StoryPathError } from "./read";
@@ -388,6 +390,24 @@ function validateReferences(input: {
   }
   for (const { entry, value } of locations) {
     validateChunkExits(entry, value, locations, locationIds, add);
+    if (manifest) {
+      const expectedItemIds = manifest.initialItemHolders
+        .filter(
+          ({ holder }) =>
+            holder.type === "location" && holder.id === entry.id,
+        )
+        .map(({ itemId }) => itemId)
+        .sort();
+      if (
+        !isDeepStrictEqual([...value.itemIds].sort(), expectedItemIds)
+      ) {
+        add(
+          "LOCATION_ITEM_MISMATCH",
+          `${entry.file}#itemIds`,
+          `location ${entry.id} items must match its manifest initial holders`,
+        );
+      }
+    }
     value.visibleCharacterIds.forEach((id, index) =>
       reference(
         characterIds,
@@ -415,6 +435,13 @@ function validateReferences(input: {
     );
   }
   for (const { entry, value } of characters) {
+    if (value.initialLocationId !== entry.initialLocationId) {
+      add(
+        "CHARACTER_INDEX_MISMATCH",
+        `${entry.file}#initialLocationId`,
+        `character ${entry.id} initial location must match its index`,
+      );
+    }
     reference(
       locationIds,
       value.initialLocationId,
@@ -439,6 +466,12 @@ function validateReferences(input: {
       reference(locationIds, item.initialHolder.id, "UNKNOWN_LOCATION", path, add);
     } else if (item.initialHolder.type === "character") {
       reference(characterIds, item.initialHolder.id, "UNKNOWN_CHARACTER", path, add);
+    } else if (item.initialHolder.id !== "player") {
+      add(
+        "INVALID_ITEM_HOLDER",
+        path,
+        "player-held items must use holder id player",
+      );
     }
     for (const [targetIndex, targetId] of (item.useTargets ?? []).entries()) {
       if (
@@ -572,6 +605,13 @@ function validateReferences(input: {
     }
   }
   for (const { entry, value } of events) {
+    if (!isDeepStrictEqual(value.actorIds, entry.actorIds)) {
+      add(
+        "EVENT_INDEX_MISMATCH",
+        `${entry.file}#actorIds`,
+        `event ${entry.id} actors must match its index`,
+      );
+    }
     value.actorIds.forEach((id, index) =>
       reference(characterIds, id, "UNKNOWN_CHARACTER", `${entry.file}#actorIds/${index}`, add),
     );
@@ -944,7 +984,9 @@ function validateConditions(
   conditions.forEach((condition, index) => {
     const conditionPath = `${path}#conditions/${index}`;
     if (condition.type === "location") {
-      reference(characterIds, condition.characterId, "UNKNOWN_CHARACTER", conditionPath, add);
+      if (condition.characterId !== "player") {
+        reference(characterIds, condition.characterId, "UNKNOWN_CHARACTER", conditionPath, add);
+      }
       reference(locationIds, condition.locationId, "UNKNOWN_LOCATION", conditionPath, add);
     } else if (condition.type === "item_holder") {
       reference(itemIds, condition.itemId, "UNKNOWN_ITEM", conditionPath, add);
@@ -952,6 +994,12 @@ function validateConditions(
         reference(locationIds, condition.holderId, "UNKNOWN_LOCATION", conditionPath, add);
       } else if (condition.holderType === "character") {
         reference(characterIds, condition.holderId, "UNKNOWN_CHARACTER", conditionPath, add);
+      } else if (condition.holderId !== "player") {
+        add(
+          "INVALID_ITEM_HOLDER",
+          conditionPath,
+          "player-held items must use holder id player",
+        );
       }
     }
   });

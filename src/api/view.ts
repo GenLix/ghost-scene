@@ -69,10 +69,9 @@ export async function toGameView({
 
   const visibleIds = Object.entries(run.itemHolders)
     .filter(
-      ([id, holder]) =>
+      ([, holder]) =>
         holder.type === "location" &&
-        holder.id === run.currentLocationId &&
-        location.itemIds.includes(id),
+        holder.id === run.currentLocationId,
     )
     .map(([id]) => id)
     .sort();

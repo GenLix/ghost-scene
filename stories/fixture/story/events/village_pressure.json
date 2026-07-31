@@ -1,0 +1,8 @@
+{
+  "id": "village_pressure",
+  "summary": "雾中的异响催促调查者离开村口继续查找线索。",
+  "actorIds": [],
+  "conditions": [],
+  "effects": [],
+  "narrative": ["雾里不断传来指甲刮擦石牌坊的声音，像在催你去别处寻找线索。"]
+}

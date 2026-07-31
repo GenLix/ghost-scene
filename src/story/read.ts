@@ -36,6 +36,9 @@ export async function readStoryJson<T>(
   path: string,
   schema?: z.ZodType<T>,
 ): Promise<T | unknown> {
+  if (path.split(/[\\/]/).includes("checkpoints")) {
+    throw new StoryPathError(`invalid story path: ${path}`);
+  }
   const value: unknown = JSON.parse(await Bun.file(await resolveStoryPath(root, path)).text());
   return schema ? schema.parse(value) : value;
 }

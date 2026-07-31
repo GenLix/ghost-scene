@@ -94,7 +94,7 @@
       "type": "location",
       "id": "ancestral_hall"
     },
-    "actions": ["inspect", "take"],
+    "actions": ["inspect", "take", "drop"],
     "useOutcomes": []
   }
 ]

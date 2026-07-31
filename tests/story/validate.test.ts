@@ -272,6 +272,116 @@ test("rejects a location chunk whose name contradicts the compact map index", as
   ]);
 });
 
+test("offline conditions reserve player for protagonist location checks", async () => {
+  const root = copyFixture();
+  const path = join(root, "story/beats/opening.json");
+  const beat = readJson(path);
+  beat.conditions.push({
+    type: "location",
+    characterId: "player",
+    locationId: "ancestral_hall",
+  });
+  writeJson(path, beat);
+
+  expect(await validateStory(root)).toEqual([]);
+});
+
+test("player item-holder conditions require the reserved player holder ID", async () => {
+  const root = copyFixture();
+  const path = join(root, "story/beats/opening.json");
+  const beat = readJson(path);
+  beat.conditions.push({
+    type: "item_holder",
+    itemId: "rope",
+    holderType: "player",
+    holderId: "impostor",
+  });
+  writeJson(path, beat);
+
+  expect(
+    (await validateStory(root)).filter(
+      ({ code }) => code === "INVALID_ITEM_HOLDER",
+    ),
+  ).toEqual([
+    {
+      code: "INVALID_ITEM_HOLDER",
+      path: "story/beats/opening.json#conditions/0",
+      message: "player-held items must use holder id player",
+    },
+  ]);
+});
+
+for (const mismatch of [
+  {
+    name: "character initial location",
+    mutate(root: string) {
+      const path = join(root, "characters/chief.json");
+      const character = readJson(path);
+      character.initialLocationId = "ancestral_hall";
+      writeJson(path, character);
+    },
+    code: "CHARACTER_INDEX_MISMATCH",
+  },
+  {
+    name: "event actors",
+    mutate(root: string) {
+      const path = join(root, "story/events/power_cut_escape.json");
+      const event = readJson(path);
+      event.actorIds = [];
+      writeJson(path, event);
+    },
+    code: "EVENT_INDEX_MISMATCH",
+  },
+  {
+    name: "manifest and item holder",
+    mutate(root: string) {
+      const path = join(root, "items.json");
+      const items = readJson(path);
+      items[0].initialHolder.id = "village_gate";
+      writeJson(path, items);
+    },
+    code: "INCONSISTENT_INITIAL_ITEM",
+  },
+  {
+    name: "initial location item list",
+    mutate(root: string) {
+      const path = join(root, "world/ancestral_hall.json");
+      const location = readJson(path);
+      location.itemIds = ["rope"];
+      writeJson(path, location);
+    },
+    code: "LOCATION_ITEM_MISMATCH",
+  },
+] as const) {
+  test(`release validation rejects mismatched ${mismatch.name}`, async () => {
+    const root = copyFixture();
+    mismatch.mutate(root);
+    expect((await validateStory(root)).map(({ code }) => code)).toContain(
+      mismatch.code,
+    );
+  });
+}
+
+test("release validation rejects every indexed chunk ID mismatch", async () => {
+  for (const relative of [
+    "characters/chief.json",
+    "story/events/power_cut_escape.json",
+    "story/beats/opening.json",
+    "phone/pages/missing_person.json",
+  ]) {
+    const root = copyFixture();
+    const path = join(root, relative);
+    const chunk = readJson(path);
+    chunk.id = "impostor";
+    writeJson(path, chunk);
+    expect(
+      (await validateStory(root))
+        .filter(({ code }) => code === "ID_MISMATCH")
+        .map(({ path: diagnosticPath }) => diagnosticPath),
+    ).toEqual([relative]);
+  }
+});
+
 test("reports a blocked actor whose alternate event does not exist", async () => {
   const root = copyFixture();
   const beatPath = join(root, "story/beats/opening.json");
@@ -705,7 +815,7 @@ test("reports duplicate IDs and still parses every duplicate indexed file", asyn
     "phone/index.json#pages/1/id",
     "story/index.json#beats/4/id",
     "story/index.json#endings/1/id",
-    "story/index.json#events/5/id",
+    "story/index.json#events/6/id",
     "story/index.json#phases/1/id",
     "world/index.json#locations/2/id",
   ]);
@@ -736,6 +846,30 @@ test("ignores development checkpoints during release validation", async () => {
   writeFileSync(join(root, "checkpoints/broken.json"), "{not-json");
 
   expect(await validateStory(root)).toEqual([]);
+});
+
+test("rejects an indexed release chunk inside a checkpoints directory", async () => {
+  const root = copyFixture();
+  mkdirSync(join(root, "checkpoints"), { recursive: true });
+  cpSync(
+    join(root, "characters/chief.json"),
+    join(root, "checkpoints/chief.json"),
+  );
+  const indexPath = join(root, "characters/index.json");
+  const index = readJson(indexPath);
+  index.characters.find(({ id }: { id: string }) => id === "chief").file =
+    "checkpoints/chief.json";
+  writeJson(indexPath, index);
+
+  expect(
+    (await validateStory(root)).filter(({ path }) => path === "checkpoints/chief.json"),
+  ).toEqual([
+    {
+      code: "INVALID_CHUNK",
+      path: "checkpoints/chief.json",
+      message: "character path is invalid",
+    },
+  ]);
 });
 
 test("CLI reserves exit 2 for usage and prints nothing for a valid story", async () => {

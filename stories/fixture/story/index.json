@@ -107,6 +107,21 @@
         "type": "random",
         "weight": 1
       }
+    },
+    {
+      "id": "village_pressure",
+      "file": "story/events/village_pressure.json",
+      "phaseId": "opening",
+      "locationId": "village_gate",
+      "requiredFlags": [],
+      "actorIds": [],
+      "forced": true,
+      "blockedGoalTags": [],
+      "trigger": {
+        "type": "stagnation",
+        "afterTurns": 3
+      },
+      "repeatable": true
     }
   ],
   "recoveryGoals": [

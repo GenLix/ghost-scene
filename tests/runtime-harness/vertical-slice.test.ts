@@ -76,8 +76,11 @@ async function itemOutcomeFixture(
   editJson(root, "world/village_gate.json", (location) => {
     location.itemIds = ["rope"];
   });
+  editJson(root, "world/ancestral_hall.json", (location) => {
+    location.itemIds = [];
+  });
   editJson(root, "items.json", (items) => {
-    items.push({
+    items.splice(0, items.length, {
       id: "rope",
       name: "麻绳",
       description: "一段结实的麻绳。",
@@ -482,6 +485,61 @@ async function turn(
     model: game.model,
   });
 }
+
+test("six opening waits receive repeatable authored pressure and preserve the fixed solution", async () => {
+  const game = await fixtureRun(23);
+  const randomIds: string[] = [];
+  for (let index = 1; index <= 6; index += 1) {
+    const ids = storyEventIds(
+      await turn(game, `opening-wait-${index}`, { type: "wait" }),
+    );
+    if (index <= 2) randomIds.push(...ids);
+    else expect(ids).toEqual(["village_pressure"]);
+  }
+  expect(new Set(randomIds)).toEqual(new Set(["mist_bell", "crow_shadow"]));
+  const delayed = loadRun(game.db, game.runId);
+  expect(delayed).toMatchObject({
+    turn: 6,
+    currentLocationId: "village_gate",
+  });
+  expect(delayed.endingId).toBeUndefined();
+  expect(game.getDirectorCalls()).toBe(0);
+
+  await turn(game, "delayed-enter-hall", {
+    type: "move",
+    to: "ancestral_hall",
+  });
+  await turn(game, "delayed-take-rope", { type: "take", itemId: "rope" });
+  await turn(game, "delayed-bind", {
+    type: "use",
+    itemId: "rope",
+    targetId: "chief",
+  });
+  expect(
+    storyEventIds(await turn(game, "delayed-power", { type: "wait" })),
+  ).toEqual(["power_cut_escape"]);
+  await turn(game, "delayed-counter-power", {
+    type: "use",
+    itemId: "rope",
+    targetId: "chief",
+  });
+  expect(
+    storyEventIds(await turn(game, "delayed-distraction", { type: "wait" })),
+  ).toEqual(["accomplice_distraction"]);
+  await turn(game, "delayed-counter-distraction", {
+    type: "use",
+    itemId: "rope",
+    targetId: "chief",
+  });
+  expect(
+    storyEventIds(await turn(game, "delayed-alternate", { type: "wait" })),
+  ).toEqual(["culprit_remains_bound"]);
+  await turn(game, "delayed-take-evidence", {
+    type: "take",
+    itemId: "evidence",
+  });
+  expect(loadRun(game.db, game.runId).endingId).toBe("truth");
+});
 
 test("fixture completes the bound counter alternate evidence path through public turns", async () => {
   const game = await fixtureRun();
