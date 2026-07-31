@@ -675,6 +675,106 @@ test("authored event movement preserves source and destination witnesses", async
   ]);
 });
 
+test("no-op beat and event movement still records and awakens location witnesses", async () => {
+  const root = copiedFixture();
+  configureMovementWitnesses(root);
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [
+      {
+        id: "no_op_movement_beat",
+        file: "story/beats/no_op_movement_beat.json",
+        phaseId: "opening",
+        locationId: "ancestral_hall",
+        requiredFlags: [],
+      },
+    ];
+    index.events = [
+      {
+        id: "no_op_movement_event",
+        file: "story/events/no_op_movement_event.json",
+        phaseId: "opening",
+        locationId: "ancestral_hall",
+        requiredFlags: [],
+        actorIds: ["chief"],
+        forced: true,
+        blockedGoalTags: [],
+      },
+    ];
+    index.recoveryGoals = [];
+    index.endings = [];
+  });
+  writeFileSync(
+    join(root, "story/beats/no_op_movement_beat.json"),
+    JSON.stringify({
+      id: "no_op_movement_beat",
+      conditions: [],
+      effects: [
+        {
+          type: "move_character",
+          characterId: "chief",
+          locationId: "village_gate",
+        },
+      ],
+      narrative: ["村长仍守在村口。"],
+    }),
+  );
+  writeFileSync(
+    join(root, "story/events/no_op_movement_event.json"),
+    JSON.stringify({
+      id: "no_op_movement_event",
+      summary: "村长没有离开村口。",
+      actorIds: ["chief"],
+      conditions: [],
+      effects: [
+        {
+          type: "move_character",
+          characterId: "chief",
+          locationId: "village_gate",
+        },
+      ],
+      narrative: ["雾散了一瞬，村长仍站在原处。"],
+    }),
+  );
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "no-op-movement-witnesses", story);
+  db.query(
+    "UPDATE runs SET current_location_id = 'ancestral_hall' WHERE id = ?",
+  ).run(run.id);
+  const awakened: string[] = [];
+
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "wait",
+    action: { type: "wait" },
+    model: async <T>(request: ModelRequest<T>) => {
+      const input = request.input as { character: { id: string } };
+      awakened.push(input.character.id);
+      return { characterId: input.character.id } as T;
+    },
+  });
+
+  for (const eventId of [
+    `${run.id}:1:beat:no_op_movement_beat`,
+    `${run.id}:1:story:no_op_movement_event`,
+  ]) {
+    expect(
+      db
+        .query(
+          "SELECT character_id, kind, location_id FROM memories WHERE run_id = ? AND event_id = ? ORDER BY character_id",
+        )
+        .all(run.id, eventId),
+    ).toEqual([
+      { character_id: "chief", kind: "experienced", location_id: "village_gate" },
+      { character_id: "destination_witness", kind: "witnessed", location_id: "ancestral_hall" },
+      { character_id: "source_witness", kind: "witnessed", location_id: "village_gate" },
+    ]);
+  }
+  expect(awakened).toContain("source_witness");
+});
+
 test("remote phone NPC receives only its own state, memories, and actual location", async () => {
   const { story, db, run } = await fixture();
   db.query(

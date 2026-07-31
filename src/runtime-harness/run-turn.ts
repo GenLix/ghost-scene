@@ -557,7 +557,7 @@ async function applyEligibleBeats(
       ...stagePerceptions(
         world.run.turn + 1,
         event,
-        await eventWitnesses(story, beforeRun, event, world.run),
+        await eventWitnesses(story, beforeRun, event, world.run, actorIds),
       ),
     );
   }
@@ -872,6 +872,7 @@ async function eventWitnesses(
   beforeRun: RunSnapshot,
   event: WorldEvent,
   afterRun: RunSnapshot = beforeRun,
+  movementCharacterIds: string[] = [],
 ): Promise<PerceptionWitness[]> {
   const run = afterRun;
   if (event.type === "phone.used") {
@@ -917,18 +918,16 @@ async function eventWitnesses(
       witnessed.set(actorId, { characterId: actorId, locationId });
     }
     await mergeVisible(beforeRun, event.locationId);
-    for (const actorId of event.actorIds) {
-      const from = beforeRun.characterLocations[actorId];
-      const to = afterRun.characterLocations[actorId];
-      if (!from || !to) throw new Error("CHARACTER_NOT_FOUND");
-      if (from !== to) await mergeVisible(beforeRun, from);
+    for (const characterId of movementCharacterIds) {
+      const from = beforeRun.characterLocations[characterId];
+      if (!from) throw new Error("CHARACTER_NOT_FOUND");
+      await mergeVisible(beforeRun, from);
     }
     await mergeVisible(afterRun, event.locationId);
-    for (const actorId of event.actorIds) {
-      const from = beforeRun.characterLocations[actorId];
-      const to = afterRun.characterLocations[actorId];
-      if (!from || !to) throw new Error("CHARACTER_NOT_FOUND");
-      if (from !== to) await mergeVisible(afterRun, to);
+    for (const characterId of movementCharacterIds) {
+      const to = afterRun.characterLocations[characterId];
+      if (!to) throw new Error("CHARACTER_NOT_FOUND");
+      await mergeVisible(afterRun, to);
     }
     for (const actorId of event.actorIds) {
       const locationId = afterRun.characterLocations[actorId];
@@ -1209,6 +1208,13 @@ async function executeTurnCore(
       throw new Error("EVENT_BECAME_INELIGIBLE");
     }
     const beforeRun = cloneRun(world.run);
+    const movementCharacterIds = [
+      ...new Set(
+        definition.effects.flatMap((effect) =>
+          effect.type === "move_character" ? [effect.characterId] : [],
+        ),
+      ),
+    ];
     applyMutations(
       input.story,
       world,
@@ -1233,7 +1239,13 @@ async function executeTurnCore(
       ...stagePerceptions(
         run.turn + 1,
         event,
-        await eventWitnesses(input.story, beforeRun, event, world.run),
+        await eventWitnesses(
+          input.story,
+          beforeRun,
+          event,
+          world.run,
+          movementCharacterIds,
+        ),
       ),
     );
   }

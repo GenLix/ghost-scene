@@ -9,8 +9,13 @@ import type {
   TurnResult,
   WorldEvent,
 } from "../contracts";
+import {
+  stagePerceptions,
+  type PerceptionWitness,
+} from "../core/perception";
+import { conditionsMatch } from "../core/rules";
 import type { StoryRepository } from "../story/repository";
-import type { CharacterDefinition } from "../story/schema";
+import type { CharacterDefinition, Effect } from "../story/schema";
 
 interface RunRow {
   id: string;
@@ -677,9 +682,8 @@ export function commitTurn(
     if (!current) throw new Error("RUN_NOT_FOUND");
     if (current.ending_id !== null) throw new Error("GAME_ALREADY_ENDED");
     if (parsedResult.turn !== expectedTurn + 1) throw new Error("RESULT_TURN_MISMATCH");
-    let randomEventCount = 0;
     if (safeProjection && story) {
-      randomEventCount = validateProjectionAuthority(
+      validateProjectionAuthority(
         db,
         runId,
         expectedTurn,
@@ -687,21 +691,6 @@ export function commitTurn(
         safeProjection,
         story,
       );
-    }
-    if (safeProjection) {
-      const currentRandomState = loadRunRandomState(db, runId);
-      if (currentRandomState.seed !== safeProjection.randomState.seed) {
-        throw new Error("RANDOM_SEED_MISMATCH");
-      }
-      if (randomEventCount > UINT32_MAX - currentRandomState.cursor) {
-        throw new Error("RANDOM_CURSOR_EXHAUSTED");
-      }
-      if (
-        safeProjection.randomState.cursor !==
-        currentRandomState.cursor + randomEventCount
-      ) {
-        throw new Error("RANDOM_CURSOR_MISMATCH");
-      }
     }
     const update = db
       .query(
@@ -813,11 +802,248 @@ function validateStoryEventAuthority(
   }
 }
 
+function cloneRunSnapshot(run: RunSnapshot): RunSnapshot {
+  return {
+    ...run,
+    flags: { ...run.flags },
+    characterLocations: { ...run.characterLocations },
+    itemHolders: structuredClone(run.itemHolders),
+  };
+}
+
+function movementCharacterIds(effects: Effect[]): string[] {
+  return [
+    ...new Set(
+      effects.flatMap((effect) =>
+        effect.type === "move_character" ? [effect.characterId] : [],
+      ),
+    ),
+  ];
+}
+
+function applyCharacterMovements(run: RunSnapshot, effects: Effect[]): void {
+  for (const effect of effects) {
+    if (effect.type !== "move_character") continue;
+    if (!Object.hasOwn(run.characterLocations, effect.characterId)) {
+      throw new Error("INVALID_PERCEPTION_MEMORY");
+    }
+    run.characterLocations[effect.characterId] = effect.locationId;
+  }
+}
+
+function storyEventEffects(
+  story: StoryRepository,
+  event: Extract<WorldEvent, { type: "story.event" }>,
+): Effect[] {
+  const definition =
+    event.source === "beat"
+      ? story.loadedBeat(event.eventId)
+      : story.loadedEvent(event.eventId);
+  if (!definition) throw new Error("INVALID_PERCEPTION_MEMORY");
+  return definition.effects;
+}
+
+function itemUseEffects(
+  story: StoryRepository,
+  run: RunSnapshot,
+  event: Extract<WorldEvent, { type: "item.changed" }>,
+): Effect[] {
+  if (event.action !== "use") return [];
+  const items = story.loadedItems();
+  const item = items?.find(({ id }) => id === event.itemId);
+  if (!item) throw new Error("INVALID_PERCEPTION_MEMORY");
+  const matching = item.useOutcomes.filter(
+    (outcome) =>
+      outcome.targetId === event.targetId &&
+      conditionsMatch(run, outcome.conditions),
+  );
+  if (matching.length > 1) throw new Error("INVALID_PERCEPTION_MEMORY");
+  return matching[0]?.effects ?? [];
+}
+
+function loadedVisibleWitnesses(
+  story: StoryRepository,
+  run: RunSnapshot,
+  locationId: string,
+): PerceptionWitness[] {
+  const location = story.loadedLocation(locationId);
+  if (!location) throw new Error("INVALID_PERCEPTION_MEMORY");
+  const visible = new Set(location.visibleCharacterIds);
+  return Object.entries(run.characterLocations)
+    .filter(
+      ([characterId, characterLocationId]) =>
+        characterLocationId === locationId && visible.has(characterId),
+    )
+    .map(([characterId]) => ({ characterId, locationId }));
+}
+
+function canonicalEventWitnesses(
+  story: StoryRepository,
+  beforeRun: RunSnapshot,
+  event: WorldEvent,
+  afterRun: RunSnapshot,
+  movementIds: string[],
+): PerceptionWitness[] {
+  const run = afterRun;
+  if (event.type === "phone.used") {
+    return event.action === "search"
+      ? []
+      : Object.hasOwn(run.characterLocations, event.target)
+        ? [
+            {
+              characterId: event.target,
+              locationId: run.characterLocations[event.target]!,
+            },
+          ]
+        : [];
+  }
+  if (event.type === "player.moved") {
+    return [
+      ...loadedVisibleWitnesses(story, run, event.from),
+      ...loadedVisibleWitnesses(story, run, event.to),
+    ];
+  }
+  if (event.type === "player.spoke") {
+    const witnessed = new Map(
+      loadedVisibleWitnesses(story, run, run.currentLocationId).map(
+        (witness) => [witness.characterId, witness],
+      ),
+    );
+    const targetLocation = run.characterLocations[event.characterId];
+    if (!targetLocation) throw new Error("INVALID_PERCEPTION_MEMORY");
+    witnessed.set(event.characterId, {
+      characterId: event.characterId,
+      locationId: targetLocation,
+    });
+    return [...witnessed.values()];
+  }
+  if (event.type === "story.event") {
+    const witnessed = new Map<string, PerceptionWitness>();
+    const mergeVisible = (snapshot: RunSnapshot, locationId: string): void => {
+      for (const witness of loadedVisibleWitnesses(story, snapshot, locationId)) {
+        witnessed.set(witness.characterId, witness);
+      }
+    };
+    for (const actorId of event.actorIds) {
+      const locationId = beforeRun.characterLocations[actorId];
+      if (!locationId) throw new Error("INVALID_PERCEPTION_MEMORY");
+      witnessed.set(actorId, { characterId: actorId, locationId });
+    }
+    mergeVisible(beforeRun, event.locationId);
+    for (const characterId of movementIds) {
+      const from = beforeRun.characterLocations[characterId];
+      if (!from) throw new Error("INVALID_PERCEPTION_MEMORY");
+      mergeVisible(beforeRun, from);
+    }
+    mergeVisible(afterRun, event.locationId);
+    for (const characterId of movementIds) {
+      const to = afterRun.characterLocations[characterId];
+      if (!to) throw new Error("INVALID_PERCEPTION_MEMORY");
+      mergeVisible(afterRun, to);
+    }
+    for (const actorId of event.actorIds) {
+      const locationId = afterRun.characterLocations[actorId];
+      if (!locationId) throw new Error("INVALID_PERCEPTION_MEMORY");
+      witnessed.set(actorId, { characterId: actorId, locationId });
+    }
+    return [...witnessed.values()];
+  }
+  if (event.type === "character.moved") {
+    return [
+      ...loadedVisibleWitnesses(story, run, event.from),
+      ...loadedVisibleWitnesses(story, run, event.to),
+      { characterId: event.actorId, locationId: event.to },
+    ];
+  }
+  if (event.type === "character.waited") {
+    return [
+      { characterId: event.actorId, locationId: event.locationId },
+      ...loadedVisibleWitnesses(story, run, event.locationId),
+    ];
+  }
+  if (event.type === "character.spoke") {
+    const locationId = run.characterLocations[event.actorId];
+    if (!locationId) throw new Error("INVALID_PERCEPTION_MEMORY");
+    if (event.channel !== "local") {
+      return [{ characterId: event.actorId, locationId }];
+    }
+    return [
+      { characterId: event.actorId, locationId },
+      ...loadedVisibleWitnesses(story, run, locationId),
+    ];
+  }
+  return loadedVisibleWitnesses(story, run, run.currentLocationId);
+}
+
+function reconstructPerceptions(
+  db: Database,
+  runId: string,
+  turn: number,
+  events: WorldEvent[],
+  projection: TurnCommitProjection,
+  story: StoryRepository,
+): MemoryRecord[] {
+  const run = loadRun(db, runId);
+  const memories: MemoryRecord[] = [];
+  for (const event of events) {
+    const beforeRun = cloneRunSnapshot(run);
+    let movementIds: string[] = [];
+    if (event.type === "player.moved") {
+      run.currentLocationId = event.to;
+    } else if (event.type === "item.changed") {
+      if (event.action === "take") {
+        run.itemHolders[event.itemId] = { type: "player", id: "player" };
+      } else if (event.action === "drop") {
+        run.itemHolders[event.itemId] = {
+          type: "location",
+          id: run.currentLocationId,
+        };
+      }
+    } else if (event.type === "story.event") {
+      const effects = storyEventEffects(story, event);
+      movementIds = movementCharacterIds(effects);
+      applyCharacterMovements(run, effects);
+    } else if (event.type === "character.moved") {
+      run.characterLocations[event.actorId] = event.to;
+    }
+    memories.push(
+      ...stagePerceptions(
+        turn,
+        event,
+        canonicalEventWitnesses(
+          story,
+          beforeRun,
+          event,
+          run,
+          movementIds,
+        ),
+      ),
+    );
+    if (event.type === "item.changed" && event.action === "use") {
+      applyCharacterMovements(run, itemUseEffects(story, run, event));
+    }
+  }
+
+  const projectedLocations = Object.fromEntries(
+    projection.characters.map(({ characterId, locationId }) => [
+      characterId,
+      locationId,
+    ]),
+  );
+  if (
+    run.currentLocationId !== projection.currentLocationId ||
+    !isDeepStrictEqual(run.characterLocations, projectedLocations)
+  ) {
+    throw new Error("INVALID_PERCEPTION_MEMORY");
+  }
+  return memories;
+}
+
 function validateProjectionMemories(
   db: Database,
   runId: string,
   expectedTurn: number,
-  resultEventsById: Map<string, WorldEvent>,
+  resultEvents: WorldEvent[],
   projection: TurnCommitProjection,
   story: StoryRepository,
   storedCharacters: Array<{
@@ -828,6 +1054,9 @@ function validateProjectionMemories(
   characters: Set<string>,
   locationIds: Set<string>,
 ): void {
+  const resultEventsById = new Map(
+    resultEvents.map((event) => [event.id, event]),
+  );
   const projectionByCharacter = new Map(
     projection.characters.map((character) => [
       character.characterId,
@@ -855,6 +1084,7 @@ function validateProjectionMemories(
   }
 
   const initialMemories: MemoryRecord[] = [];
+  const perceptions: MemoryRecord[] = [];
   const perceptionKeys = new Set<string>();
   const beliefs: MemoryRecord[] = [];
   const memoryIds = projection.memories.map(({ id }) => id);
@@ -902,6 +1132,7 @@ function validateProjectionMemories(
       ) {
         throw new Error("INVALID_PERCEPTION_MEMORY");
       }
+      perceptions.push(memory);
       perceptionKeys.add(`${memory.characterId}\0${memory.eventId}`);
       continue;
     }
@@ -932,6 +1163,23 @@ function validateProjectionMemories(
   ) {
     throw new Error("INVALID_INITIAL_MEMORY");
   }
+  if (
+    !isDeepStrictEqual(
+      sortMemories(perceptions),
+      sortMemories(
+        reconstructPerceptions(
+          db,
+          runId,
+          expectedTurn + 1,
+          resultEvents,
+          projection,
+          story,
+        ),
+      ),
+    )
+  ) {
+    throw new Error("INVALID_PERCEPTION_MEMORY");
+  }
   for (const belief of beliefs) {
     if (!perceptionKeys.has(`${belief.characterId}\0${belief.eventId}`)) {
       throw new Error("INVALID_BELIEF_MEMORY");
@@ -946,7 +1194,7 @@ function validateProjectionAuthority(
   result: TurnResult,
   projection: TurnCommitProjection,
   story: StoryRepository,
-): number {
+): void {
   const run = db
     .query<
       { story_id: string; story_version: string; ending_id: string | null },
@@ -1152,18 +1400,30 @@ function validateProjectionAuthority(
     }
   }
   if (randomEventCount > 1) throw new Error("MULTIPLE_RANDOM_EVENTS");
+  const currentRandomState = loadRunRandomState(db, runId);
+  if (currentRandomState.seed !== projection.randomState.seed) {
+    throw new Error("RANDOM_SEED_MISMATCH");
+  }
+  if (randomEventCount > UINT32_MAX - currentRandomState.cursor) {
+    throw new Error("RANDOM_CURSOR_EXHAUSTED");
+  }
+  if (
+    projection.randomState.cursor !==
+    currentRandomState.cursor + randomEventCount
+  ) {
+    throw new Error("RANDOM_CURSOR_MISMATCH");
+  }
   validateProjectionMemories(
     db,
     runId,
     expectedTurn,
-    new Map(result.events.map((event) => [event.id, event])),
+    result.events,
     projection,
     story,
     storedCharacters,
     characters,
     locationIds,
   );
-  return randomEventCount;
 }
 
 export interface TurnCommitProjection {

@@ -189,6 +189,21 @@ export class StoryRepository {
       | undefined;
   }
 
+  loadedLocation(id: string): LocationDefinition | undefined {
+    const entry = this.worldIndex.locations.find(
+      (candidate) => candidate.id === id,
+    );
+    return entry
+      ? (this.cache.get(entry.file) as LocationDefinition | undefined)
+      : undefined;
+  }
+
+  loadedItems(): ItemDefinition[] | undefined {
+    return this.cache.get(this.manifest.itemsFile) as
+      | ItemDefinition[]
+      | undefined;
+  }
+
   loadedCharacter(id: string): CharacterDefinition | undefined {
     const entry = this.characterIndex.characters.find(
       (candidate) => candidate.id === id,
