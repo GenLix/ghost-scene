@@ -38,7 +38,7 @@ src/contracts.ts                       shared runtime/API types
 src/story/schema.ts                    Zod story-pack schemas
 src/story/repository.ts                lazy immutable story reader
 src/story/validate.ts                  offline story-pack validator
-src/story/cli.ts                       story validation command
+scripts/check-story.ts                 story validation and solution replay command
 src/store/database.ts                  SQLite schema and transactions
 src/store/runs.ts                      single-run lifecycle and idempotency
 src/core/rules.ts                      authoritative action validation/state transitions
@@ -420,7 +420,7 @@ git commit -m "feat: load chunked story packs on demand"
 
 **Files:**
 - Create: `src/story/validate.ts`
-- Create: `src/story/cli.ts`
+- Create: `scripts/check-story.ts`
 - Create: `tests/story/validate.test.ts`
 - Modify: `stories/fixture/**`
 - Modify: `package.json`
@@ -475,12 +475,12 @@ Return all diagnostics sorted by `code`, then `path`; do not stop at the first e
 - [ ] **Step 3: Add a stable CLI contract**
 
 ```ts
-const root = process.argv[2];
+const root = process.argv[2] ?? process.env.STORY_ROOT;
 if (!root) {
-  console.error("usage: bun src/story/cli.ts <story-root>");
+  console.error("usage: bun scripts/check-story.ts <story-root>");
   process.exit(2);
 }
-const diagnostics = await validateStory(root);
+const diagnostics = await checkStory(root);
 for (const item of diagnostics) {
   console.error(`${item.code} ${item.path}: ${item.message}`);
 }
@@ -492,7 +492,7 @@ Expected: exit 0 with no output.
 
 - [ ] **Step 4: Add story validation to the development gate**
 
-Add `"story:check": "bun src/story/cli.ts stories/fixture"` to `package.json`. Insert `bun run story:check` after `bun test` in `scripts/check.sh`.
+Add `"story:check": "bun scripts/check-story.ts stories/fixture"` to `package.json`. Insert `bun run story:check` after `bun test` in `scripts/check.sh`.
 
 - [ ] **Step 5: Commit**
 
