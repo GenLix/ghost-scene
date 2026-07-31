@@ -1923,3 +1923,28 @@ test("asset route hides an allowlisted file behind an external assets symlink", 
   expect(text).not.toContain(root);
   expect(text).not.toContain(externalAssets);
 });
+
+test("asset response keeps validated bytes when assets retarget before body consumption", async () => {
+  const root = copiedFixture();
+  const externalAssets = join(
+    mkdtempSync(join(tmpdir(), "ghost-api-frozen-assets-")),
+    "assets",
+  );
+  cpSync(join(root, "assets"), externalAssets, { recursive: true });
+  writeFileSync(
+    join(externalAssets, "village-gate.svg"),
+    "<svg>external-after-response</svg>",
+  );
+  const { handler } = await fixture(root);
+  const response = await handler(
+    new Request("http://test/api/story/assets/village-gate.svg"),
+  );
+
+  rmSync(join(root, "assets"), { recursive: true });
+  symlinkSync(externalAssets, join(root, "assets"), "dir");
+
+  const text = await response.text();
+  expect(response.status).toBe(200);
+  expect(text).toContain("雾村村口");
+  expect(text).not.toContain("external-after-response");
+});

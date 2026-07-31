@@ -842,6 +842,24 @@ test("event indexes and chunks enforce Director actor and summary limits", async
   }
 });
 
+test("blocked goal tags use the shared story entity ID boundary", async () => {
+  for (const [tag, invalid] of [
+    ["g".repeat(128), false],
+    ["g".repeat(129), true],
+    [" padded", true],
+  ] as const) {
+    const root = copyFixture();
+    const storyPath = join(root, "story/index.json");
+    const story = readJson(storyPath);
+    story.events[0].blockedGoalTags = [tag];
+    writeJson(storyPath, story);
+
+    expect(
+      (await validateStory(root)).some(({ code }) => code === "INVALID_INDEX"),
+    ).toBe(invalid);
+  }
+});
+
 test("reports an oversized phase and location Director candidate group", async () => {
   const root = copyFixture();
   const storyPath = join(root, "story/index.json");

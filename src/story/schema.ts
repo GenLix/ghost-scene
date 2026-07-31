@@ -256,7 +256,7 @@ const EventIndexEntrySchema = StoryChunkIndexEntrySchema.extend({
   id: StoryEntityId,
   actorIds: z.array(StoryEntityId).max(MAX_EVENT_ACTOR_IDS).default([]),
   forced: z.boolean().default(false),
-  blockedGoalTags: z.array(NonEmptyString).default([]),
+  blockedGoalTags: z.array(StoryEntityId).default([]),
   trigger: z
     .discriminatedUnion("type", [
       z

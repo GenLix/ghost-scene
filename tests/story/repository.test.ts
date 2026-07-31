@@ -462,6 +462,28 @@ test("a cached asset is revalidated after its assets directory is retargeted", a
   ).rejects.toThrow("INVALID_ASSET_PATH");
 });
 
+test("a validated asset blob keeps its bytes after the assets directory is retargeted", async () => {
+  const root = copyFixture("frozen-asset-blob");
+  const externalAssets = join(
+    mkdtempSync(join(tmpdir(), "ghost-frozen-asset-")),
+    "assets",
+  );
+  cpSync(join(root, "assets"), externalAssets, { recursive: true });
+  writeFileSync(
+    join(externalAssets, "village-gate.svg"),
+    "<svg>external-after-validation</svg>",
+  );
+  const story = await StoryRepository.open(root);
+  const asset = await story.loadAsset("assets/village-gate.svg");
+
+  rmSync(join(root, "assets"), { recursive: true });
+  symlinkSync(externalAssets, join(root, "assets"), "dir");
+
+  const text = await asset.text();
+  expect(text).toContain("雾村村口");
+  expect(text).not.toContain("external-after-validation");
+});
+
 test("event actor IDs must be unique in both indexes and lazy chunks", async () => {
   const indexRoot = copyFixture("duplicate-index-actors");
   const indexPath = join(indexRoot, "story/index.json");

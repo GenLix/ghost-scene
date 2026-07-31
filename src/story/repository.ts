@@ -227,7 +227,8 @@ export class StoryRepository {
     }
     const cached = this.cache.get(path);
     if (cached) return cached as Blob;
-    const file = Bun.file(resolvedAsset);
+    const source = Bun.file(resolvedAsset);
+    const file = new Blob([await source.arrayBuffer()], { type: source.type });
     this.cache.set(path, file);
     const entry = { order: this.nextReadOrder++, path };
     this.reads.push(entry);
