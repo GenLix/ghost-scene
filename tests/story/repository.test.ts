@@ -29,6 +29,16 @@ function writeJson(path: string, value: unknown): void {
   writeFileSync(path, JSON.stringify(value));
 }
 
+async function crossSchemaAliasStory(): Promise<StoryRepository> {
+  const root = copyFixture("cross-schema-alias");
+  const indexPath = join(root, "story/index.json");
+  const index = readJson(indexPath);
+  index.beats[0].id = "village_gate";
+  index.beats[0].file = "world/village_gate.json";
+  writeJson(indexPath, index);
+  return StoryRepository.open(root);
+}
+
 test("story identities are authored and strict", async () => {
   const story = await StoryRepository.open("stories/fixture");
 
@@ -104,6 +114,74 @@ test("entity loaders resolve indexed chunks once", async () => {
 
   expect(story.readTrace().filter((path) => path.endsWith("village_gate.json"))).toHaveLength(1);
   expect(story.readTrace().some((path) => path.startsWith("phone/"))).toBe(false);
+});
+
+test("same-schema same-authority concurrent loads share one physical read", async () => {
+  const story = await StoryRepository.open("stories/fixture");
+  const [left, right] = await Promise.all([
+    story.loadLocation("village_gate"),
+    story.loadLocation("village_gate"),
+  ]);
+
+  expect(left).toEqual(right);
+  expect(
+    story
+      .readTrace()
+      .filter((path) => path === "world/village_gate.json"),
+  ).toHaveLength(1);
+});
+
+test("serial cross-schema aliases cannot reuse a cached resource", async () => {
+  const story = await crossSchemaAliasStory();
+  await story.loadLocation("village_gate");
+
+  await expect(story.loadBeat("village_gate")).rejects.toThrow(
+    "STORY_RESOURCE_TYPE_MISMATCH",
+  );
+  expect(story.loadedLocation("village_gate")).toMatchObject({
+    id: "village_gate",
+  });
+  expect(story.loadedBeat("village_gate")).toBeUndefined();
+});
+
+test("concurrent cross-schema aliases fail without poisoning the valid read", async () => {
+  const story = await crossSchemaAliasStory();
+  const results = await Promise.allSettled([
+    story.loadLocation("village_gate"),
+    story.loadBeat("village_gate"),
+  ]);
+
+  expect(results.map(({ status }) => status)).toEqual([
+    "fulfilled",
+    "rejected",
+  ]);
+  expect(
+    results[1]?.status === "rejected"
+      ? String(results[1].reason)
+      : "missing rejection",
+  ).toContain("STORY_RESOURCE_TYPE_MISMATCH");
+  expect(story.loadedLocation("village_gate")).toMatchObject({
+    id: "village_gate",
+  });
+  expect(story.loadedBeat("village_gate")).toBeUndefined();
+});
+
+test("a cross-schema items alias cannot evict the loaded world index", async () => {
+  const root = copyFixture("items-world-index-alias");
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.itemsFile = "world/index.json";
+  writeJson(manifestPath, manifest);
+  const story = await StoryRepository.open(root);
+
+  await expect(story.loadItems()).rejects.toThrow(
+    "STORY_RESOURCE_TYPE_MISMATCH",
+  );
+  expect(story.worldIndex.locations.map(({ id }) => id)).toEqual([
+    "village_gate",
+    "ancestral_hall",
+  ]);
+  expect(story.loadedItems()).toBeUndefined();
 });
 
 test("authored visual metadata loads without reading asset bytes", async () => {

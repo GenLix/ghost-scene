@@ -35,10 +35,14 @@ function compareCodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
+const ASSET_RESOURCE = Symbol("asset-resource");
+
 export class StoryRepository {
   private readonly cache = new Map<string, unknown>();
+  private readonly cacheSchemas = new Map<string, unknown>();
   private readonly inflight = new Map<string, Promise<unknown>>();
   private readonly inflightAuthorityKeys = new Map<string, string | undefined>();
+  private readonly inflightSchemas = new Map<string, unknown>();
   private readonly validatedAuthorities = new Set<string>();
   private readonly readCapture = new AsyncLocalStorage<Array<{ order: number; path: string }>>();
   private readonly reads: Array<{ order: number; path: string }> = [];
@@ -272,10 +276,16 @@ export class StoryRepository {
       throw new Error(`INVALID_ASSET_PATH: ${path}`);
     }
     const cached = this.cache.get(path);
-    if (cached) return cached as Blob;
+    if (cached) {
+      if (this.cacheSchemas.get(path) !== ASSET_RESOURCE) {
+        throw new Error(`STORY_RESOURCE_TYPE_MISMATCH: ${path}`);
+      }
+      return cached as Blob;
+    }
     const source = Bun.file(resolvedAsset);
     const file = new Blob([await source.arrayBuffer()], { type: source.type });
     this.cache.set(path, file);
+    this.cacheSchemas.set(path, ASSET_RESOURCE);
     const entry = { order: this.nextReadOrder++, path };
     this.reads.push(entry);
     this.readCapture.getStore()?.push(entry);
@@ -324,6 +334,9 @@ export class StoryRepository {
       } catch (error) {
         if (this.cache.get(relative) === parsed) {
           this.cache.delete(relative);
+          if (this.cacheSchemas.get(relative) === schema) {
+            this.cacheSchemas.delete(relative);
+          }
           const prefix = `${relative}\0`;
           for (const key of this.validatedAuthorities) {
             if (key.startsWith(prefix)) this.validatedAuthorities.delete(key);
@@ -335,9 +348,17 @@ export class StoryRepository {
       return parsed;
     };
     const cached = this.cache.get(relative);
-    if (cached) return accept(cached as T);
+    if (cached) {
+      if (this.cacheSchemas.get(relative) !== schema) {
+        throw new Error(`STORY_RESOURCE_TYPE_MISMATCH: ${relative}`);
+      }
+      return accept(cached as T);
+    }
     const pending = this.inflight.get(relative);
     if (pending) {
+      if (this.inflightSchemas.get(relative) !== schema) {
+        throw new Error(`STORY_RESOURCE_TYPE_MISMATCH: ${relative}`);
+      }
       return this.inflightAuthorityKeys.get(relative) === authorityKey
         ? (pending as Promise<T>)
         : (pending as Promise<T>).then(accept);
@@ -349,6 +370,7 @@ export class StoryRepository {
       .then((parsed) => {
         const accepted = accept(parsed);
         this.cache.set(relative, accepted);
+        this.cacheSchemas.set(relative, schema);
         this.reads.push(entry);
         captured?.push(entry);
         return accepted;
@@ -356,9 +378,11 @@ export class StoryRepository {
       .finally(() => {
         this.inflight.delete(relative);
         this.inflightAuthorityKeys.delete(relative);
+        this.inflightSchemas.delete(relative);
       });
     this.inflight.set(relative, read);
     this.inflightAuthorityKeys.set(relative, authorityKey);
+    this.inflightSchemas.set(relative, schema);
     return read;
   }
 
