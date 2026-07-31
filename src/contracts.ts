@@ -113,6 +113,13 @@ export interface PhoneView {
     actions: Array<"call" | "message">;
   }>;
   browser: boolean;
+  history?: Array<{
+    turn: number;
+    contactId: string;
+    action: "call" | "message";
+    text?: string;
+    reply?: string;
+  }>;
   discoveredPages: Array<{
     id: string;
     title: string;

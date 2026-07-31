@@ -641,6 +641,35 @@ export function loadCommittedRequest(
   }
 }
 
+export function loadCommittedTurns(
+  db: Database,
+  runId: string,
+): TurnResult[] {
+  requireId(runId, "RUN_ID_REQUIRED");
+  const run = db
+    .query<{ turn: number }, [string]>("SELECT turn FROM runs WHERE id = ?")
+    .get(runId);
+  if (!run) throw new Error("RUN_NOT_FOUND");
+  try {
+    const results = db
+      .query<{ result_json: string }, [string]>(
+        "SELECT result_json FROM turn_requests WHERE run_id = ?",
+      )
+      .all(runId)
+      .map(({ result_json }) => parseTurnResult(JSON.parse(result_json)))
+      .sort((left, right) => left.turn - right.turn);
+    if (
+      results.length !== run.turn ||
+      results.some(({ turn }, index) => turn !== index + 1)
+    ) {
+      throw new Error("INVALID_TURN_HISTORY");
+    }
+    return results;
+  } catch {
+    throw new Error("INVALID_TURN_HISTORY");
+  }
+}
+
 export function commitTurn(
   db: Database,
   runId: string,

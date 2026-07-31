@@ -6,7 +6,8 @@ import type {
   RunSnapshot,
   TurnResult,
 } from "../contracts";
-import { loadCommittedRequest } from "../store/runs";
+import { conditionsMatch } from "../core/rules";
+import { loadCommittedRequest, loadCommittedTurns } from "../store/runs";
 import type { StoryRepository } from "../story/repository";
 
 function compareIds(left: { id: string }, right: { id: string }): number {
@@ -203,7 +204,8 @@ export async function toGameView({
     confirmedMap: {
       nodes,
       edges,
-      ...(story.worldIndex.formalMapImage
+      ...(story.worldIndex.formalMapImage &&
+      conditionsMatch(run, story.worldIndex.formalMapConditions)
         ? { image: assetUrl(story.worldIndex.formalMapImage) }
         : {}),
     },
@@ -244,6 +246,37 @@ export async function toPhoneView({
         return { id, title, snippet, body: page.body };
       }),
   );
+  // ponytail: scans committed turns on demand; add an indexed history table only when long campaigns measure a problem.
+  const history = index.history
+    ? loadCommittedTurns(db, run.id).flatMap((result) =>
+        result.events.flatMap((event) => {
+          if (
+            event.type !== "phone.used" ||
+            event.action === "search" ||
+            !index.contacts.some(({ id }) => id === event.target)
+          ) {
+            return [];
+          }
+          const reply = result.events.find(
+            (candidate) =>
+              candidate.type === "character.spoke" &&
+              candidate.actorId === event.target &&
+              candidate.channel === `phone.${event.action}`,
+          );
+          return [
+            {
+              turn: result.turn,
+              contactId: event.target,
+              action: event.action,
+              ...(event.action === "message" ? { text: event.text } : {}),
+              ...(reply?.type === "character.spoke"
+                ? { reply: reply.text }
+                : {}),
+            },
+          ];
+        }),
+      )
+    : undefined;
   return {
     runId: run.id,
     contacts: index.contacts
@@ -257,6 +290,7 @@ export async function toPhoneView({
       }))
       .sort(compareIds),
     browser: index.browser,
+    ...(history ? { history } : {}),
     discoveredPages,
   };
 }

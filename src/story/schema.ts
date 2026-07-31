@@ -230,6 +230,7 @@ const LocationIndexEntrySchema = z
 export const WorldIndexSchema = z
   .object({
     formalMapImage: NonEmptyString.optional(),
+    formalMapConditions: z.array(ConditionSchema).default([]),
     locations: z.array(LocationIndexEntrySchema),
   })
   .strict();
@@ -376,6 +377,7 @@ const PhonePageIndexEntrySchema = z
 export const PhoneIndexSchema = z
   .object({
     browser: z.boolean(),
+    history: z.boolean().default(false),
     contacts: z.array(PhoneContactSchema),
     pages: z.array(PhonePageIndexEntrySchema),
   })

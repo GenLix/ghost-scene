@@ -17,6 +17,7 @@ import {
   commitTurn,
   getOrCreateRun,
   loadCommittedRequest,
+  loadCommittedTurns,
   loadRun,
   loadRunRandomState,
   restartRun,
@@ -481,6 +482,52 @@ test("request lookup is read-only and a committed request advances exactly once"
   expect(beginRequest(db, run.id, "req-1")).toBe("committed");
   expect(loadCommittedRequest(db, run.id, "req-1")).toEqual(result);
   expect(loadRun(db, run.id).turn).toBe(1);
+});
+
+test("committed turn history is complete, unique, in range, and ordered", async () => {
+  const make = async (
+    turn: number,
+    results: Array<{ requestId: string; result: unknown }>,
+  ) => {
+    const { story, db } = await fixture();
+    const run = await getOrCreateRun(db, crypto.randomUUID(), story);
+    db.query("UPDATE runs SET turn = ? WHERE id = ?").run(turn, run.id);
+    const insert = db.query(
+      "INSERT INTO turn_requests (run_id, request_id, result_json) VALUES (?, ?, ?)",
+    );
+    for (const { requestId, result } of results) {
+      insert.run(run.id, requestId, JSON.stringify(result));
+    }
+    return { db, run };
+  };
+  const result = (turn: number): TurnResult => ({
+    turn,
+    narrative: [],
+    events: [],
+  });
+
+  const ordered = await make(2, [
+    { requestId: "second", result: result(2) },
+    { requestId: "first", result: result(1) },
+  ]);
+  expect(loadCommittedTurns(ordered.db, ordered.run.id).map(({ turn }) => turn)).toEqual([1, 2]);
+
+  for (const invalid of [
+    await make(2, [{ requestId: "only", result: result(1) }]),
+    await make(2, [
+      { requestId: "left", result: result(1) },
+      { requestId: "right", result: result(1) },
+    ]),
+    await make(2, [
+      { requestId: "first", result: result(1) },
+      { requestId: "outside", result: result(3) },
+    ]),
+    await make(1, [{ requestId: "corrupt", result: {} }]),
+  ]) {
+    expect(() => loadCommittedTurns(invalid.db, invalid.run.id)).toThrow(
+      "INVALID_TURN_HISTORY",
+    );
+  }
 });
 
 test("a rejected phone-index alias cannot crash projected Store validation", async () => {

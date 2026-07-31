@@ -1,5 +1,12 @@
 {
   "formalMapImage": "assets/village-map.svg",
+  "formalMapConditions": [
+    {
+      "type": "flag",
+      "id": "hall_entered",
+      "equals": true
+    }
+  ],
   "locations": [
     {
       "id": "village_gate",

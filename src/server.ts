@@ -330,6 +330,26 @@ async function gameResponse(
   }
 }
 
+async function phoneResponse(
+  db: Database,
+  story: StoryRepository,
+  installation: string,
+  run: RunSnapshot,
+): Promise<Response> {
+  try {
+    const view = await toPhoneView({ db, story, run });
+    if (!isCurrentRun(db, installation, run)) {
+      throw new Error("RUN_MISMATCH");
+    }
+    return Response.json(view);
+  } catch (error) {
+    if (!isCurrentRun(db, installation, run)) {
+      throw new Error("RUN_MISMATCH");
+    }
+    throw error;
+  }
+}
+
 export function handle(request: Request): Response {
   return new URL(request.url).pathname === "/api/health"
     ? Response.json({ ok: true })
@@ -459,9 +479,7 @@ export function createHandler({
         ) {
           throw new Error("STORY_MISMATCH");
         }
-        return Response.json(
-          await toPhoneView({ db, story, run }),
-        );
+        return await phoneResponse(db, story, installation, run);
       }
       if (path === "/api/game/restart") {
         if ((await readBody(request)).byteLength !== 0) {

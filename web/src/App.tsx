@@ -168,7 +168,12 @@ export function App({ api }: { api: GameApi }) {
         }
         return;
       }
-      setRetry(envelope);
+      setRetry(
+        reason instanceof ApiError &&
+          [400, 413, 415, 422].includes(reason.status)
+          ? undefined
+          : envelope,
+      );
       setError(reason instanceof Error ? reason.message : "REQUEST_FAILED");
     } finally {
       locked.current = false;

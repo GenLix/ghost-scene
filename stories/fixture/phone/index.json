@@ -1,5 +1,6 @@
 {
   "browser": true,
+  "history": true,
   "contacts": [
     {
       "id": "lin_qiu",

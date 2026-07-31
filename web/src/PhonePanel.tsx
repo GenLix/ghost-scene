@@ -129,6 +129,39 @@ export function PhonePanel({
           ))}
         </section>
       )}
+
+      {phone.history && (
+        <section>
+          <h2>通讯记录</h2>
+          {phone.history.length === 0 ? (
+            <p>还没有通话或消息记录。</p>
+          ) : (
+            <ol>
+              {phone.history.flatMap((entry) => {
+                const item = phone.contacts.find(
+                  ({ id }) => id === entry.contactId,
+                );
+                return item
+                  ? [
+                      <li key={`${entry.turn}:${entry.contactId}:${entry.action}`}>
+                        <h3>
+                          {item.name} · {entry.action === "call" ? "通话" : "消息"}
+                        </h3>
+                        <p>回合 {entry.turn}</p>
+                        {entry.text !== undefined && <p>你：{entry.text}</p>}
+                        {entry.reply !== undefined && (
+                          <p>
+                            {item.name}：{entry.reply}
+                          </p>
+                        )}
+                      </li>,
+                    ]
+                  : [];
+              })}
+            </ol>
+          )}
+        </section>
+      )}
     </div>
   );
 }

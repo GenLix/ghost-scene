@@ -329,6 +329,9 @@ test("authored visual metadata loads without reading asset bytes", async () => {
   const story = await StoryRepository.open(root);
 
   expect(story.worldIndex.formalMapImage).toBe("assets/village-map.svg");
+  expect(story.worldIndex.formalMapConditions).toEqual([
+    { type: "flag", id: "hall_entered", equals: true },
+  ]);
   expect((await story.loadCharacter("lin_qiu")).image).toBe(
     "assets/lin-qiu.svg",
   );
@@ -347,6 +350,7 @@ test("enabled phone content loads its index and page on demand", async () => {
   const story = await StoryRepository.open("stories/fixture");
 
   expect((await story.loadPhoneIndex()).browser).toBe(true);
+  expect((await story.loadPhoneIndex()).history).toBe(true);
   expect((await story.loadPhonePage("missing_person")).title).toBe("失踪人口档案");
   expect(story.readTrace().filter((path) => path === "phone/index.json")).toHaveLength(1);
 });

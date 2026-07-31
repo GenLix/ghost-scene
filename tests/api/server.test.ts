@@ -12,8 +12,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { JsonModel, ModelRequest } from "../../src/ai/call-json";
+import type { TurnResult } from "../../src/contracts";
 import { createHandler } from "../../src/server";
 import { openDatabase } from "../../src/store/database";
+import { commitTurn } from "../../src/store/runs";
 import { StoryRepository } from "../../src/story/repository";
 
 const scriptedModel: JsonModel = async <T>(request: ModelRequest<T>) =>
@@ -126,6 +128,29 @@ function delayNextLocation(
       await gate;
     }
     return location;
+  };
+  return { entered, release };
+}
+
+function delayNextPhoneIndex(
+  story: StoryRepository,
+  error?: Error,
+): { entered: Promise<void>; release: () => void } {
+  let enter!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const loadPhoneIndex = story.loadPhoneIndex.bind(story);
+  story.loadPhoneIndex = async () => {
+    const index = await loadPhoneIndex();
+    enter();
+    await gate;
+    if (error) throw error;
+    return index;
   };
   return { entered, release };
 }
@@ -836,7 +861,6 @@ test("GET creates and reuses one run and returns only a whitelist game view", as
         { id: "village_gate", name: "村口" },
       ],
       edges: [["ancestral_hall", "village_gate"]],
-      image: "/api/story/assets/village-map.svg",
     },
     phone: true,
     narrative: [],
@@ -1001,6 +1025,9 @@ test("turn returns a fresh view, is idempotent under concurrency, and never retu
   expect(leftView.turn).toBe(1);
   expect(leftView.ending).toBeUndefined();
   expect(leftView.scene.id).toBe("ancestral_hall");
+  expect(leftView.confirmedMap.image).toBe(
+    "/api/story/assets/village-map.svg",
+  );
   expect(leftView.narrative).toEqual([
     "你推开祠堂木门，村长紧跟进来，长明灯将两人的影子拉得很长。",
   ]);
@@ -1692,6 +1719,7 @@ test("phone content loads only from the current run's read-only projection", asy
     ],
     browser: true,
     discoveredPages: [],
+    history: [],
   });
   expect(phoneReads).toEqual(["phone/index.json"]);
   expect(loadCurrentRun(db).turn).toBe(0);
@@ -1729,6 +1757,251 @@ test("phone content loads only from the current run's read-only projection", asy
   ]);
   expect(discoveredReads).toEqual(["phone/pages/missing_person.json"]);
   expect(loadCurrentRun(db).turn).toBe(1);
+});
+
+test("phone history is strict, private, retained, read-only, and restart-scoped", async () => {
+  const { db, handler } = await fixture();
+  const installationId = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+  const first: TurnResult = {
+    turn: 1,
+    narrative: ["PRIVATE_NARRATIVE"],
+    events: [
+      {
+        id: "PRIVATE_EVENT_ID",
+        type: "phone.used",
+        actorId: "player",
+        action: "message",
+        target: "lin_qiu",
+        text: "<b>调查消息</b>",
+      },
+      {
+        id: "reply",
+        type: "character.spoke",
+        actorId: "lin_qiu",
+        text: "<img src=x onerror=alert(1)>",
+        channel: "phone.message",
+      },
+      {
+        id: "wrong-channel",
+        type: "character.spoke",
+        actorId: "lin_qiu",
+        text: "WRONG_CHANNEL_SECRET",
+        channel: "phone.call",
+      },
+      {
+        id: "local",
+        type: "character.spoke",
+        actorId: "lin_qiu",
+        text: "LOCAL_SECRET",
+        channel: "local",
+      },
+      {
+        id: "other",
+        type: "character.spoke",
+        actorId: "chief",
+        text: "OTHER_NPC_SECRET",
+        channel: "phone.message",
+      },
+      {
+        id: "position",
+        type: "character.moved",
+        actorId: "chief",
+        from: "PRIVATE_POSITION_A",
+        to: "PRIVATE_POSITION_B",
+      },
+    ],
+  };
+  commitTurn(db, initial.runId, "PRIVATE_REQUEST_ID", 0, first);
+  commitTurn(db, initial.runId, "later", 1, {
+    turn: 2,
+    narrative: ["LATER_PRIVATE_NARRATIVE"],
+    events: [
+      {
+        id: "unknown-call",
+        type: "phone.used",
+        actorId: "player",
+        action: "call",
+        target: "chief",
+      },
+      {
+        id: "unknown-reply",
+        type: "character.spoke",
+        actorId: "chief",
+        text: "UNKNOWN_CONTACT_SECRET",
+        channel: "phone.call",
+      },
+    ],
+  });
+
+  const phoneUrl = `http://test/api/game/phone?runId=${initial.runId}`;
+  const before = loadCurrentRun(db);
+  const response = await handler(
+    new Request(phoneUrl, {
+      headers: { "x-installation-id": installationId },
+    }),
+  );
+  const text = await response.text();
+  const phone = JSON.parse(text);
+  expect(response.status).toBe(200);
+  expect(phone.history).toEqual([
+    {
+      turn: 1,
+      contactId: "lin_qiu",
+      action: "message",
+      text: "<b>调查消息</b>",
+      reply: "<img src=x onerror=alert(1)>",
+    },
+  ]);
+  expect(loadCurrentRun(db)).toEqual(before);
+  for (const secret of [
+    "PRIVATE_NARRATIVE",
+    "PRIVATE_EVENT_ID",
+    "PRIVATE_REQUEST_ID",
+    "WRONG_CHANNEL_SECRET",
+    "LOCAL_SECRET",
+    "OTHER_NPC_SECRET",
+    "PRIVATE_POSITION_A",
+    "PRIVATE_POSITION_B",
+    "UNKNOWN_CONTACT_SECRET",
+  ]) {
+    expect(text).not.toContain(secret);
+  }
+
+  const restarted = await json(
+    await handler(
+      new Request("http://test/api/game/restart", {
+        method: "POST",
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+  const restartedPhone = await json(
+    await handler(
+      new Request(
+        `http://test/api/game/phone?runId=${restarted.runId}`,
+        { headers: { "x-installation-id": installationId } },
+      ),
+    ),
+  );
+  expect(restartedPhone.history).toEqual([]);
+  expect(loadCurrentRun(db).turn).toBe(0);
+
+  const disabledRoot = copiedFixture();
+  editJson(disabledRoot, "phone/index.json", (index) => {
+    index.history = false;
+  });
+  const disabled = await fixture(disabledRoot);
+  const disabledInstallation = crypto.randomUUID();
+  const disabledGame = await json(
+    await disabled.handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": disabledInstallation },
+      }),
+    ),
+  );
+  const disabledPhone = await json(
+    await disabled.handler(
+      new Request(
+        `http://test/api/game/phone?runId=${disabledGame.runId}`,
+        { headers: { "x-installation-id": disabledInstallation } },
+      ),
+    ),
+  );
+  expect(disabledPhone.history).toBeUndefined();
+});
+
+test("phone projection rejects stale success and error results after any run identity change", async () => {
+  {
+    const { story, handler } = await fixture();
+    const installationId = crypto.randomUUID();
+    const initial = await json(
+      await handler(
+        new Request("http://test/api/game", {
+          headers: { "x-installation-id": installationId },
+        }),
+      ),
+    );
+    const delayed = delayNextPhoneIndex(story);
+    const pending = handler(
+      new Request(`http://test/api/game/phone?runId=${initial.runId}`, {
+        headers: { "x-installation-id": installationId },
+      }),
+    );
+    await delayed.entered;
+    expect(
+      (
+        await handler(
+          turn(installationId, initial.runId, crypto.randomUUID(), {
+            type: "wait",
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    delayed.release();
+    expect((await pending).status).toBe(409);
+  }
+
+  {
+    const { story, handler } = await fixture();
+    const installationId = crypto.randomUUID();
+    const initial = await json(
+      await handler(
+        new Request("http://test/api/game", {
+          headers: { "x-installation-id": installationId },
+        }),
+      ),
+    );
+    const delayed = delayNextPhoneIndex(story, new Error("PHONE_INDEX_FAILED"));
+    const pending = handler(
+      new Request(`http://test/api/game/phone?runId=${initial.runId}`, {
+        headers: { "x-installation-id": installationId },
+      }),
+    );
+    await delayed.entered;
+    await handler(
+      new Request("http://test/api/game/restart", {
+        method: "POST",
+        headers: { "x-installation-id": installationId },
+      }),
+    );
+    delayed.release();
+    const response = await pending;
+    expect(response.status).toBe(409);
+    expect(await json(response)).toEqual({ error: "RUN_MISMATCH" });
+  }
+
+  {
+    const { db, story, handler } = await fixture();
+    const installationId = crypto.randomUUID();
+    const initial = await json(
+      await handler(
+        new Request("http://test/api/game", {
+          headers: { "x-installation-id": installationId },
+        }),
+      ),
+    );
+    const delayed = delayNextPhoneIndex(story);
+    const pending = handler(
+      new Request(`http://test/api/game/phone?runId=${initial.runId}`, {
+        headers: { "x-installation-id": installationId },
+      }),
+    );
+    await delayed.entered;
+    db.query("UPDATE runs SET story_version = 'changed' WHERE id = ?").run(
+      initial.runId,
+    );
+    delayed.release();
+    const response = await pending;
+    expect(response.status).toBe(409);
+    expect(await json(response)).toEqual({ error: "RUN_MISMATCH" });
+  }
 });
 
 test("phone projection rejects stale, malformed, unauthenticated, and disabled requests", async () => {

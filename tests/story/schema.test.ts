@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 
-import { ProtagonistSchema } from "../../src/story/schema";
+import {
+  PhoneIndexSchema,
+  ProtagonistSchema,
+  WorldIndexSchema,
+} from "../../src/story/schema";
 
 const protagonist = {
   id: "player",
@@ -14,5 +18,15 @@ test("the protagonist schema reserves the player identity", () => {
   expect(ProtagonistSchema.safeParse(protagonist).success).toBe(true);
   expect(
     ProtagonistSchema.safeParse({ ...protagonist, id: "hero" }).success,
+  ).toBe(false);
+});
+
+test("map reveal conditions and phone history default to disabled lists", () => {
+  expect(
+    WorldIndexSchema.parse({ locations: [] }).formalMapConditions,
+  ).toEqual([]);
+  expect(
+    PhoneIndexSchema.parse({ browser: false, contacts: [], pages: [] })
+      .history,
   ).toBe(false);
 });

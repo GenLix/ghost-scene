@@ -949,6 +949,31 @@ test("rejects a phone index reference when phone is disabled", async () => {
   expect((await validateStory(root)).map(({ code }) => code)).toContain("PHONE_DISABLED_REFERENCE");
 });
 
+test("validates every formal-map condition reference", async () => {
+  const root = copyFixture();
+  const worldPath = join(root, "world/index.json");
+  const world = readJson(worldPath);
+  world.formalMapConditions = [
+    {
+      type: "location",
+      characterId: "unknown_character",
+      locationId: "unknown_location",
+    },
+    {
+      type: "item_holder",
+      itemId: "unknown_item",
+      holderType: "location",
+      holderId: "unknown_holder_location",
+    },
+  ];
+  writeJson(worldPath, world);
+
+  const diagnostics = await validateStory(root);
+  expect(diagnostics.filter(({ code }) => code === "UNKNOWN_CHARACTER")).toHaveLength(1);
+  expect(diagnostics.filter(({ code }) => code === "UNKNOWN_ITEM")).toHaveLength(1);
+  expect(diagnostics.filter(({ code }) => code === "UNKNOWN_LOCATION")).toHaveLength(2);
+});
+
 test("disabled-phone recovery preserves unrelated strict-schema errors", async () => {
   const root = copyFixture();
   const manifestPath = join(root, "manifest.json");

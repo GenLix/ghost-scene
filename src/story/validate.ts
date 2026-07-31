@@ -401,6 +401,14 @@ function validateReferences(input: {
     worldIndex?.formalMapImage,
     "world/index.json#formalMapImage",
   );
+  validateConditions(
+    worldIndex?.formalMapConditions ?? [],
+    "world/index.json#formalMapConditions",
+    locationIds,
+    characterIds,
+    itemIds,
+    add,
+  );
   for (const [index, entry] of (worldIndex?.locations ?? []).entries()) {
     validateIndexExits(entry.id, entry.exits, index, worldIndex?.locations ?? [], locationIds, add);
   }

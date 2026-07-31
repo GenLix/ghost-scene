@@ -96,7 +96,7 @@ test("moves only through a server-provided exit", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "祠堂" })).toBeFocused();
 });
 
-test("loads the formal map image only while the map tab is active", async ({
+test("requests the formal map only after its reveal and while the map tab is active", async ({
   page,
 }) => {
   let mapRequests = 0;
@@ -113,6 +113,15 @@ test("loads the formal map image only while the map tab is active", async ({
   await expect(page.getByRole("heading", { name: "村口" })).toBeVisible();
   expect(mapRequests).toBe(0);
   await expect(page.locator("img[alt='雾村地图']")).toHaveCount(0);
+
+  await page.getByRole("tab", { name: "地图" }).click();
+  await expect(page.locator("img[alt='雾村地图']")).toHaveCount(0);
+  expect(mapRequests).toBe(0);
+
+  await page.getByRole("tab", { name: "场景" }).click();
+  await page.getByRole("button", { name: "前往祠堂" }).click();
+  await expect(page.getByRole("heading", { name: "祠堂" })).toBeVisible();
+  expect(mapRequests).toBe(0);
 
   await page.getByRole("tab", { name: "地图" }).click();
   await expect(page.getByRole("img", { name: "雾村地图" })).toBeVisible();
@@ -293,6 +302,88 @@ test("a failed turn preserves the authoritative view and conversation draft", as
   await expect(input).toHaveValue("别开门");
   await expect(page.getByRole("heading", { name: "雾村真相" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "重试" })).toBeVisible();
+});
+
+test("400, 413, 415, and 422 failures keep the draft editable without pinning a retry envelope", async ({
+  page,
+}) => {
+  const failures = [
+    [400, "INVALID_REQUEST"],
+    [413, "REQUEST_BODY_TOO_LARGE"],
+    [415, "UNSUPPORTED_MEDIA_TYPE"],
+    [422, "CHARACTER_NOT_PRESENT"],
+  ] as const;
+  const envelopes: any[] = [];
+  let attempt = 0;
+  await page.route("**/api/game/turn", async (route) => {
+    envelopes.push(route.request().postDataJSON());
+    const failure = failures[attempt++];
+    if (failure) {
+      await route.fulfill({
+        status: failure[0],
+        contentType: "application/json",
+        body: JSON.stringify({ error: failure[1] }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "与村长交谈" }).click();
+  const input = page.getByRole("textbox", { name: "对村长说" });
+
+  for (const [status, code] of failures) {
+    const draft = `修正前-${status}`;
+    await input.fill(draft);
+    await page.getByRole("button", { name: "发送给村长" }).click();
+    await expect(page.getByRole("alert")).toContainText(code);
+    await expect(page.getByRole("button", { name: "重试" })).toHaveCount(0);
+    await expect(input).toBeEnabled();
+    await expect(input).toHaveValue(draft);
+    await expect(page.getByText("回合 0")).toBeVisible();
+  }
+
+  await input.fill("修正后");
+  await page.getByRole("button", { name: "发送给村长" }).click();
+  await expect(page.getByText("回合 1")).toBeVisible();
+  expect(new Set(envelopes.map(({ requestId }) => requestId)).size).toBe(5);
+});
+
+test("429 and 5xx failures retry the exact immutable envelope", async ({
+  page,
+}) => {
+  const envelopes: any[] = [];
+  let attempt = 0;
+  await page.route("**/api/game/turn", async (route) => {
+    envelopes.push(route.request().postDataJSON());
+    attempt += 1;
+    if (attempt === 1 || attempt === 3) {
+      await route.fulfill({
+        status: attempt === 1 ? 429 : 503,
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: attempt === 1 ? "RATE_LIMITED" : "MODEL_UNAVAILABLE",
+        }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "等待" }).click();
+  await expect(page.getByRole("alert")).toContainText("RATE_LIMITED");
+  await page.getByRole("button", { name: "重试" }).click();
+  await expect(page.getByText("回合 1")).toBeVisible();
+
+  await page.getByRole("button", { name: "等待" }).click();
+  await expect(page.getByRole("alert")).toContainText("MODEL_UNAVAILABLE");
+  await page.getByRole("button", { name: "重试" }).click();
+  await expect(page.getByText("回合 2")).toBeVisible();
+
+  expect(envelopes[1]).toEqual(envelopes[0]);
+  expect(envelopes[3]).toEqual(envelopes[2]);
+  expect(envelopes[2].requestId).not.toBe(envelopes[0].requestId);
 });
 
 test("turn conflict discards the stale envelope and loads the replacement run", async ({
@@ -736,6 +827,48 @@ test("phone loading and failures are accessible and retryable", async ({
   await page.getByRole("button", { name: "重试载入手机" }).click();
   await expect(page.getByRole("button", { name: "呼叫林秋" })).toBeVisible();
   expect(calls).toBe(2);
+});
+
+test("phone history uses authored contact names, escaped text, and no turn", async ({
+  page,
+}) => {
+  await page.route("**/api/game/phone?*", async (route) => {
+    const response = await route.fetch();
+    const phone = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...phone,
+        history: [
+          {
+            turn: 1,
+            contactId: "lin_qiu",
+            action: "call",
+            reply: "不要去井边。",
+          },
+          {
+            turn: 2,
+            contactId: "lin_qiu",
+            action: "message",
+            text: "<img alt=\"injected\">",
+            reply: "我看见了。",
+          },
+        ],
+      },
+    });
+  });
+  await page.goto("/");
+  const before = await page.getByLabel(/回合/).getAttribute("aria-label");
+  await page.getByRole("tab", { name: "手机" }).click();
+
+  await expect(page.getByRole("heading", { name: "通讯记录" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "林秋 · 通话" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "林秋 · 消息" })).toBeVisible();
+  await expect(
+    page.getByText('你：<img alt="injected">', { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("img", { name: "injected" })).toHaveCount(0);
+  expect(await page.getByLabel(/回合/).getAttribute("aria-label")).toBe(before);
 });
 
 test("a phone response from before restart cannot populate the replacement run", async ({
