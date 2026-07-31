@@ -129,6 +129,27 @@ test("reports duplicate event actor IDs in both the index and chunk", async () =
   ]);
 });
 
+test("reports an event that moves a character omitted from its actor IDs", async () => {
+  const root = copyFixture();
+  const chunkPath = join(root, "story/events/mist_bell.json");
+  const chunk = readJson(chunkPath);
+  chunk.effects = [
+    {
+      type: "move_character",
+      characterId: "chief",
+      locationId: "ancestral_hall",
+    },
+  ];
+  writeJson(chunkPath, chunk);
+
+  expect(
+    (await validateStory(root)).map(({ code, path }) => ({ code, path })),
+  ).toContainEqual({
+    code: "INVALID_CHUNK",
+    path: "story/events/mist_bell.json",
+  });
+});
+
 test("reports every unknown authored visual reference", async () => {
   const root = copyFixture();
   const unknown = "assets/not-allowlisted.svg";

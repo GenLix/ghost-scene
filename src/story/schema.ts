@@ -204,7 +204,19 @@ export const EventSchema = z
     effects: z.array(EffectSchema),
     narrative: z.array(NonEmptyString),
   })
-  .strict();
+  .strict()
+  .superRefine(({ actorIds, effects }, context) => {
+    const actors = new Set(actorIds);
+    effects.forEach((effect, index) => {
+      if (effect.type === "move_character" && !actors.has(effect.characterId)) {
+        context.addIssue({
+          code: "custom",
+          message: "movement target must be an event actor",
+          path: ["effects", index, "characterId"],
+        });
+      }
+    });
+  });
 
 const LocationIndexEntrySchema = z
   .object({

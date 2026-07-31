@@ -523,6 +523,14 @@ async function applyEligibleBeats(
       break;
     }
     if (!selected) return;
+    const beforeRun = cloneRun(world.run);
+    const actorIds = [
+      ...new Set(
+        selected.beat.effects.flatMap((effect) =>
+          effect.type === "move_character" ? [effect.characterId] : [],
+        ),
+      ),
+    ];
     world.completedBeatIds.add(selected.entry.id);
     applyMutations(
       story,
@@ -538,7 +546,7 @@ async function applyEligibleBeats(
       type: "story.event",
       source: "beat",
       eventId: selected.entry.id,
-      actorIds: [],
+      actorIds,
       locationId,
       summary: selected.beat.narrative[0] ?? selected.beat.id,
       narrative: selected.beat.narrative,
@@ -549,7 +557,7 @@ async function applyEligibleBeats(
       ...stagePerceptions(
         world.run.turn + 1,
         event,
-        await eventWitnesses(story, world.run, event),
+        await eventWitnesses(story, beforeRun, event, world.run),
       ),
     );
   }
@@ -690,7 +698,9 @@ async function planStoryEvents(
     ]),
   );
   const blockedGoal = story.storyIndex.recoveryGoals.find(
-    ({ blockedWhenFlag }) => world.run.flags[blockedWhenFlag] === true,
+    ({ blockedWhenFlag, alternateEventId }) =>
+      world.run.flags[blockedWhenFlag] === true &&
+      !world.discoveredEventIds.has(alternateEventId),
   );
   const triggerMatches = (entry: EventEntry): boolean =>
     entry.trigger === undefined ||
@@ -859,9 +869,11 @@ async function visibleWitnesses(
 
 async function eventWitnesses(
   story: StoryRepository,
-  run: RunSnapshot,
+  beforeRun: RunSnapshot,
   event: WorldEvent,
+  afterRun: RunSnapshot = beforeRun,
 ): Promise<PerceptionWitness[]> {
+  const run = afterRun;
   if (event.type === "phone.used") {
     return event.action === "search"
       ? []
@@ -891,17 +903,37 @@ async function eventWitnesses(
   }
   if (event.type === "story.event") {
     const witnessed = new Map<string, PerceptionWitness>();
+    const mergeVisible = async (
+      snapshot: RunSnapshot,
+      locationId: string,
+    ): Promise<void> => {
+      for (const witness of await visibleWitnesses(story, snapshot, locationId)) {
+        witnessed.set(witness.characterId, witness);
+      }
+    };
     for (const actorId of event.actorIds) {
-      const locationId = run.characterLocations[actorId];
+      const locationId = beforeRun.characterLocations[actorId];
       if (!locationId) throw new Error("CHARACTER_NOT_FOUND");
       witnessed.set(actorId, { characterId: actorId, locationId });
     }
-    for (const witness of await visibleWitnesses(
-      story,
-      run,
-      event.locationId,
-    )) {
-      witnessed.set(witness.characterId, witness);
+    await mergeVisible(beforeRun, event.locationId);
+    for (const actorId of event.actorIds) {
+      const from = beforeRun.characterLocations[actorId];
+      const to = afterRun.characterLocations[actorId];
+      if (!from || !to) throw new Error("CHARACTER_NOT_FOUND");
+      if (from !== to) await mergeVisible(beforeRun, from);
+    }
+    await mergeVisible(afterRun, event.locationId);
+    for (const actorId of event.actorIds) {
+      const from = beforeRun.characterLocations[actorId];
+      const to = afterRun.characterLocations[actorId];
+      if (!from || !to) throw new Error("CHARACTER_NOT_FOUND");
+      if (from !== to) await mergeVisible(afterRun, to);
+    }
+    for (const actorId of event.actorIds) {
+      const locationId = afterRun.characterLocations[actorId];
+      if (!locationId) throw new Error("CHARACTER_NOT_FOUND");
+      witnessed.set(actorId, { characterId: actorId, locationId });
     }
     return [...witnessed.values()];
   }
@@ -1005,15 +1037,21 @@ async function loadNpc(
       limit: 20,
     }),
     ...(sliceCharacter?.memories ?? []),
-    ...initialization.memories,
   ];
   const memories: MemoryRecord[] = [];
   const seenMemoryIds = new Set<string>();
-  for (const memory of [...privatePerceptions, ...olderMemories]) {
+  for (const memory of [...privatePerceptions, ...initialization.memories]) {
     if (seenMemoryIds.has(memory.id)) continue;
     seenMemoryIds.add(memory.id);
     memories.push(memory);
-    if (memories.length === 20) break;
+  }
+  let olderCount = 0;
+  for (const memory of olderMemories) {
+    if (seenMemoryIds.has(memory.id)) continue;
+    seenMemoryIds.add(memory.id);
+    memories.push(memory);
+    olderCount += 1;
+    if (olderCount === 20) break;
   }
   return {
     definition,
@@ -1170,6 +1208,7 @@ async function executeTurnCore(
     ) {
       throw new Error("EVENT_BECAME_INELIGIBLE");
     }
+    const beforeRun = cloneRun(world.run);
     applyMutations(
       input.story,
       world,
@@ -1194,7 +1233,7 @@ async function executeTurnCore(
       ...stagePerceptions(
         run.turn + 1,
         event,
-        await eventWitnesses(input.story, world.run, event),
+        await eventWitnesses(input.story, beforeRun, event, world.run),
       ),
     );
   }
@@ -1325,7 +1364,7 @@ async function executeTurnCore(
         ).map(({ characterId }) => characterId)
       : [],
   );
-  for (const decision of decisions) {
+  for (const [index, decision] of decisions.entries()) {
     if (decision.speech) {
       const isPhoneTarget =
         (action.type === "phone.call" ||
@@ -1349,7 +1388,7 @@ async function executeTurnCore(
         isPhoneTarget ||
         playerVisibleCharacterIds.has(decision.characterId)
       ) {
-        narrative.push(`${decision.characterId}: ${decision.speech}`);
+        narrative.push(`${npcs[index]!.definition.name}: ${decision.speech}`);
       }
       stagedMemories.push(
         ...stagePerceptions(

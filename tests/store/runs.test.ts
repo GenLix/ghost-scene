@@ -732,13 +732,13 @@ test("projected commits reject tampered authored story-event fields before every
     {
       requestId: "tampered-actor",
       mutate: (event: Extract<TurnResult["events"][number], { type: "story.event" }>) => {
-        event.actorIds = ["chief"];
+        event.actorIds = [];
       },
     },
     {
       requestId: "tampered-location",
       mutate: (event: Extract<TurnResult["events"][number], { type: "story.event" }>) => {
-        event.locationId = "ancestral_hall";
+        event.locationId = "village_gate";
       },
     },
     {
@@ -752,16 +752,16 @@ test("projected commits reject tampered authored story-event fields before every
   for (const testCase of cases) {
     const { story, db } = await fixture();
     const run = await getOrCreateRun(db, testCase.requestId, story);
-    await story.loadBeat("opening");
+    const beat = await story.loadBeat("opening");
     const event: Extract<TurnResult["events"][number], { type: "story.event" }> = {
       id: `${run.id}:1:beat:opening`,
       type: "story.event",
       source: "beat",
       eventId: "opening",
-      actorIds: [],
-      locationId: "village_gate",
-      summary: "你在浓雾中抵达村口，祠堂的灯还亮着。",
-      narrative: ["你在浓雾中抵达村口，祠堂的灯还亮着。"],
+      actorIds: ["chief"],
+      locationId: "ancestral_hall",
+      summary: beat.narrative[0]!,
+      narrative: beat.narrative,
     };
     testCase.mutate(event);
     const before = tableSnapshot(db);

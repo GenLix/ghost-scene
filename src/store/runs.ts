@@ -772,11 +772,18 @@ function validateStoryEventAuthority(
     if (!entry) throw new Error("UNKNOWN_BEAT");
     const beat = story.loadedBeat(event.eventId);
     const expectedLocationId = entry.locationId ?? projection.currentLocationId;
+    const expectedActorIds = [
+      ...new Set(
+        beat?.effects.flatMap((effect) =>
+          effect.type === "move_character" ? [effect.characterId] : [],
+        ) ?? [],
+      ),
+    ];
     if (
       !beat ||
       beat.id !== entry.id ||
       event.id !== `${runId}:${nextTurn}:beat:${entry.id}` ||
-      event.actorIds.length !== 0 ||
+      !isDeepStrictEqual(event.actorIds, expectedActorIds) ||
       event.locationId !== expectedLocationId ||
       event.summary !== (beat.narrative[0] ?? beat.id) ||
       !isDeepStrictEqual(event.narrative, beat.narrative) ||

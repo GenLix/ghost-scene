@@ -285,19 +285,26 @@ async function retrieveWorldSliceWithoutTrace(
       characterId,
       definition,
     );
+    const memories: MemoryRecord[] = [];
+    const memoryIds = new Set<string>();
+    for (const memory of [
+      ...initialization.memories,
+      ...retrieveMemories(input.db, {
+        runId: run.id,
+        characterId,
+        tags: memoryTags,
+        locationId: state.locationId,
+        limit: MEMORY_LIMIT,
+      }),
+    ]) {
+      if (memoryIds.has(memory.id)) continue;
+      memoryIds.add(memory.id);
+      memories.push(memory);
+    }
     characters.push({
       definition,
       state,
-      memories: [
-        ...retrieveMemories(input.db, {
-          runId: run.id,
-          characterId,
-          tags: memoryTags,
-          locationId: state.locationId,
-          limit: MEMORY_LIMIT,
-        }),
-        ...initialization.memories,
-      ].slice(0, MEMORY_LIMIT),
+      memories,
       needsInitialization: !initialization.initialized,
     });
   }

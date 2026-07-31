@@ -508,6 +508,25 @@ test("event actor IDs must be unique in both indexes and lazy chunks", async () 
   );
 });
 
+test("lazy event loading rejects a moved character omitted from actor IDs", async () => {
+  const root = copyFixture("missing-moved-actor");
+  const chunkPath = join(root, "story/events/mist_bell.json");
+  const chunk = readJson(chunkPath);
+  chunk.effects = [
+    {
+      type: "move_character",
+      characterId: "chief",
+      locationId: "ancestral_hall",
+    },
+  ];
+  writeJson(chunkPath, chunk);
+  const story = await StoryRepository.open(root);
+
+  await expect(story.loadEvent("mist_bell")).rejects.toThrow(
+    "movement target must be an event actor",
+  );
+});
+
 test("a rejected shared read is removed so the corrected file can be retried", async () => {
   const root = mkdtempSync(join(tmpdir(), "ghost-story-retry-"));
   cpSync("stories/fixture", root, { recursive: true });

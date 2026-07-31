@@ -210,8 +210,46 @@ test("free player text is opaque and is never used as a memory retrieval tag", a
     action: { type: "talk", characterId: "lin_qiu", text: "secret_tag ' OR 1=1 --" },
   });
   const lin = slice.characters.find(({ definition }) => definition.id === "lin_qiu");
-  expect(lin?.memories).toHaveLength(20);
+  expect(lin?.memories).toHaveLength(21);
   expect(lin?.memories.some(({ eventId }) => eventId === "prompt-match")).toBe(false);
+});
+
+test("first retrieval keeps every authored initial memory before twenty older memories", async () => {
+  const root = copiedFixture();
+  const characterPath = join(root, "characters/lin_qiu.json");
+  const character = JSON.parse(readFileSync(characterPath, "utf8"));
+  character.initialMemories = Array.from({ length: 25 }, (_, index) => ({
+    summary: `initial-${index}`,
+    importance: 90,
+    credibility: 90,
+    tags: ["initial"],
+  }));
+  writeFileSync(characterPath, JSON.stringify(character));
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "initial-memory-retrieval", story);
+  const insert = db.query(
+    "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility) VALUES (?, ?, 'lin_qiu', ?, 'experienced', NULL, 0, 'ancestral_hall', ?, 1, 100)",
+  );
+  for (let index = 0; index < 25; index += 1) {
+    insert.run(`older-${index}`, run.id, `older-${index}`, `older-${index}`);
+  }
+
+  const slice = await retrieveWorldSlice({
+    db,
+    story,
+    runId: run.id,
+    action: { type: "talk", characterId: "lin_qiu", text: "你记得什么？" },
+  });
+  const memories = slice.characters.find(
+    ({ definition }) => definition.id === "lin_qiu",
+  )!.memories;
+
+  expect(memories.slice(0, 25).map(({ summary }) => summary)).toEqual(
+    Array.from({ length: 25 }, (_, index) => `initial-${index}`),
+  );
+  expect(memories.filter(({ summary }) => summary.startsWith("older-"))).toHaveLength(20);
+  expect(memories).toHaveLength(45);
 });
 
 test("retrieval fails closed before loading chunks for story mismatch or unknown indexed actors", async () => {

@@ -98,6 +98,47 @@ function configureSimpleRecovery(root: string): void {
   }
 }
 
+function configureMovementWitnesses(root: string): void {
+  editJson(root, "characters/index.json", (index) => {
+    index.characters.push(
+      {
+        id: "source_witness",
+        file: "characters/source_witness.json",
+        initialLocationId: "village_gate",
+      },
+      {
+        id: "destination_witness",
+        file: "characters/destination_witness.json",
+        initialLocationId: "ancestral_hall",
+      },
+    );
+  });
+  for (const [id, name, initialLocationId] of [
+    ["source_witness", "源地见证人", "village_gate"],
+    ["destination_witness", "目的地见证人", "ancestral_hall"],
+  ]) {
+    writeFileSync(
+      join(root, `characters/${id}.json`),
+      JSON.stringify({
+        id,
+        name,
+        profile: "只记录亲眼所见。",
+        goals: ["记住所见事件"],
+        abilities: [],
+        relationships: [],
+        initialLocationId,
+        initialMemories: [],
+      }),
+    );
+  }
+  editJson(root, "world/village_gate.json", (location) => {
+    location.visibleCharacterIds = ["chief", "source_witness"];
+  });
+  editJson(root, "world/ancestral_hall.json", (location) => {
+    location.visibleCharacterIds = ["chief", "destination_witness"];
+  });
+}
+
 test("invalid action and model failure leave every authoritative table unchanged", async () => {
   const { story, db, run } = await fixture();
   const before = tableSnapshot(db);
@@ -503,6 +544,137 @@ test("move triggers a destination beat once and records source and destination w
   ).toEqual({ count: 1 });
 });
 
+test("beat movement gives the actor and both sides private causal memories", async () => {
+  const root = copiedFixture();
+  configureMovementWitnesses(root);
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [
+      {
+        id: "movement_beat",
+        file: "story/beats/movement_beat.json",
+        phaseId: "opening",
+        locationId: "ancestral_hall",
+        requiredFlags: [],
+      },
+    ];
+    index.events = [];
+    index.recoveryGoals = [];
+    index.endings = [];
+  });
+  writeFileSync(
+    join(root, "story/beats/movement_beat.json"),
+    JSON.stringify({
+      id: "movement_beat",
+      conditions: [],
+      effects: [
+        {
+          type: "move_character",
+          characterId: "chief",
+          locationId: "ancestral_hall",
+        },
+      ],
+      narrative: ["村长从村口走进祠堂。"],
+    }),
+  );
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "beat-movement-witnesses", story);
+  const awakened: string[] = [];
+
+  const result = await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "move",
+    action: { type: "move", to: "ancestral_hall" },
+    model: async <T>(request: ModelRequest<T>) => {
+      const input = request.input as { character: { id: string } };
+      awakened.push(input.character.id);
+      return { characterId: input.character.id } as T;
+    },
+  });
+  expect(
+    result.events.find(
+      (event) => event.type === "story.event" && event.eventId === "movement_beat",
+    ),
+  ).toMatchObject({ actorIds: ["chief"] });
+  expect(
+    db
+      .query(
+        "SELECT character_id, kind, location_id FROM memories WHERE run_id = ? AND event_id = ? ORDER BY character_id",
+      )
+      .all(run.id, `${run.id}:1:beat:movement_beat`),
+  ).toEqual([
+    { character_id: "chief", kind: "experienced", location_id: "ancestral_hall" },
+    { character_id: "destination_witness", kind: "witnessed", location_id: "ancestral_hall" },
+    { character_id: "source_witness", kind: "witnessed", location_id: "village_gate" },
+  ]);
+  expect(awakened).toContain("chief");
+});
+
+test("authored event movement preserves source and destination witnesses", async () => {
+  const root = copiedFixture();
+  configureMovementWitnesses(root);
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.events = [
+      {
+        id: "movement_event",
+        file: "story/events/movement_event.json",
+        phaseId: "opening",
+        locationId: "village_gate",
+        requiredFlags: [],
+        actorIds: ["chief"],
+        forced: true,
+        blockedGoalTags: [],
+      },
+    ];
+    index.recoveryGoals = [];
+    index.endings = [];
+  });
+  writeFileSync(
+    join(root, "story/events/movement_event.json"),
+    JSON.stringify({
+      id: "movement_event",
+      summary: "村长从村口转移到祠堂。",
+      actorIds: ["chief"],
+      conditions: [],
+      effects: [
+        {
+          type: "move_character",
+          characterId: "chief",
+          locationId: "ancestral_hall",
+        },
+      ],
+      narrative: ["村长穿过雾气走进祠堂。"],
+    }),
+  );
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "event-movement-witnesses", story);
+
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "wait",
+    action: { type: "wait" },
+    model: quietModel,
+  });
+
+  expect(
+    db
+      .query(
+        "SELECT character_id, kind, location_id FROM memories WHERE run_id = ? AND event_id = ? ORDER BY character_id",
+      )
+      .all(run.id, `${run.id}:1:story:movement_event`),
+  ).toEqual([
+    { character_id: "chief", kind: "experienced", location_id: "ancestral_hall" },
+    { character_id: "destination_witness", kind: "witnessed", location_id: "ancestral_hall" },
+    { character_id: "source_witness", kind: "witnessed", location_id: "village_gate" },
+  ]);
+});
+
 test("remote phone NPC receives only its own state, memories, and actual location", async () => {
   const { story, db, run } = await fixture();
   db.query(
@@ -840,6 +1012,194 @@ test("exact blocked-goal triggers release one recovery and then its alternate", 
       .filter((event) => event.type === "story.event")
       .map((event) => event.eventId),
   ).toContain("culprit_remains_bound");
+});
+
+test("a resolved recovery goal releases the next goal and then generic Director flow", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    const firstGoal = index.recoveryGoals[0];
+    const firstIds = new Set([
+      ...firstGoal.recoveryEventIds,
+      firstGoal.alternateEventId,
+    ]);
+    index.events = index.events
+      .filter((event: any) => firstIds.has(event.id))
+      .map((event: any) => ({
+        ...event,
+        locationId: "village_gate",
+        requiredFlags: [firstGoal.blockedWhenFlag],
+        forced: false,
+        blockedGoalTags: [firstGoal.goalId],
+        trigger: { type: "blocked_goal", goalId: firstGoal.goalId },
+      }));
+    index.events.push(
+      {
+        id: "second_recovery",
+        file: "story/events/second_recovery.json",
+        phaseId: "opening",
+        locationId: "village_gate",
+        requiredFlags: ["second_bound"],
+        actorIds: ["chief"],
+        forced: false,
+        blockedGoalTags: ["second_goal"],
+        trigger: { type: "blocked_goal", goalId: "second_goal" },
+      },
+      {
+        id: "second_alternate",
+        file: "story/events/second_alternate.json",
+        phaseId: "opening",
+        locationId: "village_gate",
+        requiredFlags: ["second_bound"],
+        actorIds: ["chief"],
+        forced: false,
+        blockedGoalTags: ["second_goal"],
+        trigger: { type: "blocked_goal", goalId: "second_goal" },
+      },
+      {
+        id: "second_recovery_b",
+        file: "story/events/second_recovery_b.json",
+        phaseId: "opening",
+        locationId: "village_gate",
+        requiredFlags: ["second_bound"],
+        actorIds: ["chief"],
+        forced: false,
+        blockedGoalTags: ["second_goal"],
+        trigger: { type: "blocked_goal", goalId: "second_goal" },
+      },
+      {
+        id: "resume_pressure",
+        file: "story/events/resume_pressure.json",
+        phaseId: "opening",
+        locationId: "village_gate",
+        requiredFlags: [],
+        actorIds: ["chief"],
+        forced: false,
+        blockedGoalTags: [],
+        trigger: { type: "stagnation", afterTurns: 1 },
+      },
+      {
+        id: "resume_pressure_b",
+        file: "story/events/resume_pressure_b.json",
+        phaseId: "opening",
+        locationId: "village_gate",
+        requiredFlags: [],
+        actorIds: ["chief"],
+        forced: false,
+        blockedGoalTags: [],
+        trigger: { type: "stagnation", afterTurns: 1 },
+      },
+    );
+    index.recoveryGoals.push({
+      goalId: "second_goal",
+      blockedWhenFlag: "second_bound",
+      blockedCharacterIds: ["chief"],
+      recoveryEventIds: ["second_recovery", "second_recovery_b"],
+      maxRecoveryAttempts: 1,
+      alternateEventId: "second_alternate",
+    });
+    index.beats = [];
+    index.endings = [];
+  });
+  for (const [id, effects] of [
+    [
+      "second_recovery",
+      [{ type: "set_flag", id: "second_attempted", value: true }],
+    ],
+    [
+      "second_alternate",
+      [{ type: "set_flag", id: "second_route", value: true }],
+    ],
+    [
+      "second_recovery_b",
+      [{ type: "set_flag", id: "second_attempted_b", value: true }],
+    ],
+    [
+      "resume_pressure",
+      [{ type: "set_flag", id: "generic_resumed", value: true }],
+    ],
+    [
+      "resume_pressure_b",
+      [{ type: "set_flag", id: "generic_resumed_b", value: true }],
+    ],
+  ] as const) {
+    writeFileSync(
+      join(root, `story/events/${id}.json`),
+      JSON.stringify({
+        id,
+        summary: id,
+        actorIds: ["chief"],
+        conditions:
+          id.startsWith("resume_pressure")
+            ? []
+            : [{ type: "flag", id: "second_bound", equals: true }],
+        effects,
+        narrative: [id],
+      }),
+    );
+  }
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "resolved-recovery", story);
+  db.query(
+    "UPDATE runs SET flags_json = '{\"culprit_bound\":true,\"second_bound\":true}' WHERE id = ?",
+  ).run(run.id);
+  for (const id of [
+    "power_cut_escape",
+    "accomplice_distraction",
+    "culprit_remains_bound",
+  ]) {
+    db.query(
+      "INSERT INTO discoveries (run_id, kind, discovery_id) VALUES (?, 'event', ?)",
+    ).run(run.id, id);
+  }
+  const directorTriggers: string[] = [];
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    if (request.purpose === "director") {
+      const input = request.input as {
+        trigger: string;
+        eligibleEvents: Array<{ id: string }>;
+      };
+      directorTriggers.push(input.trigger);
+      const eventId = input.trigger === "blocked_goal"
+        ? "second_recovery"
+        : "resume_pressure";
+      return {
+        eventIds: [eventId],
+        awakenCharacterIds: ["chief"],
+        reasonCode: input.trigger,
+      } as T;
+    }
+    const input = request.input as { character: { id: string } };
+    return { characterId: input.character.id } as T;
+  };
+
+  const eventIds: string[] = [];
+  for (const requestId of ["second-recovery", "second-alternate", "generic"]) {
+    const result = await runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId,
+      action: { type: "wait" },
+      model,
+    });
+    eventIds.push(
+      ...result.events
+        .filter((event) => event.type === "story.event")
+        .map((event) => event.eventId),
+    );
+  }
+
+  expect(eventIds).toEqual([
+    "second_recovery",
+    "second_alternate",
+    "resume_pressure",
+  ]);
+  expect(directorTriggers).toEqual(["blocked_goal", "stalled"]);
+  expect(loadRun(db, run.id).flags).toMatchObject({
+    second_route: true,
+    generic_resumed: true,
+  });
 });
 
 test("blocked-goal triggers require the active goal and never enter the generic forced path", async () => {
@@ -1428,6 +1788,10 @@ test("NPC speech is public while belief remains private to its owner", async () 
   expect(
     result.events.filter(({ type }) => type === "character.spoke"),
   ).toHaveLength(2);
+  expect(result.narrative).toContain("村长: chief speaks");
+  expect(result.narrative).toContain("林秋: lin_qiu speaks");
+  expect(result.narrative).not.toContain("chief: chief speaks");
+  expect(result.narrative).not.toContain("lin_qiu: lin_qiu speaks");
   expect(
     db
       .query(
@@ -1602,6 +1966,8 @@ test("only the phone target uses the phone speech channel while other awakened s
     { actorId: "chief", channel: "local" },
     { actorId: "lin_qiu", channel: "phone.call" },
   ]);
+  expect(result.narrative).toContain("村长: chief replies");
+  expect(result.narrative).toContain("林秋: lin_qiu replies");
   expect(
     db
       .query(
@@ -1954,13 +2320,38 @@ test("insufficient unseen recovery capacity takes the alternate, while repeatabl
   ).toEqual({ recovery_counts_json: '{"culprit_reaches_victim":2}' });
 });
 
-test("current direct perception and tagged owner memory survive a full initial-memory window", async () => {
+test("current perceptions and first-awakening memories do not consume the historical quota", async () => {
   const root = copiedFixture();
-  editJson(root, "world/village_gate.json", (location) => {
-    location.visibleCharacterIds = ["chief", "lin_qiu"];
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.endings = [];
+    index.recoveryGoals = [];
+    index.events = Array.from({ length: 21 }, (_, index) => ({
+      id: `forced_${index}`,
+      file: `story/events/forced_${index}.json`,
+      phaseId: "opening",
+      locationId: "village_gate",
+      requiredFlags: [],
+      actorIds: ["lin_qiu"],
+      forced: true,
+      blockedGoalTags: [],
+    }));
   });
+  for (let index = 0; index < 21; index += 1) {
+    writeFileSync(
+      join(root, `story/events/forced_${index}.json`),
+      JSON.stringify({
+        id: `forced_${index}`,
+        summary: `forced ${index}`,
+        actorIds: ["lin_qiu"],
+        conditions: [],
+        effects: [],
+        narrative: [`forced ${index}`],
+      }),
+    );
+  }
   editJson(root, "characters/lin_qiu.json", (character) => {
-    character.initialMemories = Array.from({ length: 20 }, (_, index) => ({
+    character.initialMemories = Array.from({ length: 25 }, (_, index) => ({
       summary: `initial-${index}`,
       importance: 90,
       credibility: 90,
@@ -1970,12 +2361,19 @@ test("current direct perception and tagged owner memory survive a full initial-m
   const story = await StoryRepository.open(root);
   const db = openDatabase(":memory:");
   const run = await getOrCreateRun(db, "memory-window", story);
-  const memoryId = crypto.randomUUID();
-  db.query(
-    "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility) VALUES (?, ?, 'lin_qiu', 'tagged', 'experienced', NULL, 0, 'ancestral_hall', 'owner-tagged-low', 1, 100)",
-  ).run(memoryId, run.id);
-  db.query("INSERT INTO memory_tags VALUES (?, 'lin_qiu')").run(memoryId);
-  const inputs: Record<string, any> = {};
+  const insert = db.query(
+    "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility) VALUES (?, ?, 'lin_qiu', ?, 'experienced', NULL, 0, 'ancestral_hall', ?, 1, 100)",
+  );
+  for (let index = 0; index < 25; index += 1) {
+    insert.run(
+      `older-memory-${index}`,
+      run.id,
+      `older-${index}`,
+      `older-${index}`,
+    );
+  }
+  const receivedIds: Record<string, string[]> = {};
+  let observedMetrics: any;
   await runTurn({
     db,
     story,
@@ -1983,15 +2381,32 @@ test("current direct perception and tagged owner memory survive a full initial-m
     requestId: "talk",
     action: { type: "talk", characterId: "lin_qiu", text: "direct words" },
     model: async <T>(request: ModelRequest<T>) => {
-      const npc = request.input as { character: { id: string }; memories: unknown[] };
-      inputs[npc.character.id] = npc;
+      const npc = request.input as {
+        character: { id: string };
+        memories: Array<{ id: string }>;
+      };
+      receivedIds[npc.character.id] = npc.memories.map(({ id }) => id);
       return { characterId: npc.character.id } as T;
     },
+    metricsSink: async (metrics) => {
+      observedMetrics = metrics;
+    },
   });
-  expect(JSON.stringify(inputs.lin_qiu.memories)).toContain("direct words");
-  expect(JSON.stringify(inputs.lin_qiu.memories)).toContain("owner-tagged-low");
-  expect(JSON.stringify(inputs.chief?.memories ?? [])).not.toContain(
-    "owner-tagged-low",
+  const ids = receivedIds.lin_qiu!;
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(ids).toContain(`${run.id}:1:root:memory:lin_qiu`);
+  expect(ids.filter((id) => id.includes(":1:story:forced_") && id.endsWith(":memory:lin_qiu"))).toHaveLength(21);
+  expect(ids.filter((id) => id.startsWith(`initial:${run.id}:lin_qiu:`))).toHaveLength(25);
+  expect(ids.filter((id) => id.startsWith("older-memory-"))).toHaveLength(20);
+  expect(ids).toHaveLength(67);
+  expect(observedMetrics.retrievedMemoryIdsByCharacter.lin_qiu).toEqual(ids);
+  expect(
+    observedMetrics.retrievedMemoryIdsByCharacter.lin_qiu.filter(
+      (id: string) => id.includes(":1:story:forced_"),
+    ),
+  ).toHaveLength(21);
+  expect(receivedIds.chief?.some((id) => id.startsWith("older-memory-"))).toBe(
+    false,
   );
   expect(
     db
@@ -2059,7 +2474,8 @@ test("remote speech stays private and phone message memory retains opaque text",
     text: "hidden chief reply",
     channel: "local",
   });
-  expect(result.narrative).toContain("lin_qiu: remote reply");
+  expect(result.narrative).toContain("林秋: remote reply");
+  expect(result.narrative).not.toContain("lin_qiu: remote reply");
   expect(result.narrative.join(" ")).not.toContain("hidden chief reply");
   expect(
     db
