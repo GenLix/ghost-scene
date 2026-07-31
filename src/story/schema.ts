@@ -18,7 +18,7 @@ export const RelationshipSchema = z
 
 export const ProtagonistSchema = z
   .object({
-    id: NonEmptyString,
+    id: z.literal("player"),
     name: NonEmptyString,
     background: NonEmptyString,
     abilities: z.array(NonEmptyString),

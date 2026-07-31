@@ -83,16 +83,23 @@ test("relationships reject unknown, duplicate, and self targets", async () => {
   ).toHaveLength(2);
 });
 
-test("protagonist stable ID cannot collide with an NPC ID", async () => {
+test("an NPC cannot occupy the reserved player identity", async () => {
   const root = copyFixture();
-  const manifestPath = join(root, "manifest.json");
-  const manifest = readJson(manifestPath);
-  manifest.protagonist.id = "chief";
-  writeJson(manifestPath, manifest);
+  const indexPath = join(root, "characters/index.json");
+  const index = readJson(indexPath);
+  index.characters[1].id = "player";
+  writeJson(indexPath, index);
 
-  expect((await validateStory(root)).map(({ code }) => code)).toContain(
-    "DUPLICATE_ID",
-  );
+  const characterPath = join(root, "characters/chief.json");
+  const character = readJson(characterPath);
+  character.id = "player";
+  writeJson(characterPath, character);
+
+  expect(
+    (await validateStory(root))
+      .filter(({ code }) => code === "DUPLICATE_ID")
+      .map(({ path }) => path),
+  ).toEqual(["manifest.json#protagonist/id"]);
 });
 
 test("aggregates and sorts an unreachable ending and missing asset", async () => {

@@ -27,6 +27,17 @@ test("story identities are authored and strict", async () => {
   });
 });
 
+test("opening a story rejects a renamed protagonist identity", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ghost-protagonist-id-"));
+  cpSync("stories/fixture", root, { recursive: true });
+  const manifestPath = join(root, "manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  manifest.protagonist.id = "hero";
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+
+  await expect(StoryRepository.open(root)).rejects.toThrow();
+});
+
 test("opening a story reads indexes but not character or location chunks", async () => {
   const story = await StoryRepository.open("stories/fixture");
   expect(story.readTrace()).toEqual([
