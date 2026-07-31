@@ -92,6 +92,41 @@ test("Harness rejects an APFS-compatible long-s path segment", async () => {
   );
 });
 
+test("Harness allows APFS-distinct Unicode segments that Bun can import", async () => {
+  const project = await makeProject(
+    [
+      `import fullwidth from "../ｓｃｒｉｐｔｓ/module";`,
+      `import dotless from "../scrıpts/module";`,
+      `if (fullwidth !== "fullwidth" || dotless !== "dotless") throw new Error();`,
+    ].join("\n"),
+  );
+  await Bun.write(
+    `${project}/ｓｃｒｉｐｔｓ/module.ts`,
+    `export default "fullwidth";\n`,
+  );
+  await Bun.write(
+    `${project}/scrıpts/module.ts`,
+    `export default "dotless";\n`,
+  );
+
+  expect(realpathSync(`${project}/ｓｃｒｉｐｔｓ`)).not.toBe(
+    realpathSync(`${project}/scripts`),
+  );
+  expect(realpathSync(`${project}/scrıpts`)).not.toBe(
+    realpathSync(`${project}/scripts`),
+  );
+  const imported = Bun.spawnSync(
+    [process.execPath, `${project}/src/entry.ts`],
+    { cwd: project },
+  );
+  expect(imported.exitCode).toBe(0);
+
+  const result = Bun.spawnSync(["bash", harness], { cwd: project });
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toBe("");
+  expect(result.stderr.toString()).toBe("");
+});
+
 test("Harness rejects a production source-file symlink without following it", async () => {
   const project = await makeProject("");
   await Bun.write(`${project}/outside.txt`, "not source code");
