@@ -1925,6 +1925,66 @@ test("phone history is strict, private, retained, read-only, and restart-scoped"
   expect(disabledPhone.history).toBeUndefined();
 });
 
+test("phone history never reuses one reply across consecutive actions", async () => {
+  const { db, handler } = await fixture();
+  const installationId = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+  commitTurn(db, initial.runId, "two-calls", 0, {
+    turn: 1,
+    narrative: [],
+    events: [
+      {
+        id: "call-1",
+        type: "phone.used",
+        actorId: "player",
+        action: "call",
+        target: "lin_qiu",
+      },
+      {
+        id: "call-2",
+        type: "phone.used",
+        actorId: "player",
+        action: "call",
+        target: "lin_qiu",
+      },
+      {
+        id: "reply-2",
+        type: "character.spoke",
+        actorId: "lin_qiu",
+        text: "ONLY_SECOND_REPLY",
+        channel: "phone.call",
+      },
+    ],
+  });
+
+  const phone = await json(
+    await handler(
+      new Request(`http://test/api/game/phone?runId=${initial.runId}`, {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+  expect(phone.history).toEqual([
+    {
+      turn: 1,
+      contactId: "lin_qiu",
+      action: "call",
+    },
+    {
+      turn: 1,
+      contactId: "lin_qiu",
+      action: "call",
+      reply: "ONLY_SECOND_REPLY",
+    },
+  ]);
+});
+
 test("phone projection rejects stale success and error results after any run identity change", async () => {
   {
     const { story, handler } = await fixture();

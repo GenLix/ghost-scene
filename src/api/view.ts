@@ -257,9 +257,15 @@ export async function toPhoneView({
           ) {
             return [];
           }
+          const nextPhoneActionIndex = result.events.findIndex(
+            (candidate, candidateIndex) =>
+              candidateIndex > eventIndex && candidate.type === "phone.used",
+          );
           const reply = result.events.find(
             (candidate, candidateIndex) =>
               candidateIndex > eventIndex &&
+              (nextPhoneActionIndex === -1 ||
+                candidateIndex < nextPhoneActionIndex) &&
               candidate.type === "character.spoke" &&
               candidate.actorId === event.target &&
               candidate.channel === `phone.${event.action}`,
