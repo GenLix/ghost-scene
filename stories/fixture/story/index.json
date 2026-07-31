@@ -128,6 +128,7 @@
     {
       "goalId": "culprit_reaches_victim",
       "blockedWhenFlag": "culprit_bound",
+      "blockedCharacterIds": ["chief"],
       "recoveryEventIds": ["power_cut_escape", "accomplice_distraction"],
       "maxRecoveryAttempts": 2,
       "alternateEventId": "culprit_remains_bound"

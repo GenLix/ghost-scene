@@ -428,10 +428,53 @@ test("rejects a blocked actor that alternates to its own beat", async () => {
   expect((await validateStory(root)).map(({ code }) => code)).toContain("SELF_ALTERNATE_BEAT");
 });
 
+test("requires every recovery goal to declare its blocked characters", async () => {
+  const root = copyFixture();
+  const storyPath = join(root, "story/index.json");
+  const story = readJson(storyPath);
+  delete story.recoveryGoals[0].blockedCharacterIds;
+  writeJson(storyPath, story);
+
+  expect((await validateStory(root)).map(({ code }) => code)).toContain("INVALID_INDEX");
+});
+
+test("bounds and deduplicates blocked characters in each recovery goal", async () => {
+  for (const blockedCharacterIds of [
+    [],
+    ["chief", "chief"],
+    Array.from({ length: 17 }, (_, index) => `npc_${index}`),
+  ]) {
+    const root = copyFixture();
+    const storyPath = join(root, "story/index.json");
+    const story = readJson(storyPath);
+    story.recoveryGoals[0].blockedCharacterIds = blockedCharacterIds;
+    writeJson(storyPath, story);
+
+    expect((await validateStory(root)).map(({ code }) => code)).toContain(
+      "INVALID_INDEX",
+    );
+  }
+});
+
+test("rejects an unknown blocked character at its stable index path", async () => {
+  const root = copyFixture();
+  const storyPath = join(root, "story/index.json");
+  const story = readJson(storyPath);
+  story.recoveryGoals[0].blockedCharacterIds = ["missing"];
+  writeJson(storyPath, story);
+
+  expect(
+    (await validateStory(root))
+      .filter(({ code }) => code === "UNKNOWN_CHARACTER")
+      .map(({ path }) => path),
+  ).toEqual(["story/index.json#recoveryGoals/0/blockedCharacterIds/0"]);
+});
+
 test("rejects malformed or conflicting recovery goal declarations", async () => {
   const valid = {
     goalId: "culprit_reaches_victim",
     blockedWhenFlag: "culprit_bound",
+    blockedCharacterIds: ["chief"],
     recoveryEventIds: ["power_cut_escape"],
     maxRecoveryAttempts: 1,
     alternateEventId: "culprit_remains_bound",
@@ -490,6 +533,7 @@ test("recovery events must consistently represent their blocked flag and goal", 
       {
         goalId,
         blockedWhenFlag,
+        blockedCharacterIds: ["chief"],
         recoveryEventIds: ["power_cut_escape"],
         maxRecoveryAttempts: 1,
         alternateEventId: "culprit_remains_bound",

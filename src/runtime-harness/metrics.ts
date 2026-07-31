@@ -1,6 +1,7 @@
 export interface TurnMetrics {
   affectedCharacterIds: string[];
   memoryIdsByCharacter: Record<string, string[]>;
+  retrievedMemoryIdsByCharacter: Record<string, string[]>;
   storyChunksRead: string[];
   modelCalls: Array<{
     purpose: "director" | "npc";

@@ -77,7 +77,7 @@ export interface NpcInput {
   state: CharacterState;
   memories: MemoryRecord[];
   location: LocationDefinition;
-  playerAction: PlayerAction;
+  playerAction?: PlayerAction;
   allowedActions: PlayerAction[];
 }
 
@@ -103,13 +103,20 @@ export async function decideNpc(
     throw new Error("NPC_INPUT_SCOPE_VIOLATION");
   }
 
+  const {
+    initialMemories: omittedInitialMemories,
+    ...character
+  } = input.character;
+  void omittedInitialMemories;
   const payload = {
     protagonist: input.protagonist,
-    character: input.character,
+    character,
     state: input.state,
     memories: input.memories,
     location: input.location,
-    playerAction: input.playerAction,
+    ...(input.playerAction === undefined
+      ? {}
+      : { playerAction: input.playerAction }),
     allowedActions: input.allowedActions,
   };
   const request: ModelRequest<NpcDecision> = {

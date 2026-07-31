@@ -690,6 +690,78 @@ test("blocked-goal recovery attempts advance across turns and use the alternate 
   ).toEqual({ recovery_counts_json: '{"culprit_reaches_victim":2}' });
 });
 
+test("an authored blocked character cannot move until its flag clears", async () => {
+  const root = copiedFixture();
+  configureSimpleRecovery(root);
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "blocked-character", story);
+  db.query("UPDATE runs SET flags_json = '{\"culprit_bound\":true}' WHERE id = ?").run(
+    run.id,
+  );
+  const before = tableSnapshot(db);
+  const movingChief: JsonModel = async <T>(request: ModelRequest<T>) =>
+    (request.purpose === "director"
+      ? {
+          eventIds: ["power_cut_escape"],
+          awakenCharacterIds: ["chief"],
+          reasonCode: "blocked_goal",
+        }
+      : {
+          characterId: (request.input as { character: { id: string } }).character.id,
+          ...((request.input as { character: { id: string } }).character.id === "chief"
+            ? { proposedAction: { type: "move", to: "ancestral_hall" } }
+            : {}),
+        }) as T;
+
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "blocked",
+      action: { type: "wait" },
+      model: movingChief,
+    }),
+  ).rejects.toThrow("NPC_ACTION_NOT_ALLOWED");
+  expect(tableSnapshot(db)).toEqual(before);
+
+  const recovery = await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "blocked",
+    action: { type: "wait" },
+    model: async <T>(request: ModelRequest<T>) =>
+      (request.purpose === "director"
+        ? {
+            eventIds: ["power_cut_escape"],
+            awakenCharacterIds: ["chief"],
+            reasonCode: "blocked_goal",
+          }
+        : {
+            characterId: (request.input as { character: { id: string } }).character.id,
+          }) as T,
+  });
+  expect(loadRun(db, run.id).characterLocations.chief).toBe("village_gate");
+  expect(
+    recovery.events.flatMap((event) =>
+      event.type === "story.event" ? [event.eventId] : [],
+    ),
+  ).toContain("power_cut_escape");
+
+  db.query("UPDATE runs SET flags_json = '{}' WHERE id = ?").run(run.id);
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "released",
+    action: { type: "wait" },
+    model: movingChief,
+  });
+  expect(loadRun(db, run.id).characterLocations.chief).toBe("ancestral_hall");
+});
+
 test("exact blocked-goal triggers release one recovery and then its alternate", async () => {
   const root = copiedFixture();
   configureSimpleRecovery(root);
@@ -1478,6 +1550,7 @@ test("direct conversation target experiences the exchange while a bystander witn
 
 test("only the phone target uses the phone speech channel while other awakened speech stays local", async () => {
   const { story, db, run } = await fixture();
+  const inputs: Record<string, Record<string, unknown>> = {};
   const result = await runTurn({
     db,
     story,
@@ -1488,7 +1561,9 @@ test("only the phone target uses the phone speech channel while other awakened s
       characterId: "lin_qiu",
     },
     model: async <T>(request: ModelRequest<T>) => {
-      const characterId = (request.input as { character: { id: string } }).character.id;
+      const input = request.input as Record<string, any>;
+      const characterId = input.character.id;
+      inputs[characterId] = input;
       return {
         characterId,
         speech: `${characterId} replies`,
@@ -1496,6 +1571,8 @@ test("only the phone target uses the phone speech channel while other awakened s
     },
   });
 
+  expect(Object.hasOwn(inputs.lin_qiu!, "playerAction")).toBe(true);
+  expect(Object.hasOwn(inputs.chief!, "playerAction")).toBe(false);
   expect(
     result.events
       .filter(({ type }) => type === "character.spoke")
@@ -1531,6 +1608,37 @@ test("only the phone target uses the phone speech channel while other awakened s
     { character_id: "chief", kind: "experienced" },
     { character_id: "lin_qiu", kind: "hearsay" },
   ]);
+});
+
+test("NPC location input reflects projected characters and item holders", async () => {
+  const { story, db, run } = await fixture();
+  const inputs: Record<string, any> = {};
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    const input = request.input as { character: { id: string }; location: unknown };
+    inputs[input.character.id] = input;
+    return { characterId: input.character.id } as T;
+  };
+
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "project-characters",
+    action: { type: "move", to: "ancestral_hall" },
+    model,
+  });
+  expect(inputs.lin_qiu.location.visibleCharacterIds).toEqual(["lin_qiu"]);
+  expect(inputs.chief.location.visibleCharacterIds).toEqual(["chief"]);
+
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "project-items",
+    action: { type: "take", itemId: "rope" },
+    model,
+  });
+  expect(inputs.chief.location.itemIds).toEqual(["evidence"]);
 });
 
 test("NPC movement is resolved in stable actor order and committed with perceptions", async () => {
@@ -1881,17 +1989,26 @@ test("remote speech stays private and phone message memory retains opaque text",
   editJson(root, "story/index.json", (index) => {
     index.beats = [];
     index.endings = [];
+    for (const event of index.events) {
+      if (event.trigger?.type === "random") event.actorIds = ["chief"];
+    }
   });
+  for (const id of ["mist_bell", "crow_shadow"]) {
+    editJson(root, `story/events/${id}.json`, (event) => {
+      event.actorIds = ["chief"];
+    });
+  }
   editJson(root, "world/ancestral_hall.json", (location) => {
     location.visibleCharacterIds = ["lin_qiu", "chief"];
   });
   const story = await StoryRepository.open(root);
   const db = openDatabase(":memory:");
   const run = await getOrCreateRun(db, "remote-private", story);
+  const inputs: Record<string, Record<string, unknown>> = {};
   db.query("UPDATE characters SET location_id = 'ancestral_hall' WHERE run_id = ?").run(
     run.id,
   );
-  await runTurn({
+  const result = await runTurn({
     db,
     story,
     runId: run.id,
@@ -1901,18 +2018,41 @@ test("remote speech stays private and phone message memory retains opaque text",
       characterId: "lin_qiu",
       text: "opaque remote message",
     },
-    model: async <T>(request: ModelRequest<T>) => ({
-      characterId: (request.input as { character: { id: string } }).character.id,
-      speech: "remote reply",
-    }) as T,
+    model: async <T>(request: ModelRequest<T>) => {
+      const input = request.input as Record<string, any>;
+      const characterId = input.character.id;
+      inputs[characterId] = input;
+      return {
+        characterId,
+        speech:
+          characterId === "chief"
+            ? "hidden chief reply"
+            : "remote reply",
+      } as T;
+    },
   });
+  expect(Object.hasOwn(inputs.lin_qiu!, "playerAction")).toBe(true);
+  expect(Object.hasOwn(inputs.chief!, "playerAction")).toBe(false);
+  expect(JSON.stringify(inputs.chief)).not.toContain("opaque remote message");
+  expect(result.events).toContainEqual({
+    id: `${run.id}:1:speech:chief`,
+    type: "character.spoke",
+    actorId: "chief",
+    text: "hidden chief reply",
+    channel: "local",
+  });
+  expect(result.narrative).toContain("lin_qiu: remote reply");
+  expect(result.narrative.join(" ")).not.toContain("hidden chief reply");
   expect(
     db
       .query(
-        "SELECT character_id FROM memories WHERE run_id = ? AND event_id LIKE '%:speech:%' ORDER BY character_id",
+        "SELECT character_id FROM memories WHERE run_id = ? AND event_id = ? ORDER BY character_id",
       )
-      .all(run.id),
-  ).toEqual([{ character_id: "lin_qiu" }]);
+      .all(run.id, `${run.id}:1:speech:chief`),
+  ).toEqual([
+    { character_id: "chief" },
+    { character_id: "lin_qiu" },
+  ]);
   expect(
     db
       .query<{ summary: string }, [string]>(

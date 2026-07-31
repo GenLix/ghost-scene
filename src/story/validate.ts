@@ -621,6 +621,15 @@ function validateReferences(input: {
 
   for (const [goalIndex, goal] of (storyIndex?.recoveryGoals ?? []).entries()) {
     const goalPath = `story/index.json#recoveryGoals/${goalIndex}`;
+    goal.blockedCharacterIds.forEach((characterId, index) =>
+      reference(
+        characterIds,
+        characterId,
+        "UNKNOWN_CHARACTER",
+        `${goalPath}/blockedCharacterIds/${index}`,
+        add,
+      ),
+    );
     for (const [eventIndex, eventId] of [
       ...goal.recoveryEventIds,
       goal.alternateEventId,

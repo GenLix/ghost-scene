@@ -86,6 +86,11 @@ function measuredModel(
   markResponse: () => void,
 ): JsonModel {
   return async <T>(request: ModelRequest<T>): Promise<T> => {
+    if (characterId !== undefined) {
+      metrics.retrievedMemoryIdsByCharacter[characterId] = (
+        request.input as { memories: MemoryRecord[] }
+      ).memories.map(({ id }) => id);
+    }
     const started = performance.now();
     const inputBytes = new TextEncoder().encode(
       JSON.stringify(request.input),
@@ -977,6 +982,19 @@ async function loadNpc(
     (memory) => memory.characterId === characterId,
   );
   const location = await story.loadLocation(locationId);
+  const perceivedLocation = {
+    ...location,
+    visibleCharacterIds: location.visibleCharacterIds.filter(
+      (id) => world.run.characterLocations[id] === locationId,
+    ),
+    itemIds: Object.entries(world.run.itemHolders)
+      .filter(
+        ([, holder]) =>
+          holder.type === "location" && holder.id === locationId,
+      )
+      .map(([itemId]) => itemId)
+      .sort(compareIds),
+  };
   const olderMemories = [
     ...retrieveMemories(db, {
       runId: world.run.id,
@@ -999,15 +1017,21 @@ async function loadNpc(
   return {
     definition,
     state: loadedState.state,
-    location,
+    location: perceivedLocation,
     memories,
     initialMemories: initialization.memories,
     needsInitialization: !initialization.initialized,
     allowedActions: [
       { type: "wait" },
-      ...[...location.exits]
-        .sort(compareIds)
-        .map((to) => ({ type: "move" as const, to })),
+      ...(story.storyIndex.recoveryGoals.some(
+        (goal) =>
+          world.run.flags[goal.blockedWhenFlag] === true &&
+          goal.blockedCharacterIds.includes(characterId),
+      )
+        ? []
+        : [...location.exits]
+            .sort(compareIds)
+            .map((to) => ({ type: "move" as const, to }))),
     ],
   };
 }
@@ -1222,7 +1246,13 @@ async function executeTurnCore(
     state: npc.state,
     memories: npc.memories,
     location: npc.location,
-    playerAction: action,
+    ...(stagedPerceptions.some(
+      (memory) =>
+        memory.characterId === npc.definition.id &&
+        memory.eventId === events[0]!.id,
+    )
+      ? { playerAction: action }
+      : {}),
     allowedActions: npc.allowedActions,
   });
   let decisions: Array<Awaited<ReturnType<typeof decideNpc>>>;
@@ -1282,6 +1312,17 @@ async function executeTurnCore(
       ),
     );
   }
+  const playerVisibleCharacterIds = new Set(
+    decisions.some(({ speech }) => speech !== undefined)
+      ? (
+          await visibleWitnesses(
+            input.story,
+            world.run,
+            world.run.currentLocationId,
+          )
+        ).map(({ characterId }) => characterId)
+      : [],
+  );
   for (const decision of decisions) {
     if (decision.speech) {
       const isPhoneTarget =
@@ -1302,7 +1343,12 @@ async function executeTurnCore(
         channel,
       };
       events.push(event);
-      narrative.push(`${decision.characterId}: ${decision.speech}`);
+      if (
+        isPhoneTarget ||
+        playerVisibleCharacterIds.has(decision.characterId)
+      ) {
+        narrative.push(`${decision.characterId}: ${decision.speech}`);
+      }
       stagedMemories.push(
         ...stagePerceptions(
           run.turn + 1,
@@ -1417,6 +1463,7 @@ async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
   const metrics: TurnMetrics = {
     affectedCharacterIds: [],
     memoryIdsByCharacter: {},
+    retrievedMemoryIdsByCharacter: {},
     storyChunksRead: [],
     modelCalls: [],
     rejectedProposals: [],

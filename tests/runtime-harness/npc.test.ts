@@ -163,6 +163,38 @@ test("NPC request contains exactly one character slice and keeps player text opa
   expect(serialized).not.toContain("candidateBeatIds");
 });
 
+test("NPC payload omits an unperceived player action and profile initial memories", async () => {
+  const requests: ModelRequest<unknown>[] = [];
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    requests.push(request);
+    return { characterId: "lin_qiu" } as T;
+  };
+  const base = npcInput();
+  const input = npcInput({
+    character: {
+      ...base.character,
+      initialMemories: [
+        {
+          summary: "profile-only-secret",
+          importance: 100,
+          credibility: 100,
+          tags: ["private"],
+        },
+      ],
+    },
+  });
+  delete input.playerAction;
+  await decideNpc(input, model);
+
+  const payload = requests[0]!.input as Record<string, unknown>;
+  expect(Object.hasOwn(payload, "playerAction")).toBe(false);
+  expect(
+    Object.hasOwn(payload.character as object, "initialMemories"),
+  ).toBe(false);
+  expect(JSON.stringify(payload)).toContain("lin-qiu-memory");
+  expect(JSON.stringify(payload)).not.toContain("profile-only-secret");
+});
+
 test("NPC decisions reject identity changes, unknown thought fields, and disallowed actions", async () => {
   const modelReturning = (value: unknown): JsonModel =>
     async <T>() => value as T;

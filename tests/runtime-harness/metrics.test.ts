@@ -59,6 +59,7 @@ test("successful turn reports lazy reads, measured model calls, and committed so
   const db = openDatabase(":memory:");
   const run = await getOrCreateRun(db, "metrics-success", story, 3);
   const observed: TurnMetrics[] = [];
+  const suppliedMemoryIds: Record<string, string[]> = {};
 
   const result = await runTurn({
     db,
@@ -66,7 +67,19 @@ test("successful turn reports lazy reads, measured model calls, and committed so
     runId: run.id,
     requestId: "move",
     action: { type: "move", to: "ancestral_hall" },
-    model: quietModel,
+    model: async <T>(request: ModelRequest<T>) => {
+      const input = request.input as {
+        character: { id: string };
+        memories: Array<{ id: string; characterId: string }>;
+      };
+      suppliedMemoryIds[input.character.id] = input.memories.map(({ id }) => id);
+      expect(
+        input.memories.every(
+          ({ characterId }) => characterId === input.character.id,
+        ),
+      ).toBe(true);
+      return { characterId: input.character.id } as T;
+    },
     metricsSink: (metrics) => {
       observed.push(metrics);
     },
@@ -98,6 +111,12 @@ test("successful turn reports lazy reads, measured model calls, and committed so
     ),
   ).toBe(true);
   expect(metrics.totalDurationMs).toBeGreaterThanOrEqual(0);
+  expect(metrics.retrievedMemoryIdsByCharacter).toEqual(suppliedMemoryIds);
+  expect(
+    metrics.retrievedMemoryIdsByCharacter.lin_qiu?.some((id) =>
+      metrics.retrievedMemoryIdsByCharacter.chief?.includes(id),
+    ),
+  ).toBe(false);
   const flattenedMemoryIds = Object.values(metrics.memoryIdsByCharacter).flat();
   expect(new Set(flattenedMemoryIds).size).toBe(flattenedMemoryIds.length);
   for (const [characterId, memoryIds] of Object.entries(

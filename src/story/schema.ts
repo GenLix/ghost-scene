@@ -288,6 +288,10 @@ const RecoveryGoalIndexEntrySchema = z
   .object({
     goalId: NonEmptyString,
     blockedWhenFlag: NonEmptyString,
+    blockedCharacterIds: z
+      .array(DirectorId)
+      .min(1)
+      .max(MAX_EVENT_ACTOR_IDS),
     recoveryEventIds: z
       .array(DirectorId)
       .min(1)
@@ -296,7 +300,14 @@ const RecoveryGoalIndexEntrySchema = z
     alternateEventId: DirectorId,
   })
   .strict()
-  .superRefine(({ recoveryEventIds, alternateEventId }, context) => {
+  .superRefine(({ blockedCharacterIds, recoveryEventIds, alternateEventId }, context) => {
+    if (new Set(blockedCharacterIds).size !== blockedCharacterIds.length) {
+      context.addIssue({
+        code: "custom",
+        message: "blocked character IDs must be unique",
+        path: ["blockedCharacterIds"],
+      });
+    }
     if (new Set(recoveryEventIds).size !== recoveryEventIds.length) {
       context.addIssue({
         code: "custom",
