@@ -254,7 +254,26 @@ function turn(
   return new Request("http://test/api/game/turn", {
     method: "POST",
     headers: headers(installationId),
-    body: JSON.stringify({ runId, requestId, action, ...extra }),
+    body: JSON.stringify({
+      runId,
+      requestId,
+      expectedTurn: extra.expectedTurn ?? 0,
+      action,
+      ...extra,
+    }),
+  });
+}
+
+function restartRequest(
+  installationId: string,
+  request:
+    | { mode: "current"; expectedRunId: string }
+    | { mode: "upgrade" },
+): Request {
+  return new Request("http://test/api/game/restart", {
+    method: "POST",
+    headers: headers(installationId),
+    body: JSON.stringify(request),
   });
 }
 
@@ -347,22 +366,28 @@ test("strict game boundaries reject bad identities, JSON, actions, and extra fie
   expect(await json(invalidJson)).toEqual({ error: "INVALID_JSON" });
 
   for (const body of [
-    { runId, requestId: "bad", action: { type: "wait" } },
-    { runId: "bad", requestId: crypto.randomUUID(), action: { type: "wait" } },
-    { requestId: crypto.randomUUID(), action: { type: "wait" } },
-    { runId, requestId: crypto.randomUUID(), action: { type: "dance" } },
+    { runId, requestId: "bad", expectedTurn: 0, action: { type: "wait" } },
+    { runId: "bad", requestId: crypto.randomUUID(), expectedTurn: 0, action: { type: "wait" } },
+    { requestId: crypto.randomUUID(), expectedTurn: 0, action: { type: "wait" } },
+    { runId, requestId: crypto.randomUUID(), expectedTurn: 0, action: { type: "dance" } },
     {
       runId,
       requestId: crypto.randomUUID(),
+      expectedTurn: 0,
       action: { type: "move", to: "x".repeat(129) },
     },
     {
       runId,
       requestId: crypto.randomUUID(),
+      expectedTurn: 0,
       action: { type: "move", to: " padded" },
     },
-    { runId, requestId: crypto.randomUUID(), action: { type: "wait", extra: true } },
-    { runId, requestId: crypto.randomUUID(), action: { type: "wait" }, extra: true },
+    { runId, requestId: crypto.randomUUID(), expectedTurn: 0, action: { type: "wait", extra: true } },
+    { runId, requestId: crypto.randomUUID(), expectedTurn: 0, action: { type: "wait" }, extra: true },
+    { runId, requestId: crypto.randomUUID(), action: { type: "wait" } },
+    { runId, requestId: crypto.randomUUID(), expectedTurn: -1, action: { type: "wait" } },
+    { runId, requestId: crypto.randomUUID(), expectedTurn: 0.5, action: { type: "wait" } },
+    { runId, requestId: crypto.randomUUID(), expectedTurn: "0", action: { type: "wait" } },
   ]) {
     const response = await handler(
       new Request("http://test/api/game/turn", {
@@ -432,9 +457,9 @@ test("new-run admission is global, includes restart, and rolls after one minute"
   );
   const restarted = await json(
     await handler(
-      new Request("http://test/api/game/restart", {
-        method: "POST",
-        headers: { "x-installation-id": firstInstallation },
+      restartRequest(firstInstallation, {
+        mode: "current",
+        expectedRunId: first.runId,
       }),
     ),
   );
@@ -454,9 +479,9 @@ test("new-run admission is global, includes restart, and rolls after one minute"
       .get(secondInstallation),
   ).toBeNull();
   const rejectedRestart = await handler(
-    new Request("http://test/api/game/restart", {
-      method: "POST",
-      headers: { "x-installation-id": firstInstallation },
+    restartRequest(firstInstallation, {
+      mode: "current",
+      expectedRunId: restarted.runId,
     }),
   );
   expect(rejectedRestart.status).toBe(429);
@@ -513,22 +538,34 @@ test("deterministic turns do not consume model admission", async () => {
   expect(modelCalls).toBe(0);
 
   const firstModelTurn = await handler(
-    turn(installation, view.runId, crypto.randomUUID(), {
-      type: "talk",
-      characterId: "chief",
-      text: "开门",
-    }),
+    turn(
+      installation,
+      view.runId,
+      crypto.randomUUID(),
+      {
+        type: "talk",
+        characterId: "chief",
+        text: "开门",
+      },
+      { expectedTurn: 1 },
+    ),
   );
   expect(firstModelTurn.status).toBe(200);
   expect(modelCalls).toBeGreaterThan(0);
   const callsAfterAdmission = modelCalls;
 
   const rejected = await handler(
-    turn(installation, view.runId, crypto.randomUUID(), {
-      type: "talk",
-      characterId: "chief",
-      text: "再说一次",
-    }),
+    turn(
+      installation,
+      view.runId,
+      crypto.randomUUID(),
+      {
+        type: "talk",
+        characterId: "chief",
+        text: "再说一次",
+      },
+      { expectedTurn: 2 },
+    ),
   );
   expect(rejected.status).toBe(429);
   expect(modelCalls).toBe(callsAfterAdmission);
@@ -774,11 +811,17 @@ test("committed retries are admission-free while unique turns use the rolling wi
 
   const nextRequestId = crypto.randomUUID();
   const makeNext = () =>
-    turn(installation, view.runId, nextRequestId, {
-      type: "talk",
-      characterId: "chief",
-      text: "下一封信",
-    });
+    turn(
+      installation,
+      view.runId,
+      nextRequestId,
+      {
+        type: "talk",
+        characterId: "chief",
+        text: "下一封信",
+      },
+      { expectedTurn: 1 },
+    );
   const rejected = await handler(makeNext());
   expect(rejected.status).toBe(429);
   expect(await json(rejected)).toEqual({ error: "RATE_LIMITED" });
@@ -816,6 +859,7 @@ test("turn requires JSON media type before creating a run or calling the model",
         JSON.stringify({
           runId,
           requestId: crypto.randomUUID(),
+          expectedTurn: 0,
           action: { type: "wait" },
         }),
       ),
@@ -992,11 +1036,19 @@ test("GET creates and reuses one run and returns only a whitelist game view", as
   const firstText = await first.text();
   const firstView = JSON.parse(firstText);
   const secondView = await json(await handler(request()));
+  const normalizedView = structuredClone(firstView);
+  normalizedView.scene.image = new URL(
+    normalizedView.scene.image,
+    "http://test",
+  ).pathname;
+  for (const character of normalizedView.presentCharacters) {
+    character.image = new URL(character.image, "http://test").pathname;
+  }
 
   expect(first.status).toBe(200);
   expect(secondView.runId).toBe(firstView.runId);
   expect(tableCount(db, "runs")).toBe(1);
-  expect(firstView).toEqual({
+  expect(normalizedView).toEqual({
     runId: firstView.runId,
     story: { id: "fixture", title: "雾村" },
     turn: 0,
@@ -1033,8 +1085,6 @@ test("GET creates and reuses one run and returns only a whitelist game view", as
   });
   for (const secret of [
     "installationId",
-    "storyId",
-    "storyVersion",
     "phaseId",
     "flags",
     "characterLocations",
@@ -1078,7 +1128,11 @@ test("game projection exposes portraits only for dynamically visible characters"
   const response = await handler(request());
   const text = await response.text();
   expect(response.status).toBe(200);
-  expect(JSON.parse(text).presentCharacters).toEqual([
+  const presentCharacters = JSON.parse(text).presentCharacters;
+  for (const character of presentCharacters) {
+    character.image = new URL(character.image, "http://test").pathname;
+  }
+  expect(presentCharacters).toEqual([
     {
       id: "lin_qiu",
       name: "林秋",
@@ -1191,7 +1245,7 @@ test("turn returns a fresh view, is idempotent under concurrency, and never retu
   expect(leftView.turn).toBe(1);
   expect(leftView.ending).toBeUndefined();
   expect(leftView.scene.id).toBe("ancestral_hall");
-  expect(leftView.confirmedMap.image).toBe(
+  expect(new URL(leftView.confirmedMap.image, "http://test").pathname).toBe(
     "/api/story/assets/village-map.svg",
   );
   expect(leftView.narrative).toEqual([
@@ -1228,9 +1282,12 @@ test("story images come only from the latest committed turn", async () => {
       }),
     ),
   );
-  expect(illustrated.storyImages).toEqual([
+  expect(illustrated.storyImages).toHaveLength(1);
+  expect(
+    new URL(illustrated.storyImages[0].image, "http://test").pathname,
+  ).toBe("/api/story/assets/truth-revealed.svg");
+  expect(illustrated.storyImages.map(({ alt }: { alt: string }) => ({ alt }))).toEqual([
     {
-      image: "/api/story/assets/truth-revealed.svg",
       alt: "你推开祠堂木门，村长紧跟进来，长明灯将两人的影子拉得很长。",
     },
   ]);
@@ -1238,9 +1295,13 @@ test("story images come only from the latest committed turn", async () => {
 
   const next = await json(
     await handler(
-      turn(installationId, initial.runId, crypto.randomUUID(), {
-        type: "wait",
-      }),
+      turn(
+        installationId,
+        initial.runId,
+        crypto.randomUUID(),
+        { type: "wait" },
+        { expectedTurn: 1 },
+      ),
     ),
   );
   expect(next.turn).toBe(2);
@@ -1292,7 +1353,13 @@ test("a turn projection conflicts when the same run advances again before its vi
   await delayed.entered;
 
   const second = await handler(
-    turn(installation, initial.runId, crypto.randomUUID(), { type: "wait" }),
+    turn(
+      installation,
+      initial.runId,
+      crypto.randomUUID(),
+      { type: "wait" },
+      { expectedTurn: 1 },
+    ),
   );
   expect(second.status).toBe(200);
   expect(loadCurrentRun(db)).toEqual({ id: initial.runId, turn: 2 });
@@ -1324,9 +1391,9 @@ test("a committed turn projection conflicts when restart replaces its run before
 
   const restarted = await json(
     await handler(
-      new Request("http://test/api/game/restart", {
-        method: "POST",
-        headers: { "x-installation-id": installation },
+      restartRequest(installation, {
+        mode: "current",
+        expectedRunId: initial.runId,
       }),
     ),
   );
@@ -1354,9 +1421,9 @@ test("a restart projection conflicts when its replacement run advances before th
     () => loadCurrentRun(db).id !== initial.runId,
   );
   const restarting = handler(
-    new Request("http://test/api/game/restart", {
-      method: "POST",
-      headers: { "x-installation-id": installation },
+    restartRequest(installation, {
+      mode: "current",
+      expectedRunId: initial.runId,
     }),
   );
   await delayed.entered;
@@ -1390,9 +1457,9 @@ test("the first of two concurrent restarts cannot return its deleted replacement
     () => loadCurrentRun(db).id !== initial.runId,
   );
   const firstRestart = handler(
-    new Request("http://test/api/game/restart", {
-      method: "POST",
-      headers: { "x-installation-id": installation },
+    restartRequest(installation, {
+      mode: "current",
+      expectedRunId: initial.runId,
     }),
   );
   await delayed.entered;
@@ -1400,9 +1467,9 @@ test("the first of two concurrent restarts cannot return its deleted replacement
 
   const secondRestart = await json(
     await handler(
-      new Request("http://test/api/game/restart", {
-        method: "POST",
-        headers: { "x-installation-id": installation },
+      restartRequest(installation, {
+        mode: "current",
+        expectedRunId: firstReplacement.id,
       }),
     ),
   );
@@ -1453,9 +1520,9 @@ test("a run deleted while its model is pending becomes a public conflict", async
 
   const restarted = await json(
     await handler(
-      new Request("http://test/api/game/restart", {
-        method: "POST",
-        headers: { "x-installation-id": installation },
+      restartRequest(installation, {
+        mode: "current",
+        expectedRunId: initial.runId,
       }),
     ),
   );
@@ -1560,7 +1627,7 @@ test("model failure leaves the prior game view authoritative and hides provider 
   expect(tableCount(db, "turn_requests")).toBe(0);
 });
 
-test("restart rejects any body, replaces all server game state, and accepts no notebook data", async () => {
+test("restart accepts only authority JSON, replaces all server game state, and accepts no notebook data", async () => {
   const { db, handler } = await fixture();
   const installationId = crypto.randomUUID();
   const initial = await json(
@@ -1583,15 +1650,15 @@ test("restart rejects any body, replaces all server game state, and accepts no n
     }),
   );
   expect(rejected.status).toBe(400);
-  expect(await json(rejected)).toEqual({ error: "RESTART_BODY_NOT_ALLOWED" });
+  expect(await json(rejected)).toEqual({ error: "INVALID_REQUEST" });
   expect(db.query<{ turn: number }, []>("SELECT turn FROM runs").get()).toEqual({
     turn: 1,
   });
 
   const restartedResponse = await handler(
-    new Request("http://test/api/game/restart", {
-      method: "POST",
-      headers: { "x-installation-id": installationId },
+    restartRequest(installationId, {
+      mode: "current",
+      expectedRunId: oldView.runId,
     }),
   );
   const restartedText = await restartedResponse.text();
@@ -1630,14 +1697,15 @@ test("a delayed envelope from before restart cannot advance the replacement run"
     body: JSON.stringify({
       runId: oldView.runId,
       requestId: crypto.randomUUID(),
+      expectedTurn: oldView.turn,
       action: { type: "wait" },
     }),
   });
   const restarted = await json(
     await handler(
-      new Request("http://test/api/game/restart", {
-        method: "POST",
-        headers: { "x-installation-id": installationId },
+      restartRequest(installationId, {
+        mode: "current",
+        expectedRunId: oldView.runId,
       }),
     ),
   );
@@ -2050,9 +2118,9 @@ test("phone history is strict, private, retained, read-only, and restart-scoped"
 
   const restarted = await json(
     await handler(
-      new Request("http://test/api/game/restart", {
-        method: "POST",
-        headers: { "x-installation-id": installationId },
+      restartRequest(installationId, {
+        mode: "current",
+        expectedRunId: initial.runId,
       }),
     ),
   );
@@ -2200,9 +2268,9 @@ test("phone projection rejects stale success and error results after any run ide
     );
     await delayed.entered;
     await handler(
-      new Request("http://test/api/game/restart", {
-        method: "POST",
-        headers: { "x-installation-id": installationId },
+      restartRequest(installationId, {
+        mode: "current",
+        expectedRunId: initial.runId,
       }),
     );
     delayed.release();
@@ -2250,9 +2318,9 @@ test("phone projection rejects stale, malformed, unauthenticated, and disabled r
   );
   const restarted = await json(
     await enabled.handler(
-      new Request("http://test/api/game/restart", {
-        method: "POST",
-        headers: { "x-installation-id": installationId },
+      restartRequest(installationId, {
+        mode: "current",
+        expectedRunId: first.runId,
       }),
     ),
   );
@@ -2384,9 +2452,11 @@ test("asset route serves only allowlisted assets and normalizes every failure to
       }),
     ),
   );
-  expect(view.scene.image).toBe("/api/story/assets/village-gate.svg");
+  expect(new URL(view.scene.image, "http://test").pathname).toBe(
+    "/api/story/assets/village-gate.svg",
+  );
   const asset = await handler(
-    new Request("http://test/api/story/assets/village-gate.svg"),
+    new Request(new URL(view.scene.image, "http://test")),
   );
   expect(asset.status).toBe(200);
   expect(asset.headers.get("content-type")).toContain("image/svg+xml");
@@ -2420,9 +2490,15 @@ test("asset route hides an allowlisted file behind an external assets symlink", 
   rmSync(join(root, "assets"), { recursive: true });
   symlinkSync(externalAssets, join(root, "assets"), "dir");
   const { handler } = await fixture(root);
-
+  const view = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": crypto.randomUUID() },
+      }),
+    ),
+  );
   const response = await handler(
-    new Request("http://test/api/story/assets/village-gate.svg"),
+    new Request(new URL(view.scene.image, "http://test")),
   );
   const text = await response.text();
   expect(response.status).toBe(404);
@@ -2443,8 +2519,15 @@ test("asset response keeps validated bytes when assets retarget before body cons
     "<svg>external-after-response</svg>",
   );
   const { handler } = await fixture(root);
+  const view = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": crypto.randomUUID() },
+      }),
+    ),
+  );
   const response = await handler(
-    new Request("http://test/api/story/assets/village-gate.svg"),
+    new Request(new URL(view.scene.image, "http://test")),
   );
 
   rmSync(join(root, "assets"), { recursive: true });
@@ -2454,4 +2537,230 @@ test("asset response keeps validated bytes when assets retarget before body cons
   expect(response.status).toBe(200);
   expect(text).toContain("雾村村口");
   expect(text).not.toContain("external-after-response");
+});
+
+test("only signed run-scoped projected asset capabilities can read authored bytes", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/beats/opening.json", (beat) => {
+    beat.image = "assets/truth-revealed.svg";
+  });
+  const { db, handler, story } = await fixture(root);
+  const installationId = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+
+  for (const guessed of ["village-map.svg", "truth-revealed.svg"]) {
+    const attempt = await story.captureReads(() =>
+      handler(new Request(`http://test/api/story/assets/${guessed}`)),
+    );
+    expect(attempt.value.status).toBe(404);
+    expect(await json(attempt.value)).toEqual({ error: "NOT_FOUND" });
+    expect(attempt.reads.filter((path) => path.startsWith("assets/"))).toEqual(
+      [],
+    );
+  }
+
+  const initialUrls = [
+    initial.scene.image,
+    initial.presentCharacters.find(({ id }: { id: string }) => id === "chief")
+      ?.image,
+  ];
+  for (const projected of initialUrls) {
+    expect(projected).toBeString();
+    const url = new URL(projected, "http://test");
+    expect([...url.searchParams.keys()].sort()).toEqual([
+      "runId",
+      "signature",
+      "storyId",
+      "storyVersion",
+      "turn",
+    ]);
+    expect((await handler(new Request(url))).status).toBe(200);
+  }
+  const otherHandler = createHandler({ db, story, model: scriptedModel });
+  expect(
+    (
+      await otherHandler(
+        new Request(new URL(initial.scene.image, "http://test")),
+      )
+    ).status,
+  ).toBe(404);
+
+  const movedResponse = await handler(
+    turn(
+      installationId,
+      initial.runId,
+      crypto.randomUUID(),
+      { type: "move", to: "ancestral_hall" },
+      { expectedTurn: 0 },
+    ),
+  );
+  expect(movedResponse.status).toBe(200);
+  const moved = await json(movedResponse);
+  expect(
+    (
+      await handler(
+        new Request(new URL(initial.scene.image, "http://test")),
+      )
+    ).status,
+  ).toBe(200);
+  for (const projected of [
+    moved.scene.image,
+    moved.confirmedMap.image,
+    moved.storyImages?.[0]?.image,
+  ]) {
+    expect(projected).toBeString();
+    expect(
+      (await handler(new Request(new URL(projected, "http://test")))).status,
+    ).toBe(200);
+  }
+
+  const sceneUrl = new URL(moved.scene.image, "http://test");
+  const tamperedPath = new URL(sceneUrl);
+  tamperedPath.pathname = "/api/story/assets/chief.svg";
+  const tamperedSignature = new URL(sceneUrl);
+  tamperedSignature.searchParams.set(
+    "signature",
+    `${tamperedSignature.searchParams.get("signature")}x`,
+  );
+  const missingField = new URL(sceneUrl);
+  missingField.searchParams.delete("turn");
+  const extraField = new URL(sceneUrl);
+  extraField.searchParams.set("extra", "1");
+  const duplicateField = new URL(sceneUrl);
+  duplicateField.searchParams.append(
+    "signature",
+    duplicateField.searchParams.get("signature")!,
+  );
+  const malformedTurn = new URL(sceneUrl);
+  malformedTurn.searchParams.set("turn", "01");
+  const crossStory = new URL(sceneUrl);
+  crossStory.searchParams.set("storyVersion", "other");
+  for (const invalid of [
+    tamperedPath,
+    tamperedSignature,
+    missingField,
+    extraField,
+    duplicateField,
+    malformedTurn,
+    crossStory,
+  ]) {
+    expect((await handler(new Request(invalid))).status).toBe(404);
+  }
+
+  const revokedUrl = initial.presentCharacters.find(
+    ({ id }: { id: string }) => id === "lin_qiu",
+  ).image;
+  const restarted = await handler(
+    new Request("http://test/api/game/restart", {
+      method: "POST",
+      headers: headers(installationId),
+      body: JSON.stringify({
+        mode: "current",
+        expectedRunId: moved.runId,
+      }),
+    }),
+  );
+  expect(restarted.status).toBe(200);
+  const revoked = await story.captureReads(() =>
+    handler(new Request(new URL(revokedUrl, "http://test"))),
+  );
+  expect(revoked.value.status).toBe(404);
+  expect(revoked.reads.filter((path) => path.startsWith("assets/"))).toEqual(
+    [],
+  );
+});
+
+test("restart JSON authority rejects stale, duplicate, wrong-mode, and malformed requests", async () => {
+  const { db, handler } = await fixture();
+  const installationId = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+  const restart = (body: string, contentType = "application/json") =>
+    handler(
+      new Request("http://test/api/game/restart", {
+        method: "POST",
+        headers: {
+          "content-type": contentType,
+          "x-installation-id": installationId,
+        },
+        body,
+      }),
+    );
+
+  for (const [body, contentType, status] of [
+    ["", "application/json", 400],
+    ["{", "application/json", 400],
+    [JSON.stringify({ mode: "current" }), "application/json", 400],
+    [JSON.stringify({ mode: "upgrade", extra: true }), "application/json", 400],
+    [JSON.stringify({ mode: "current", expectedRunId: initial.runId }), "text/plain", 415],
+  ] as const) {
+    expect((await restart(body, contentType)).status).toBe(status);
+    expect(loadCurrentRun(db)).toEqual({ id: initial.runId, turn: 0 });
+  }
+
+  expect(
+    (
+      await restart(
+        JSON.stringify({
+          mode: "upgrade",
+        }),
+      )
+    ).status,
+  ).toBe(409);
+  expect(loadCurrentRun(db)).toEqual({ id: initial.runId, turn: 0 });
+
+  const body = JSON.stringify({
+    mode: "current",
+    expectedRunId: initial.runId,
+  });
+  const replacementResponse = await restart(body);
+  expect(replacementResponse.status).toBe(200);
+  const replacement = await json(replacementResponse);
+  expect(replacement.runId).not.toBe(initial.runId);
+  expect((await restart(body)).status).toBe(409);
+  expect(loadCurrentRun(db)).toEqual({ id: replacement.runId, turn: 0 });
+});
+
+test("upgrade restart repairs only an existing configured-story mismatch", async () => {
+  const { db, handler } = await fixture();
+  const installationId = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+  db.query("UPDATE runs SET story_version = ? WHERE id = ?").run(
+    "old-version",
+    initial.runId,
+  );
+
+  const mismatched = await handler(
+    new Request("http://test/api/game", {
+      headers: { "x-installation-id": installationId },
+    }),
+  );
+  expect(mismatched.status).toBe(409);
+  expect(await json(mismatched)).toEqual({ error: "STORY_MISMATCH" });
+
+  const upgradedResponse = await handler(
+    restartRequest(installationId, { mode: "upgrade" }),
+  );
+  expect(upgradedResponse.status).toBe(200);
+  const upgraded = await json(upgradedResponse);
+  expect(upgraded.runId).not.toBe(initial.runId);
+  expect(upgraded.story).toEqual({ id: "fixture", title: "雾村" });
+  expect(loadCurrentRun(db)).toEqual({ id: upgraded.runId, turn: 0 });
 });

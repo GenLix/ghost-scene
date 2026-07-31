@@ -20,6 +20,11 @@ test("initial story mismatch offers an explicit upgrade restart and preserves on
     localStorage.setItem("ghost.mapGuesses.old-run-b", '{"nodes":[]}');
   });
   let initial = true;
+  let upgradeBody: unknown;
+  await page.route("**/api/game/restart", async (route) => {
+    upgradeBody = route.request().postDataJSON();
+    await route.continue();
+  });
   await page.route("**/api/game", async (route) => {
     if (initial) {
       initial = false;
@@ -46,6 +51,7 @@ test("initial story mismatch offers an explicit upgrade restart and preserves on
   await upgrade.click();
 
   await expect(page.getByRole("heading", { name: "村口" })).toBeVisible();
+  expect(upgradeBody).toEqual({ mode: "upgrade" });
   await page.getByRole("tab", { name: "笔记" }).click();
   await expect(page.getByRole("textbox", { name: "调查笔记" })).toHaveValue(
     "跨版本保留",
@@ -199,6 +205,34 @@ test("locks every turn action synchronously while one request is pending", async
   release();
   await expect(page.getByRole("heading", { name: "祠堂" })).toBeVisible();
   expect(requests).toBe(1);
+});
+
+test("turn and ordinary restart envelopes capture the displayed authority", async ({
+  page,
+}) => {
+  let turnEnvelope: any;
+  let restartEnvelope: any;
+  await page.route("**/api/game/turn", async (route) => {
+    turnEnvelope = route.request().postDataJSON();
+    await route.continue();
+  });
+  await page.route("**/api/game/restart", async (route) => {
+    restartEnvelope = route.request().postDataJSON();
+    await route.continue();
+  });
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "等待" }).click();
+  await expect(page.getByText("回合 1")).toBeVisible();
+  expect(turnEnvelope.expectedTurn).toBe(0);
+  expect(typeof turnEnvelope.runId).toBe("string");
+
+  await page.getByRole("button", { name: "重新开始" }).click();
+  await expect(page.getByText("回合 0")).toBeVisible();
+  expect(restartEnvelope).toEqual({
+    mode: "current",
+    expectedRunId: turnEnvelope.runId,
+  });
 });
 
 test("retries a lost committed response with the exact same envelope", async ({
@@ -397,6 +431,10 @@ test("turn conflict discards the stale envelope and loads the replacement run", 
     const installation = route.request().headers()["x-installation-id"]!;
     const restarted = await request.post("/api/game/restart", {
       headers: { "x-installation-id": installation },
+      data: {
+        mode: "current",
+        expectedRunId: staleEnvelope.runId,
+      },
     });
     replacementRunId = (await restarted.json()).runId;
     await route.fulfill({

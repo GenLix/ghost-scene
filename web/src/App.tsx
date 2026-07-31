@@ -183,7 +183,7 @@ export function App({ api }: { api: GameApi }) {
 
   function submit(action: PlayerAction): void {
     if (locked.current || retry || !view || view.ending) return;
-    void submitEnvelope(api.envelope(view.runId, action));
+    void submitEnvelope(api.envelope(view.runId, view.turn, action));
   }
 
   async function restart(upgradeStory = false): Promise<void> {
@@ -193,7 +193,15 @@ export function App({ api }: { api: GameApi }) {
     setBusy(true);
     setError(undefined);
     try {
-      acceptAuthoritative(await api.restart(), oldRunId, upgradeStory);
+      acceptAuthoritative(
+        await api.restart(
+          upgradeStory
+            ? { mode: "upgrade" }
+            : { mode: "current", expectedRunId: view!.runId },
+        ),
+        oldRunId,
+        upgradeStory,
+      );
     } catch (reason) {
       const message =
         reason instanceof Error ? reason.message : "REQUEST_FAILED";

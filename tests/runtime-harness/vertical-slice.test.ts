@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { JsonModel, ModelRequest } from "../../src/ai/call-json";
-import { runTurn } from "../../src/runtime-harness/run-turn";
+import {
+  runTurn as executeRunTurn,
+  type RunTurnInput,
+} from "../../src/runtime-harness/run-turn";
 import { openDatabase } from "../../src/store/database";
 import {
   getOrCreateRun,
@@ -13,6 +16,16 @@ import {
   loadRunRandomState,
 } from "../../src/store/runs";
 import { StoryRepository } from "../../src/story/repository";
+
+function runTurn(
+  input: Omit<RunTurnInput, "expectedTurn"> & { expectedTurn?: number },
+) {
+  return executeRunTurn({
+    ...input,
+    expectedTurn:
+      input.expectedTurn ?? loadRun(input.db, input.runId).turn,
+  });
+}
 
 const quietModel: JsonModel = async <T>(request: ModelRequest<T>) =>
   ({

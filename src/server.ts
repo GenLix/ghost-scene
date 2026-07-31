@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { z } from "zod";
@@ -14,6 +15,7 @@ import { openDatabase, type Database } from "./store/database";
 import {
   getOrCreateRun,
   loadRun,
+  RestartRequestSchema,
   restartRun,
 } from "./store/runs";
 import { StoryRepository } from "./story/repository";
@@ -59,6 +61,7 @@ const TurnRequestSchema = z
   .object({
     runId: z.string().uuid(),
     requestId: z.string().uuid(),
+    expectedTurn: z.number().int().nonnegative(),
     action: PlayerActionSchema,
   })
   .strict();
@@ -202,7 +205,10 @@ async function readBody(request: Request): Promise<Uint8Array> {
   return bytes;
 }
 
-async function turnRequest(request: Request): Promise<z.infer<typeof TurnRequestSchema>> {
+async function jsonRequest<T>(
+  request: Request,
+  schema: z.ZodType<T>,
+): Promise<T> {
   if (!JsonMediaType.test(request.headers.get("content-type") ?? "")) {
     throw new Error("UNSUPPORTED_MEDIA_TYPE");
   }
@@ -213,9 +219,15 @@ async function turnRequest(request: Request): Promise<z.infer<typeof TurnRequest
   } catch {
     throw new Error("INVALID_JSON");
   }
-  const parsed = TurnRequestSchema.safeParse(value);
+  const parsed = schema.safeParse(value);
   if (!parsed.success) throw new Error("INVALID_REQUEST");
   return parsed.data;
+}
+
+async function turnRequest(
+  request: Request,
+): Promise<z.infer<typeof TurnRequestSchema>> {
+  return jsonRequest(request, TurnRequestSchema);
 }
 
 function publicError(error: unknown): Response {
@@ -227,8 +239,7 @@ function publicError(error: unknown): Response {
     code === "MISSING_INSTALLATION_ID" ||
     code === "INVALID_INSTALLATION_ID" ||
     code === "INVALID_JSON" ||
-    code === "INVALID_REQUEST" ||
-    code === "RESTART_BODY_NOT_ALLOWED"
+    code === "INVALID_REQUEST"
   ) {
     return errorResponse(code, 400);
   }
@@ -319,9 +330,10 @@ async function gameResponse(
   story: StoryRepository,
   installation: string,
   run: RunSnapshot,
+  assetUrl: (path: string) => string,
 ): Promise<Response> {
   try {
-    const view = await toGameView({ db, story, run });
+    const view = await toGameView({ db, story, run, assetUrl });
     if (!isCurrentRun(db, installation, run)) {
       throw new Error("RUN_MISMATCH");
     }
@@ -384,7 +396,106 @@ export function createHandler({
   const safeLimits = parseServerLimits(limits);
   const acceptedTurns: number[] = [];
   const acceptedRuns: number[] = [];
+  const assetSecret = randomBytes(32);
   let activeTurns = 0;
+
+  function assetPayload(
+    runId: string,
+    issuedTurn: number,
+    assetPath: string,
+  ): string {
+    return JSON.stringify([
+      story.manifest.id,
+      story.manifest.version,
+      runId,
+      issuedTurn,
+      assetPath,
+    ]);
+  }
+
+  function signAsset(run: RunSnapshot, assetPath: string): string {
+    const signature = createHmac("sha256", assetSecret)
+      .update(assetPayload(run.id, run.turn, assetPath))
+      .digest("base64url");
+    const query = new URLSearchParams({
+      storyId: story.manifest.id,
+      storyVersion: story.manifest.version,
+      runId: run.id,
+      turn: String(run.turn),
+      signature,
+    });
+    const path = assetPath
+      .slice("assets/".length)
+      .split("/")
+      .map(encodeURIComponent)
+      .join("/");
+    return `/api/story/assets/${path}?${query}`;
+  }
+
+  function verifyAsset(url: URL, assetPath: string): boolean {
+    const entries = [...url.searchParams.entries()];
+    const required = new Set([
+      "storyId",
+      "storyVersion",
+      "runId",
+      "turn",
+      "signature",
+    ]);
+    if (
+      entries.length !== required.size ||
+      entries.some(([key]) => !required.delete(key)) ||
+      required.size !== 0
+    ) {
+      return false;
+    }
+    const storyId = url.searchParams.get("storyId")!;
+    const storyVersion = url.searchParams.get("storyVersion")!;
+    const runId = url.searchParams.get("runId")!;
+    const turnText = url.searchParams.get("turn")!;
+    const signatureText = url.searchParams.get("signature")!;
+    if (
+      storyId !== story.manifest.id ||
+      storyVersion !== story.manifest.version ||
+      !InstallationIdSchema.safeParse(runId).success ||
+      !/^(?:0|[1-9]\d*)$/.test(turnText)
+    ) {
+      return false;
+    }
+    const issuedTurn = Number(turnText);
+    if (!Number.isSafeInteger(issuedTurn)) return false;
+    const run = db
+      .query<
+        {
+          id: string;
+          turn: number;
+          story_id: string;
+          story_version: string;
+        },
+        [string]
+      >(
+        "SELECT id, turn, story_id, story_version FROM runs WHERE id = ?",
+      )
+      .get(runId);
+    if (
+      !run ||
+      run.id !== runId ||
+      run.story_id !== storyId ||
+      run.story_version !== storyVersion ||
+      run.turn < issuedTurn
+    ) {
+      return false;
+    }
+    let supplied: Buffer;
+    try {
+      supplied = Buffer.from(signatureText, "base64url");
+    } catch {
+      return false;
+    }
+    const expected = createHmac("sha256", assetSecret)
+      .update(assetPayload(runId, issuedTurn, assetPath))
+      .digest();
+    return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+  }
 
   function prune(timestamps: number[], timestamp: number): void {
     const cutoff = timestamp - 60_000;
@@ -447,7 +558,10 @@ export function createHandler({
         const relative = decodeURIComponent(
           path.slice("/api/story/assets/".length),
         );
-        const asset = await story.loadAsset(`assets/${relative}`);
+        const assetPath = `assets/${relative}`;
+        if (!verifyAsset(url, assetPath)) throw new Error("NOT_FOUND");
+        const asset = await story.loadAsset(assetPath);
+        if (!verifyAsset(url, assetPath)) throw new Error("NOT_FOUND");
         return new Response(asset, {
           headers: {
             "content-type": asset.type || "application/octet-stream",
@@ -476,7 +590,9 @@ export function createHandler({
       if (path === "/api/game") {
         if (!currentRun(db, installation)) admitNewRun();
         const run = await getOrCreateRun(db, installation, story);
-        return await gameResponse(db, story, installation, run);
+        return await gameResponse(db, story, installation, run, (path) =>
+          signAsset(run, path),
+        );
       }
       if (path === "/api/game/phone") {
         const runId = requestedRunId(url);
@@ -496,12 +612,12 @@ export function createHandler({
         return await phoneResponse(db, story, installation, run);
       }
       if (path === "/api/game/restart") {
-        if ((await readBody(request)).byteLength !== 0) {
-          throw new Error("RESTART_BODY_NOT_ALLOWED");
-        }
+        const body = await jsonRequest(request, RestartRequestSchema);
         admitNewRun();
-        const run = await restartRun(db, installation, story);
-        return await gameResponse(db, story, installation, run);
+        const run = await restartRun(db, installation, story, body);
+        return await gameResponse(db, story, installation, run, (path) =>
+          signAsset(run, path),
+        );
       }
 
       const body = await turnRequest(request);
@@ -530,6 +646,7 @@ export function createHandler({
           story,
           runId: run.id,
           requestId: body.requestId,
+          expectedTurn: body.expectedTurn,
           action: body.action,
           model: guardedModel,
           metricsSink,
@@ -538,11 +655,13 @@ export function createHandler({
         await Promise.allSettled(inFlightModelCalls);
         releaseTurn?.();
       }
+      const committed = loadRun(db, run.id);
       return await gameResponse(
         db,
         story,
         installation,
-        loadRun(db, run.id),
+        committed,
+        (path) => signAsset(committed, path),
       );
     } catch (error) {
       return publicError(error);

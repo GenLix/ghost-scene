@@ -12,10 +12,23 @@ import {
 } from "../../src/runtime-harness/npc";
 import { planDirectorTurn } from "../../src/runtime-harness/director";
 import type { TurnMetrics } from "../../src/runtime-harness/metrics";
-import { runTurn } from "../../src/runtime-harness/run-turn";
+import {
+  runTurn as executeRunTurn,
+  type RunTurnInput,
+} from "../../src/runtime-harness/run-turn";
 import { StoryRepository } from "../../src/story/repository";
 import { openDatabase } from "../../src/store/database";
-import { getOrCreateRun } from "../../src/store/runs";
+import { getOrCreateRun, loadRun } from "../../src/store/runs";
+
+function runTurn(
+  input: Omit<RunTurnInput, "expectedTurn"> & { expectedTurn?: number },
+) {
+  return executeRunTurn({
+    ...input,
+    expectedTurn:
+      input.expectedTurn ?? loadRun(input.db, input.runId).turn,
+  });
+}
 
 const originalFetch = globalThis.fetch;
 const originalEnv = {

@@ -486,19 +486,56 @@ export async function getOrCreateRun(
     .immediate();
 }
 
+export const RestartRequestSchema = z.discriminatedUnion("mode", [
+  z
+    .object({
+      mode: z.literal("current"),
+      expectedRunId: z.string().uuid(),
+    })
+    .strict(),
+  z.object({ mode: z.literal("upgrade") }).strict(),
+]);
+export type RestartRequest = z.infer<typeof RestartRequestSchema>;
+
 export async function restartRun(
   db: Database,
   installationId: string,
   story: StoryRepository,
+  request: RestartRequest,
   randomSeed?: number,
 ): Promise<RunSnapshot> {
   requireId(installationId, "INSTALLATION_ID_REQUIRED");
+  const parsed = RestartRequestSchema.safeParse(request);
+  if (!parsed.success) throw new Error("INVALID_RESTART_REQUEST");
   if (randomSeed !== undefined) {
     requireUint32(randomSeed, "INVALID_RANDOM_SEED");
   }
   return db
     .transaction(() => {
-      db.query("DELETE FROM runs WHERE installation_id = ?").run(installationId);
+      const current = db
+        .query<
+          { id: string; story_id: string; story_version: string },
+          [string]
+        >(
+          "SELECT id, story_id, story_version FROM runs WHERE installation_id = ?",
+        )
+        .get(installationId);
+      if (!current) throw new Error("RUN_MISMATCH");
+      const storyMatches =
+        current.story_id === story.manifest.id &&
+        current.story_version === story.manifest.version;
+      if (parsed.data.mode === "current") {
+        if (current.id !== parsed.data.expectedRunId) {
+          throw new Error("RUN_MISMATCH");
+        }
+        if (!storyMatches) throw new Error("STORY_MISMATCH");
+      } else if (storyMatches) {
+        throw new Error("RUN_MISMATCH");
+      }
+      const deleted = db
+        .query("DELETE FROM runs WHERE installation_id = ? AND id = ?")
+        .run(installationId, current.id);
+      if (deleted.changes === 0) throw new Error("RUN_MISMATCH");
       return createRun(db, installationId, story, randomSeed);
     })
     .immediate();

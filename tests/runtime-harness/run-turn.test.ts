@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { JsonModel, ModelRequest } from "../../src/ai/call-json";
-import { runTurn } from "../../src/runtime-harness/run-turn";
+import {
+  runTurn as executeRunTurn,
+  type RunTurnInput,
+} from "../../src/runtime-harness/run-turn";
 import { openDatabase } from "../../src/store/database";
 import {
   getOrCreateRun,
@@ -21,6 +24,16 @@ async function fixture(installationId = crypto.randomUUID()) {
   const db = openDatabase(":memory:");
   const run = await getOrCreateRun(db, installationId, story);
   return { story, db, run };
+}
+
+function runTurn(
+  input: Omit<RunTurnInput, "expectedTurn"> & { expectedTurn?: number },
+) {
+  return executeRunTurn({
+    ...input,
+    expectedTurn:
+      input.expectedTurn ?? loadRun(input.db, input.runId).turn,
+  });
 }
 
 function tableSnapshot(db: Database): Record<string, unknown[]> {
@@ -218,6 +231,70 @@ test("same request is committed exactly once sequentially and concurrently", asy
       .get(run.id),
   ).toEqual({ count: 1 });
   expect(calls).toBe(2);
+});
+
+test("a stale unique expected turn is rejected before models, metrics, or state writes", async () => {
+  const { story, db, run } = await fixture();
+  const observed: unknown[] = [];
+  let modelCalls = 0;
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    modelCalls += 1;
+    return {
+      characterId: String(
+        (request.input as { character: { id: string } }).character.id,
+      ),
+    } as T;
+  };
+  const first = await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "captured-at-zero-first",
+    expectedTurn: 0,
+    action: { type: "wait" },
+    model,
+    metricsSink: (metrics) => {
+      observed.push(metrics);
+    },
+  });
+  const callsAfterFirst = modelCalls;
+  const stateAfterFirst = tableSnapshot(db);
+
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "captured-at-zero-second",
+      expectedTurn: 0,
+      action: { type: "wait" },
+      model,
+      metricsSink: (metrics) => {
+        observed.push(metrics);
+      },
+    }),
+  ).rejects.toThrow("TURN_CONFLICT");
+  expect(loadRun(db, run.id).turn).toBe(1);
+  expect(tableSnapshot(db)).toEqual(stateAfterFirst);
+  expect(modelCalls).toBe(callsAfterFirst);
+  expect(observed).toHaveLength(1);
+
+  expect(
+    await runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "captured-at-zero-first",
+      expectedTurn: 0,
+      action: { type: "wait" },
+      model,
+      metricsSink: (metrics) => {
+        observed.push(metrics);
+      },
+    }),
+  ).toEqual(first);
+  expect(modelCalls).toBe(callsAfterFirst);
+  expect(observed).toHaveLength(1);
 });
 
 test("a reached ending freezes new turns while its committed request remains retryable", async () => {
@@ -1411,7 +1488,14 @@ test("new and restarted runs seed compact authored item holders without loading 
   expect(run.itemHolders).toEqual({
     key: { type: "location", id: "village_gate" },
   });
-  expect((await restartRun(db, "items", story)).itemHolders).toEqual({
+  expect(
+    (
+      await restartRun(db, "items", story, {
+        mode: "current",
+        expectedRunId: run.id,
+      })
+    ).itemHolders,
+  ).toEqual({
     key: { type: "location", id: "village_gate" },
   });
   expect(story.readTrace()).not.toContain("items.json");

@@ -54,6 +54,7 @@ export interface RunTurnInput {
   story: StoryRepository;
   runId: string;
   requestId: string;
+  expectedTurn: number;
   action: PlayerAction;
   model: JsonModel;
   metricsSink?: TurnMetricsSink;
@@ -1510,6 +1511,12 @@ async function emitMetrics(
 async function executeTurn(input: RunTurnInput): Promise<TurnResult> {
   const existing = loadCommittedRequest(input.db, input.runId, input.requestId);
   if (existing) return existing;
+  if (!Number.isInteger(input.expectedTurn) || input.expectedTurn < 0) {
+    throw new Error("INVALID_EXPECTED_TURN");
+  }
+  if (loadRun(input.db, input.runId).turn !== input.expectedTurn) {
+    throw new Error("TURN_CONFLICT");
+  }
   if (!input.metricsSink) return executeTurnCore(input);
 
   const started = performance.now();

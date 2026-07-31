@@ -14,14 +14,6 @@ function compareIds(left: { id: string }, right: { id: string }): number {
   return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
 }
 
-function assetUrl(path: string): string {
-  return `/api/story/assets/${path
-    .slice("assets/".length)
-    .split("/")
-    .map(encodeURIComponent)
-    .join("/")}`;
-}
-
 function latestTurnResult(
   db: Database,
   run: RunSnapshot,
@@ -42,10 +34,12 @@ export async function toGameView({
   db,
   story,
   run,
+  assetUrl,
 }: {
   db: Database;
   story: StoryRepository;
   run: RunSnapshot;
+  assetUrl: (path: string) => string;
 }): Promise<GameView> {
   const latest = latestTurnResult(db, run);
   const location = await story.loadLocation(run.currentLocationId);

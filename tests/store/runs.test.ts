@@ -182,12 +182,97 @@ test("run random seeds are uint32, explicit only at creation, and restartable", 
     ).rejects.toThrow("INVALID_RANDOM_SEED");
   }
 
-  const replacement = await restartRun(db, "seeded", story, 23);
+  const replacement = await restartRun(
+    db,
+    "seeded",
+    story,
+    { mode: "current", expectedRunId: run.id },
+    23,
+  );
   expect(replacement.id).not.toBe(run.id);
   expect(loadRunRandomState(db, replacement.id)).toEqual({
     seed: 23,
     cursor: 0,
   });
+});
+
+test("current restart atomically replaces only the exact authoritative run", async () => {
+  const { story, db } = await fixture();
+  const original = await getOrCreateRun(db, "restart-current", story);
+  const replacement = await restartRun(db, "restart-current", story, {
+    mode: "current",
+    expectedRunId: original.id,
+  });
+
+  await expect(
+    restartRun(db, "restart-current", story, {
+      mode: "current",
+      expectedRunId: original.id,
+    }),
+  ).rejects.toThrow("RUN_MISMATCH");
+  expect(loadRun(db, replacement.id).id).toBe(replacement.id);
+  expect(
+    db
+      .query<{ id: string }, [string]>(
+        "SELECT id FROM runs WHERE installation_id = ?",
+      )
+      .get("restart-current"),
+  ).toEqual({ id: replacement.id });
+});
+
+test("concurrent stale restarts create one replacement and preserve it", async () => {
+  const { story, db } = await fixture();
+  const original = await getOrCreateRun(db, "restart-concurrent", story);
+  const request = {
+    mode: "current" as const,
+    expectedRunId: original.id,
+  };
+
+  const results = await Promise.allSettled([
+    restartRun(db, "restart-concurrent", story, request),
+    restartRun(db, "restart-concurrent", story, request),
+  ]);
+  const replacement = results.find(
+    (result): result is PromiseFulfilledResult<Awaited<ReturnType<typeof restartRun>>> =>
+      result.status === "fulfilled",
+  );
+  expect(results.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+  expect(results.filter(({ status }) => status === "rejected")).toHaveLength(1);
+  expect(replacement).toBeDefined();
+  expect(
+    db
+      .query<{ id: string }, [string]>(
+        "SELECT id FROM runs WHERE installation_id = ?",
+      )
+      .get("restart-concurrent"),
+  ).toEqual({ id: replacement!.value.id });
+});
+
+test("upgrade restart is accepted only for a persisted story mismatch", async () => {
+  const { story, db } = await fixture();
+  const matching = await getOrCreateRun(db, "restart-upgrade-matching", story);
+  await expect(
+    restartRun(db, "restart-upgrade-matching", story, { mode: "upgrade" }),
+  ).rejects.toThrow("RUN_MISMATCH");
+  expect(loadRun(db, matching.id).id).toBe(matching.id);
+
+  const mismatched = await getOrCreateRun(db, "restart-upgrade-old", story);
+  db.query("UPDATE runs SET story_version = ? WHERE id = ?").run(
+    "old-version",
+    mismatched.id,
+  );
+  await expect(
+    restartRun(db, "restart-upgrade-old", story, {
+      mode: "current",
+      expectedRunId: mismatched.id,
+    }),
+  ).rejects.toThrow("STORY_MISMATCH");
+  const replacement = await restartRun(db, "restart-upgrade-old", story, {
+    mode: "upgrade",
+  });
+  expect(replacement.id).not.toBe(mismatched.id);
+  expect(replacement.storyId).toBe(story.manifest.id);
+  expect(replacement.storyVersion).toBe(story.manifest.version);
 });
 
 test("a projected turn cannot rewrite its persisted random seed", async () => {
@@ -440,7 +525,10 @@ test("restart atomically replaces the run and cascades all old world state", asy
     "INSERT OR IGNORE INTO discoveries (run_id, kind, discovery_id) VALUES (?, 'page', 'old-page')",
   ).run(old.id);
 
-  const replacement = await restartRun(db, "install-a", story);
+  const replacement = await restartRun(db, "install-a", story, {
+    mode: "current",
+    expectedRunId: old.id,
+  });
 
   expect(replacement.id).not.toBe(old.id);
   expect(replacement.turn).toBe(0);
