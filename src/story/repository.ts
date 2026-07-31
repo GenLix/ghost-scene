@@ -38,6 +38,8 @@ function compareCodeUnits(left: string, right: string): number {
 export class StoryRepository {
   private readonly cache = new Map<string, unknown>();
   private readonly inflight = new Map<string, Promise<unknown>>();
+  private readonly inflightAuthorityKeys = new Map<string, string | undefined>();
+  private readonly validatedAuthorities = new Set<string>();
   private readonly readCapture = new AsyncLocalStorage<Array<{ order: number; path: string }>>();
   private readonly reads: Array<{ order: number; path: string }> = [];
   private nextReadOrder = 0;
@@ -95,76 +97,91 @@ export class StoryRepository {
 
   async loadLocation(id: string): Promise<LocationDefinition> {
     const entry = this.find(this.worldIndex.locations, id, "location");
-    const location = await this.read(entry.file, LocationSchema);
     const initialItemIds = this.manifest.initialItemHolders
       .filter(
         ({ holder }) => holder.type === "location" && holder.id === entry.id,
       )
       .map(({ itemId }) => itemId)
       .sort();
-    if (
-      location.id !== entry.id ||
-      location.name !== entry.name ||
-      !isDeepStrictEqual(
-        [...location.exits].sort(),
-        [...entry.exits].sort(),
-      ) ||
-      !isDeepStrictEqual(
-        [...location.itemIds].sort(),
-        initialItemIds,
-      )
-    ) {
-      throw new Error(`LOCATION_INDEX_MISMATCH: ${id}`);
-    }
-    return location;
+    return this.read(entry.file, LocationSchema, {
+      authority: `location:${entry.id}`,
+      check: (location) => {
+        if (
+          location.id !== entry.id ||
+          location.name !== entry.name ||
+          !isDeepStrictEqual(
+            [...location.exits].sort(),
+            [...entry.exits].sort(),
+          ) ||
+          !isDeepStrictEqual(
+            [...location.itemIds].sort(),
+            initialItemIds,
+          )
+        ) {
+          throw new Error(`LOCATION_INDEX_MISMATCH: ${id}`);
+        }
+      },
+    });
   }
 
   async loadCharacter(id: string): Promise<CharacterDefinition> {
     const entry = this.find(this.characterIndex.characters, id, "character");
-    const character = await this.read(entry.file, CharacterSchema);
-    if (
-      character.id !== entry.id ||
-      character.initialLocationId !== entry.initialLocationId
-    ) {
-      throw new Error(`CHARACTER_INDEX_MISMATCH: ${id}`);
-    }
-    return character;
+    return this.read(entry.file, CharacterSchema, {
+      authority: `character:${entry.id}`,
+      check: (character) => {
+        if (
+          character.id !== entry.id ||
+          character.initialLocationId !== entry.initialLocationId
+        ) {
+          throw new Error(`CHARACTER_INDEX_MISMATCH: ${id}`);
+        }
+      },
+    });
   }
 
   async loadBeat(id: string): Promise<BeatDefinition> {
     const entry = this.find(this.storyIndex.beats, id, "beat");
-    const beat = await this.read(entry.file, BeatSchema);
-    if (beat.id !== entry.id) throw new Error(`BEAT_INDEX_MISMATCH: ${id}`);
-    return beat;
+    return this.read(entry.file, BeatSchema, {
+      authority: `beat:${entry.id}`,
+      check: (beat) => {
+        if (beat.id !== entry.id) throw new Error(`BEAT_INDEX_MISMATCH: ${id}`);
+      },
+    });
   }
 
   async loadEvent(id: string): Promise<EventDefinition> {
     const entry = this.find(this.storyIndex.events, id, "event");
-    const event = await this.read(entry.file, EventSchema);
-    if (new Set(event.actorIds).size !== event.actorIds.length) {
-      throw new Error(`DUPLICATE_EVENT_ACTOR: ${id}`);
-    }
-    if (
-      event.id !== entry.id ||
-      !isDeepStrictEqual(event.actorIds, entry.actorIds)
-    ) {
-      throw new Error(`EVENT_INDEX_MISMATCH: ${id}`);
-    }
-    return event;
+    return this.read(entry.file, EventSchema, {
+      authority: `event:${entry.id}`,
+      check: (event) => {
+        if (new Set(event.actorIds).size !== event.actorIds.length) {
+          throw new Error(`DUPLICATE_EVENT_ACTOR: ${id}`);
+        }
+        if (
+          event.id !== entry.id ||
+          !isDeepStrictEqual(event.actorIds, entry.actorIds)
+        ) {
+          throw new Error(`EVENT_INDEX_MISMATCH: ${id}`);
+        }
+      },
+    });
   }
 
   async loadItems(): Promise<ItemDefinition[]> {
-    const items = await this.read(this.manifest.itemsFile, ItemsSchema);
     const expected = this.manifest.initialItemHolders
       .map(({ itemId, holder }) => ({ itemId, holder }))
       .sort((left, right) => compareCodeUnits(left.itemId, right.itemId));
-    const actual = items
-      .map(({ id: itemId, initialHolder: holder }) => ({ itemId, holder }))
-      .sort((left, right) => compareCodeUnits(left.itemId, right.itemId));
-    if (!isDeepStrictEqual(actual, expected)) {
-      throw new Error("INITIAL_ITEM_HOLDER_MISMATCH");
-    }
-    return items;
+    return this.read(this.manifest.itemsFile, ItemsSchema, {
+      authority: "items",
+      check: (items) => {
+        const actual = items
+          .map(({ id: itemId, initialHolder: holder }) => ({ itemId, holder }))
+          .sort((left, right) => compareCodeUnits(left.itemId, right.itemId));
+        if (!isDeepStrictEqual(actual, expected)) {
+          throw new Error("INITIAL_ITEM_HOLDER_MISMATCH");
+        }
+      },
+    });
   }
 
   async loadPhoneIndex(): Promise<PhoneIndex> {
@@ -175,11 +192,14 @@ export class StoryRepository {
   async loadPhonePage(id: string): Promise<PhonePage> {
     const index = await this.loadPhoneIndex();
     const entry = this.find(index.pages, id, "phone page");
-    const page = await this.read(entry.file, PhonePageSchema);
-    if (page.id !== entry.id) {
-      throw new Error(`PHONE_PAGE_INDEX_MISMATCH: ${id}`);
-    }
-    return page;
+    return this.read(entry.file, PhonePageSchema, {
+      authority: `phone-page:${entry.id}`,
+      check: (page) => {
+        if (page.id !== entry.id) {
+          throw new Error(`PHONE_PAGE_INDEX_MISMATCH: ${id}`);
+        }
+      },
+    });
   }
 
   loadedPhoneIndex(): PhoneIndex | undefined {
@@ -194,14 +214,18 @@ export class StoryRepository {
       (candidate) => candidate.id === id,
     );
     return entry
-      ? (this.cache.get(entry.file) as LocationDefinition | undefined)
+      ? this.loadedAuthority<LocationDefinition>(
+          entry.file,
+          `location:${entry.id}`,
+        )
       : undefined;
   }
 
   loadedItems(): ItemDefinition[] | undefined {
-    return this.cache.get(this.manifest.itemsFile) as
-      | ItemDefinition[]
-      | undefined;
+    return this.loadedAuthority<ItemDefinition[]>(
+      this.manifest.itemsFile,
+      "items",
+    );
   }
 
   loadedCharacter(id: string): CharacterDefinition | undefined {
@@ -209,18 +233,25 @@ export class StoryRepository {
       (candidate) => candidate.id === id,
     );
     return entry
-      ? (this.cache.get(entry.file) as CharacterDefinition | undefined)
+      ? this.loadedAuthority<CharacterDefinition>(
+          entry.file,
+          `character:${entry.id}`,
+        )
       : undefined;
   }
 
   loadedBeat(id: string): BeatDefinition | undefined {
     const entry = this.storyIndex.beats.find((candidate) => candidate.id === id);
-    return entry ? (this.cache.get(entry.file) as BeatDefinition | undefined) : undefined;
+    return entry
+      ? this.loadedAuthority<BeatDefinition>(entry.file, `beat:${entry.id}`)
+      : undefined;
   }
 
   loadedEvent(id: string): EventDefinition | undefined {
     const entry = this.storyIndex.events.find((candidate) => candidate.id === id);
-    return entry ? (this.cache.get(entry.file) as EventDefinition | undefined) : undefined;
+    return entry
+      ? this.loadedAuthority<EventDefinition>(entry.file, `event:${entry.id}`)
+      : undefined;
   }
 
   async loadAsset(path: string): Promise<Blob> {
@@ -263,25 +294,71 @@ export class StoryRepository {
     return value as T;
   }
 
-  private async read<T>(relative: string, schema: z.ZodType<T>): Promise<T> {
+  private loadedAuthority<T>(relative: string, authority: string): T | undefined {
+    return this.validatedAuthorities.has(`${relative}\0${authority}`)
+      ? (this.cache.get(relative) as T | undefined)
+      : undefined;
+  }
+
+  private async read<T>(
+    relative: string,
+    schema: z.ZodType<T>,
+    validation?: {
+      authority: string;
+      check: (value: T) => void;
+    },
+  ): Promise<T> {
+    const authorityKey = validation
+      ? `${relative}\0${validation.authority}`
+      : undefined;
+    const accept = (parsed: T): T => {
+      if (
+        validation === undefined ||
+        authorityKey === undefined ||
+        this.validatedAuthorities.has(authorityKey)
+      ) {
+        return parsed;
+      }
+      try {
+        validation.check(parsed);
+      } catch (error) {
+        if (this.cache.get(relative) === parsed) {
+          this.cache.delete(relative);
+          const prefix = `${relative}\0`;
+          for (const key of this.validatedAuthorities) {
+            if (key.startsWith(prefix)) this.validatedAuthorities.delete(key);
+          }
+        }
+        throw error;
+      }
+      this.validatedAuthorities.add(authorityKey);
+      return parsed;
+    };
     const cached = this.cache.get(relative);
-    if (cached) return cached as T;
+    if (cached) return accept(cached as T);
     const pending = this.inflight.get(relative);
-    if (pending) return pending as Promise<T>;
+    if (pending) {
+      return this.inflightAuthorityKeys.get(relative) === authorityKey
+        ? (pending as Promise<T>)
+        : (pending as Promise<T>).then(accept);
+    }
 
     const entry = { order: this.nextReadOrder++, path: relative };
     const captured = this.readCapture.getStore();
     const read = readStoryJson(this.root, relative, schema)
       .then((parsed) => {
-        this.cache.set(relative, parsed);
+        const accepted = accept(parsed);
+        this.cache.set(relative, accepted);
         this.reads.push(entry);
         captured?.push(entry);
-        return parsed;
+        return accepted;
       })
       .finally(() => {
         this.inflight.delete(relative);
+        this.inflightAuthorityKeys.delete(relative);
       });
     this.inflight.set(relative, read);
+    this.inflightAuthorityKeys.set(relative, authorityKey);
     return read;
   }
 

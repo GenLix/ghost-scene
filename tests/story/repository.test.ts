@@ -259,6 +259,9 @@ for (const mismatch of [
     load(story: StoryRepository) {
       return story.loadCharacter("chief");
     },
+    loaded(story: StoryRepository) {
+      return story.loadedCharacter("chief");
+    },
     code: "CHARACTER_INDEX_MISMATCH",
   },
   {
@@ -271,6 +274,9 @@ for (const mismatch of [
     },
     load(story: StoryRepository) {
       return story.loadCharacter("chief");
+    },
+    loaded(story: StoryRepository) {
+      return story.loadedCharacter("chief");
     },
     code: "CHARACTER_INDEX_MISMATCH",
   },
@@ -285,6 +291,9 @@ for (const mismatch of [
     load(story: StoryRepository) {
       return story.loadEvent("power_cut_escape");
     },
+    loaded(story: StoryRepository) {
+      return story.loadedEvent("power_cut_escape");
+    },
     code: "EVENT_INDEX_MISMATCH",
   },
   {
@@ -298,6 +307,9 @@ for (const mismatch of [
     load(story: StoryRepository) {
       return story.loadEvent("power_cut_escape");
     },
+    loaded(story: StoryRepository) {
+      return story.loadedEvent("power_cut_escape");
+    },
     code: "EVENT_INDEX_MISMATCH",
   },
   {
@@ -310,6 +322,9 @@ for (const mismatch of [
     },
     load(story: StoryRepository) {
       return story.loadBeat("opening");
+    },
+    loaded(story: StoryRepository) {
+      return story.loadedBeat("opening");
     },
     code: "BEAT_INDEX_MISMATCH",
   },
@@ -332,6 +347,9 @@ for (const mismatch of [
     mismatch.mutate(root);
     const story = await StoryRepository.open(root);
     await expect(mismatch.load(story)).rejects.toThrow(mismatch.code);
+    if (typeof mismatch.loaded === "function") {
+      expect(mismatch.loaded(story)).toBeUndefined();
+    }
   });
 }
 
@@ -344,6 +362,7 @@ test("lazy item loading requires exact manifest and definition holders", async (
   const story = await StoryRepository.open(root);
 
   await expect(story.loadItems()).rejects.toThrow("INITIAL_ITEM_HOLDER_MISMATCH");
+  expect(story.loadedItems()).toBeUndefined();
 });
 
 test("release-valid exact Unicode item holders load in reverse author order", async () => {
@@ -396,14 +415,29 @@ test("release-valid exact Unicode item holders load in reverse author order", as
 test("lazy location loading requires the exact initial location item list", async () => {
   const root = copyFixture("lazy-location-items");
   const path = join(root, "world/ancestral_hall.json");
+  const validLocation = readFileSync(path, "utf8");
   const location = readJson(path);
   location.itemIds = ["rope"];
   writeJson(path, location);
   const story = await StoryRepository.open(root);
 
-  await expect(story.loadLocation("ancestral_hall")).rejects.toThrow(
-    "LOCATION_INDEX_MISMATCH",
-  );
+  const failures = await Promise.allSettled([
+    story.loadLocation("ancestral_hall"),
+    story.loadLocation("ancestral_hall"),
+  ]);
+  expect(failures.map(({ status }) => status)).toEqual([
+    "rejected",
+    "rejected",
+  ]);
+  expect(story.loadedLocation("ancestral_hall")).toBeUndefined();
+
+  writeFileSync(path, validLocation);
+  await expect(story.loadLocation("ancestral_hall")).resolves.toMatchObject({
+    id: "ancestral_hall",
+  });
+  expect(story.loadedLocation("ancestral_hall")).toMatchObject({
+    id: "ancestral_hall",
+  });
 });
 
 test("items and allowlisted assets load lazily through the repository", async () => {

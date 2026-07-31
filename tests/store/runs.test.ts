@@ -101,6 +101,28 @@ function baseProjection(
   };
 }
 
+async function storyWithRejectedPoisonedLocation(): Promise<StoryRepository> {
+  const root = mkdtempSync(join(tmpdir(), "ghost-store-poisoned-location-"));
+  cpSync("stories/fixture", root, { recursive: true });
+  const indexPath = join(root, "world/index.json");
+  const index = JSON.parse(readFileSync(indexPath, "utf8"));
+  const village = index.locations.find(
+    ({ id }: { id: string }) => id === "village_gate",
+  );
+  village.exits = [];
+  writeFileSync(indexPath, JSON.stringify(index));
+  const locationPath = join(root, "world/village_gate.json");
+  const location = JSON.parse(readFileSync(locationPath, "utf8"));
+  location.visibleCharacterIds = ["chief"];
+  writeFileSync(locationPath, JSON.stringify(location));
+  const story = await StoryRepository.open(root);
+  await expect(story.loadLocation("village_gate")).rejects.toThrow(
+    "LOCATION_INDEX_MISMATCH",
+  );
+  await story.loadLocation("ancestral_hall");
+  return story;
+}
+
 test("reuses one active run and seeds compact character state without loading chunks", async () => {
   const { story, db } = await fixture();
   const traceBefore = story.readTrace();
@@ -1098,6 +1120,58 @@ for (const testCase of invalidEventOriginCases) {
     const projection = baseProjection(db, run);
     testCase.project(projection);
     projection.memories = stagePerceptions(1, event, testCase.witnesses);
+    const before = tableSnapshot(db);
+
+    expect(() =>
+      commitTurn(
+        db,
+        run.id,
+        testCase.name,
+        0,
+        { turn: 1, narrative: [], events: [event] },
+        projection,
+        story,
+      ),
+    ).toThrow("INVALID_PERCEPTION_MEMORY");
+    expect(tableSnapshot(db)).toEqual(before);
+  });
+}
+
+for (const testCase of [
+  {
+    name: "rejected location exits",
+    event: (runId: string): WorldEvent => ({
+      id: `${runId}:1:root`,
+      type: "player.moved",
+      actorId: "player",
+      from: "village_gate",
+      to: "ancestral_hall",
+    }),
+    project: (projection: TurnCommitProjection) => {
+      projection.currentLocationId = "ancestral_hall";
+    },
+  },
+  {
+    name: "rejected location visibility",
+    event: (runId: string): WorldEvent => ({
+      id: `${runId}:1:root`,
+      type: "player.waited",
+      actorId: "player",
+      locationId: "village_gate",
+    }),
+    project: (_projection: TurnCommitProjection) => undefined,
+  },
+]) {
+  test(`projected commits cannot trust ${testCase.name} with matching perceptions`, async () => {
+    const story = await storyWithRejectedPoisonedLocation();
+    const db = openDatabase(":memory:");
+    const run = await getOrCreateRun(db, testCase.name, story);
+    const event = testCase.event(run.id);
+    const projection = baseProjection(db, run);
+    testCase.project(projection);
+    projection.memories = stagePerceptions(1, event, [
+      { characterId: "chief", locationId: "village_gate" },
+    ]);
     const before = tableSnapshot(db);
 
     expect(() =>
