@@ -403,11 +403,12 @@ function validateReferences(input: {
   );
   validateConditions(
     worldIndex?.formalMapConditions ?? [],
-    "world/index.json#formalMapConditions",
+    "world/index.json",
     locationIds,
     characterIds,
     itemIds,
     add,
+    "formalMapConditions",
   );
   for (const [index, entry] of (worldIndex?.locations ?? []).entries()) {
     validateIndexExits(entry.id, entry.exits, index, worldIndex?.locations ?? [], locationIds, add);
@@ -1037,9 +1038,10 @@ function validateConditions(
   characterIds: Set<string>,
   itemIds: Set<string>,
   add: AddDiagnostic,
+  collection = "conditions",
 ): void {
   conditions.forEach((condition, index) => {
-    const conditionPath = `${path}#conditions/${index}`;
+    const conditionPath = `${path}#${collection}/${index}`;
     if (condition.type === "location") {
       if (condition.characterId !== "player") {
         reference(characterIds, condition.characterId, "UNKNOWN_CHARACTER", conditionPath, add);

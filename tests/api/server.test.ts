@@ -1774,6 +1774,13 @@ test("phone history is strict, private, retained, read-only, and restart-scoped"
     narrative: ["PRIVATE_NARRATIVE"],
     events: [
       {
+        id: "before-root",
+        type: "character.spoke",
+        actorId: "lin_qiu",
+        text: "BEFORE_ROOT_SECRET",
+        channel: "phone.message",
+      },
+      {
         id: "PRIVATE_EVENT_ID",
         type: "phone.used",
         actorId: "player",
@@ -1864,6 +1871,7 @@ test("phone history is strict, private, retained, read-only, and restart-scoped"
     "PRIVATE_NARRATIVE",
     "PRIVATE_EVENT_ID",
     "PRIVATE_REQUEST_ID",
+    "BEFORE_ROOT_SECRET",
     "WRONG_CHANNEL_SECRET",
     "LOCAL_SECRET",
     "OTHER_NPC_SECRET",

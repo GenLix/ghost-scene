@@ -969,9 +969,24 @@ test("validates every formal-map condition reference", async () => {
   writeJson(worldPath, world);
 
   const diagnostics = await validateStory(root);
-  expect(diagnostics.filter(({ code }) => code === "UNKNOWN_CHARACTER")).toHaveLength(1);
-  expect(diagnostics.filter(({ code }) => code === "UNKNOWN_ITEM")).toHaveLength(1);
-  expect(diagnostics.filter(({ code }) => code === "UNKNOWN_LOCATION")).toHaveLength(2);
+  expect(
+    diagnostics
+      .filter(({ code }) => code === "UNKNOWN_CHARACTER")
+      .map(({ path }) => path),
+  ).toEqual(["world/index.json#formalMapConditions/0"]);
+  expect(
+    diagnostics
+      .filter(({ code }) => code === "UNKNOWN_ITEM")
+      .map(({ path }) => path),
+  ).toEqual(["world/index.json#formalMapConditions/1"]);
+  expect(
+    diagnostics
+      .filter(({ code }) => code === "UNKNOWN_LOCATION")
+      .map(({ path }) => path),
+  ).toEqual([
+    "world/index.json#formalMapConditions/0",
+    "world/index.json#formalMapConditions/1",
+  ]);
 });
 
 test("disabled-phone recovery preserves unrelated strict-schema errors", async () => {

@@ -249,7 +249,7 @@ export async function toPhoneView({
   // ponytail: scans committed turns on demand; add an indexed history table only when long campaigns measure a problem.
   const history = index.history
     ? loadCommittedTurns(db, run.id).flatMap((result) =>
-        result.events.flatMap((event) => {
+        result.events.flatMap((event, eventIndex) => {
           if (
             event.type !== "phone.used" ||
             event.action === "search" ||
@@ -258,7 +258,8 @@ export async function toPhoneView({
             return [];
           }
           const reply = result.events.find(
-            (candidate) =>
+            (candidate, candidateIndex) =>
+              candidateIndex > eventIndex &&
               candidate.type === "character.spoke" &&
               candidate.actorId === event.target &&
               candidate.channel === `phone.${event.action}`,
