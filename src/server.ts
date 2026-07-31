@@ -320,8 +320,15 @@ export function createHandler({
           )
           .get(installation);
         if (!current || current.id !== runId) throw new Error("RUN_MISMATCH");
+        const run = loadRun(db, runId);
+        if (
+          run.storyId !== story.manifest.id ||
+          run.storyVersion !== story.manifest.version
+        ) {
+          throw new Error("STORY_MISMATCH");
+        }
         return Response.json(
-          await toPhoneView({ db, story, run: loadRun(db, runId) }),
+          await toPhoneView({ db, story, run }),
         );
       }
       if (path === "/api/game/restart") {

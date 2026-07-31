@@ -1044,6 +1044,49 @@ test("phone projection rejects stale, malformed, unauthenticated, and disabled r
   expect(wrongMethod.headers.get("allow")).toBe("GET");
 });
 
+test("phone projection rejects a run from another story ID or version before reading phone chunks", async () => {
+  const db = openDatabase(":memory:");
+  const original = await StoryRepository.open("stories/fixture");
+  const installationId = crypto.randomUUID();
+  const originalHandler = createHandler({
+    db,
+    story: original,
+    model: scriptedModel,
+  });
+  const run = await json(
+    await originalHandler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+
+  for (const edit of [
+    (manifest: any) => {
+      manifest.id = "another_story";
+    },
+    (manifest: any) => {
+      manifest.version = "another_version";
+    },
+  ]) {
+    const root = copiedFixture();
+    editJson(root, "manifest.json", edit);
+    const story = await StoryRepository.open(root);
+    const handler = createHandler({ db, story, model: scriptedModel });
+    const { value: response, reads } = await story.captureReads(() =>
+      handler(
+        new Request(`http://test/api/game/phone?runId=${run.runId}`, {
+          headers: { "x-installation-id": installationId },
+        }),
+      ),
+    );
+
+    expect(response.status).toBe(409);
+    expect(await json(response)).toEqual({ error: "STORY_MISMATCH" });
+    expect(reads.filter((path) => path.startsWith("phone/"))).toEqual([]);
+  }
+});
+
 test("asset route serves only allowlisted assets and normalizes every failure to 404", async () => {
   const root = copiedFixture();
   editJson(root, "manifest.json", (manifest) => {
