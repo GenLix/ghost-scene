@@ -33,7 +33,7 @@
       "file": "story/beats/truth_revealed.json",
       "phaseId": "opening",
       "locationId": "ancestral_hall",
-      "requiredFlags": ["bound_route_active"],
+      "requiredFlags": ["truth_route_active"],
       "requiresBeatIds": ["opening"]
     }
   ],

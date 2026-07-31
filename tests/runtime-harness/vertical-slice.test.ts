@@ -551,7 +551,7 @@ test("fixture completes the bound counter alternate evidence path through public
 
   const alternate = await turn(game, "alternate", { type: "wait" });
   expect(storyEventIds(alternate)).toEqual(["culprit_remains_bound"]);
-  expect(loadRun(game.db, game.runId).flags.bound_route_active).toBe(true);
+  expect(loadRun(game.db, game.runId).flags.truth_route_active).toBe(true);
 
   await turn(game, "take-evidence", {
     type: "take",
@@ -596,37 +596,59 @@ test("fixture completes the bound counter alternate evidence path through public
   }
 });
 
-test("uncountered pending escape resolves before Director can preserve the bound route", async () => {
-  const game = await fixtureRun();
-  await turn(game, "enter-hall", {
-    type: "move",
-    to: "ancestral_hall",
-  });
-  await turn(game, "take-rope", { type: "take", itemId: "rope" });
-  await turn(game, "bind", {
-    type: "use",
-    itemId: "rope",
-    targetId: "chief",
-  });
-  expect(storyEventIds(await turn(game, "power", { type: "wait" }))).toEqual([
-    "power_cut_escape",
-  ]);
+test("either uncountered escape still opens the fixed evidence route to truth", async () => {
+  for (const escape of ["power", "distraction"] as const) {
+    const game = await fixtureRun();
+    await turn(game, "enter-hall", {
+      type: "move",
+      to: "ancestral_hall",
+    });
+    await turn(game, "take-rope", { type: "take", itemId: "rope" });
+    await turn(game, "bind", {
+      type: "use",
+      itemId: "rope",
+      targetId: "chief",
+    });
+    expect(storyEventIds(await turn(game, "power", { type: "wait" }))).toEqual([
+      "power_cut_escape",
+    ]);
+    if (escape === "distraction") {
+      await turn(game, "counter-power", {
+        type: "use",
+        itemId: "rope",
+        targetId: "chief",
+      });
+      expect(
+        storyEventIds(await turn(game, "distraction", { type: "wait" })),
+      ).toEqual(["accomplice_distraction"]);
+    }
 
-  const escaped = await turn(game, "ignore-power", { type: "wait" });
-  const run = loadRun(game.db, game.runId);
-  expect(run.flags).toMatchObject({
-    culprit_bound: false,
-    power_pending: false,
-    culprit_escaped: true,
-  });
-  expect(run.characterLocations.chief).toBe("village_gate");
-  expect(storyEventIds(escaped)).not.toContain("culprit_remains_bound");
-  expect(
-    game.db
-      .query(
-        "SELECT 1 FROM discoveries WHERE run_id = ? AND kind = 'event' AND discovery_id = 'culprit_remains_bound'",
-      )
-      .get(game.runId),
-  ).toBeNull();
-  expect(game.getDirectorCalls()).toBe(0);
+    const escaped = await turn(game, `ignore-${escape}`, { type: "wait" });
+    const run = loadRun(game.db, game.runId);
+    expect(run.flags).toMatchObject({
+      culprit_bound: false,
+      culprit_escaped: true,
+      truth_route_active: true,
+    });
+    expect(run.endingId).toBeUndefined();
+    expect(run.characterLocations.chief).toBe("village_gate");
+    expect(storyEventIds(escaped)).not.toContain("culprit_remains_bound");
+    expect(
+      game.db
+        .query(
+          "SELECT 1 FROM discoveries WHERE run_id = ? AND kind = 'event' AND discovery_id = 'culprit_remains_bound'",
+        )
+        .get(game.runId),
+    ).toBeNull();
+
+    await turn(game, `take-evidence-${escape}`, {
+      type: "take",
+      itemId: "evidence",
+    });
+    expect(loadRun(game.db, game.runId)).toMatchObject({
+      endingId: "truth",
+      itemHolders: { evidence: { type: "player", id: "player" } },
+    });
+    expect(game.getDirectorCalls()).toBe(0);
+  }
 });

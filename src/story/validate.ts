@@ -631,7 +631,62 @@ function validateReferences(input: {
     );
   }
 
+  validateEndingSites(storyIndex, beats, events, items, manifest, add);
   validateEndings(storyIndex, beats, beatIds, add);
+}
+
+function validateEndingSites(
+  storyIndex: StoryIndex | undefined,
+  beats: Array<Loaded<StoryIndex["beats"][number], BeatDefinition>>,
+  events: Array<Loaded<StoryIndex["events"][number], EventDefinition>>,
+  items: ItemDefinition[],
+  manifest: Manifest | undefined,
+  add: AddDiagnostic,
+): void {
+  if (!storyIndex) return;
+  const endings = new Map(storyIndex.endings.map((ending) => [ending.id, ending]));
+  const check = (
+    effect: Effect,
+    path: string,
+    completedBeatIds: Set<string>,
+  ): void => {
+    if (effect.type !== "reach_ending") return;
+    const ending = endings.get(effect.endingId);
+    if (
+      ending &&
+      !ending.requiresBeatIds.every((id) => completedBeatIds.has(id))
+    ) {
+      add(
+        "ENDING_BYPASS",
+        path,
+        `ending ${ending.id} can be reached before all required beats`,
+      );
+    }
+  };
+
+  for (const { entry, value } of beats) {
+    const completed = predecessorsOf(entry.id, storyIndex);
+    completed.add(entry.id);
+    value.effects.forEach((effect, index) =>
+      check(effect, `${entry.file}#effects/${index}`, completed),
+    );
+  }
+  for (const { entry, value } of events) {
+    value.effects.forEach((effect, index) =>
+      check(effect, `${entry.file}#effects/${index}`, new Set()),
+    );
+  }
+  for (const [itemIndex, item] of items.entries()) {
+    for (const [outcomeIndex, outcome] of item.useOutcomes.entries()) {
+      outcome.effects.forEach((effect, effectIndex) =>
+        check(
+          effect,
+          `${manifest?.itemsFile ?? "items.json"}#items/${itemIndex}/useOutcomes/${outcomeIndex}/effects/${effectIndex}`,
+          new Set(),
+        ),
+      );
+    }
+  }
 }
 
 function validateEndings(
@@ -796,6 +851,18 @@ function validateChunkExits(
   locationIds: Set<string>,
   add: AddDiagnostic,
 ): void {
+  const indexedExits = [...entry.exits].sort();
+  const chunkExits = [...location.exits].sort();
+  if (
+    indexedExits.length !== chunkExits.length ||
+    indexedExits.some((id, index) => id !== chunkExits[index])
+  ) {
+    add(
+      "LOCATION_EXIT_MISMATCH",
+      `${entry.file}#exits`,
+      `location ${entry.id} exits must match its map index`,
+    );
+  }
   location.exits.forEach((exitId, index) => {
     const path = `${entry.file}#exits/${index}`;
     if (!reference(locationIds, exitId, "UNKNOWN_LOCATION", path, add)) return;

@@ -112,6 +112,40 @@ test("an ending can fire from a required beat after all predecessors complete", 
   );
 });
 
+test("rejects every ending effect site that can bypass its required beat chain", async () => {
+  const root = copyFixture();
+  configureTwoBeatEnding(root, "after");
+
+  const openingPath = join(root, "story/beats/opening.json");
+  const opening = readJson(openingPath);
+  opening.effects.push({ type: "reach_ending", endingId: "truth" });
+  writeJson(openingPath, opening);
+
+  const eventPath = join(root, "story/events/mist_bell.json");
+  const event = readJson(eventPath);
+  event.effects.push({ type: "reach_ending", endingId: "truth" });
+  writeJson(eventPath, event);
+
+  const itemsPath = join(root, "items.json");
+  const items = readJson(itemsPath);
+  items[0].useOutcomes[0].effects.push({
+    type: "reach_ending",
+    endingId: "truth",
+  });
+  writeJson(itemsPath, items);
+
+  expect(
+    (await validateStory(root))
+      .filter(({ code }) => code === "ENDING_BYPASS")
+      .map(({ path }) => path),
+  ).toEqual([
+    "items.json#items/0/useOutcomes/0/effects/2",
+    "story/beats/opening.json#effects/0",
+    "story/beats/truth_revealed.json#effects/0",
+    "story/events/mist_bell.json#effects/0",
+  ]);
+});
+
 test("reports all broken indexed references without stopping", async () => {
   const root = copyFixture();
 
@@ -141,6 +175,28 @@ test("reports all broken indexed references without stopping", async () => {
   expect(codes).toContain("UNKNOWN_LOCATION");
   expect(codes).toContain("UNKNOWN_PHASE");
   expect(codes.length).toBeGreaterThanOrEqual(5);
+});
+
+test("rejects location chunks whose exits contradict the compact map index", async () => {
+  const root = copyFixture();
+  for (const relative of [
+    "world/village_gate.json",
+    "world/ancestral_hall.json",
+  ]) {
+    const path = join(root, relative);
+    const location = readJson(path);
+    location.exits = [];
+    writeJson(path, location);
+  }
+
+  expect(
+    (await validateStory(root))
+      .filter(({ code }) => code === "LOCATION_EXIT_MISMATCH")
+      .map(({ path }) => path),
+  ).toEqual([
+    "world/ancestral_hall.json#exits",
+    "world/village_gate.json#exits",
+  ]);
 });
 
 test("reports a blocked actor whose alternate event does not exist", async () => {

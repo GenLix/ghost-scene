@@ -12,7 +12,7 @@
   "effects": [
     {
       "type": "set_flag",
-      "id": "bound_route_active",
+      "id": "truth_route_active",
       "value": true
     }
   ],

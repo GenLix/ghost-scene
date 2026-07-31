@@ -665,6 +665,13 @@ export function commitTurn(
     ) {
       return;
     }
+    const current = db
+      .query<{ ending_id: string | null }, [string]>(
+        "SELECT ending_id FROM runs WHERE id = ?",
+      )
+      .get(runId);
+    if (!current) throw new Error("RUN_NOT_FOUND");
+    if (current.ending_id !== null) throw new Error("GAME_ALREADY_ENDED");
     if (parsedResult.turn !== expectedTurn + 1) throw new Error("RESULT_TURN_MISMATCH");
     let randomEventCount = 0;
     if (safeProjection && story) {
@@ -695,8 +702,8 @@ export function commitTurn(
     const update = db
       .query(
         safeProjection
-          ? "UPDATE runs SET turn = turn + 1, current_location_id = ?, phase_id = ?, ending_id = ?, flags_json = ? WHERE id = ? AND turn = ?"
-          : "UPDATE runs SET turn = turn + 1 WHERE id = ? AND turn = ?",
+          ? "UPDATE runs SET turn = turn + 1, current_location_id = ?, phase_id = ?, ending_id = ?, flags_json = ? WHERE id = ? AND turn = ? AND ending_id IS NULL"
+          : "UPDATE runs SET turn = turn + 1 WHERE id = ? AND turn = ? AND ending_id IS NULL",
       )
       .run(
         ...(safeProjection
@@ -918,11 +925,15 @@ function validateProjectionAuthority(
   story: StoryRepository,
 ): number {
   const run = db
-    .query<{ story_id: string; story_version: string }, [string]>(
-      "SELECT story_id, story_version FROM runs WHERE id = ?",
+    .query<
+      { story_id: string; story_version: string; ending_id: string | null },
+      [string]
+    >(
+      "SELECT story_id, story_version, ending_id FROM runs WHERE id = ?",
     )
     .get(runId);
   if (!run) throw new Error("RUN_NOT_FOUND");
+  if (run.ending_id !== null) throw new Error("GAME_ALREADY_ENDED");
   if (
     run.story_id !== story.manifest.id ||
     run.story_version !== story.manifest.version
@@ -979,6 +990,27 @@ function validateProjectionAuthority(
   if (!phaseIds.has(projection.phaseId)) throw new Error("UNKNOWN_PHASE");
   if (projection.endingId && !endingIds.has(projection.endingId)) {
     throw new Error("UNKNOWN_ENDING");
+  }
+  if (projection.endingId) {
+    const ending = story.storyIndex.endings.find(
+      ({ id }) => id === projection.endingId,
+    )!;
+    const completedBeatIds = new Set(
+      db
+        .query<{ discovery_id: string }, [string]>(
+          "SELECT discovery_id FROM discoveries WHERE run_id = ? AND kind = 'beat'",
+        )
+        .all(runId)
+        .map(({ discovery_id }) => discovery_id),
+    );
+    for (const discovery of projection.discoveries) {
+      if (discovery.kind === "beat") completedBeatIds.add(discovery.id);
+    }
+    if (
+      !ending.requiresBeatIds.every((id) => completedBeatIds.has(id))
+    ) {
+      throw new Error("ENDING_REQUIREMENTS_NOT_MET");
+    }
   }
   exactIds(
     projection.characters.map(({ characterId }) => characterId),

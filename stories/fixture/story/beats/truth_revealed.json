@@ -3,7 +3,7 @@
   "conditions": [
     {
       "type": "flag",
-      "id": "bound_route_active",
+      "id": "truth_route_active",
       "equals": true
     },
     {

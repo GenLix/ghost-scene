@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { isDeepStrictEqual } from "node:util";
 
 import type { JsonModel, ModelRequest } from "../ai/call-json";
 import type {
@@ -350,8 +351,20 @@ function projectPlayerAction(world: ProjectedWorld, action: PlayerAction): void 
       id: world.run.currentLocationId,
     };
   }
-  world.stagnationCount =
-    action.type === "wait" ? world.stagnationCount + 1 : 0;
+}
+
+function progressState(world: ProjectedWorld): unknown {
+  return {
+    currentLocationId: world.run.currentLocationId,
+    phaseId: world.run.phaseId,
+    endingId: world.run.endingId,
+    flags: { ...world.run.flags },
+    characterLocations: { ...world.run.characterLocations },
+    itemHolders: structuredClone(world.run.itemHolders),
+    confirmedLocationIds: [...world.confirmedLocationIds].sort(compareIds),
+    completedBeatIds: [...world.completedBeatIds].sort(compareIds),
+    discoveredPageIds: [...world.discoveredPageIds].sort(compareIds),
+  };
 }
 
 function applyItemUseOutcome(
@@ -454,8 +467,18 @@ function applyMutations(
         world.run.phaseId = mutation.phaseId;
         break;
       case "reach_ending":
-        if (!story.storyIndex.endings.some(({ id }) => id === mutation.endingId)) {
+        const ending = story.storyIndex.endings.find(
+          ({ id }) => id === mutation.endingId,
+        );
+        if (!ending) {
           throw new Error("UNKNOWN_ENDING");
+        }
+        if (
+          !ending.requiresBeatIds.every((id) =>
+            world.completedBeatIds.has(id),
+          )
+        ) {
+          throw new Error("ENDING_REQUIREMENTS_NOT_MET");
         }
         world.run.endingId = mutation.endingId;
         break;
@@ -493,13 +516,13 @@ async function applyEligibleBeats(
       break;
     }
     if (!selected) return;
+    world.completedBeatIds.add(selected.entry.id);
     applyMutations(
       story,
       world,
       applyEffects(world.run, selected.beat.effects),
       seenMutations,
     );
-    world.completedBeatIds.add(selected.entry.id);
     narrative.push(...selected.beat.narrative);
     const locationId =
       selected.entry.locationId ?? world.run.currentLocationId;
@@ -1031,6 +1054,7 @@ async function executeTurnCore(
   metrics?: TurnMetrics,
 ): Promise<TurnResult> {
   const run = loadRun(input.db, input.runId);
+  if (run.endingId) throw new Error("GAME_ALREADY_ENDED");
   if (
     run.storyId !== input.story.manifest.id ||
     run.storyVersion !== input.story.manifest.version
@@ -1055,6 +1079,7 @@ async function executeTurnCore(
     action,
   });
   const world = projectWorld(input.db, run);
+  const progressBefore = progressState(world);
   const oldPhaseId = run.phaseId;
   const narrative: string[] = [];
   const events = applyAction(context, action);
@@ -1081,6 +1106,13 @@ async function executeTurnCore(
     events,
     stagedPerceptions,
   );
+  await resolvePhoneSearch(input.story, world, action);
+  world.stagnationCount = isDeepStrictEqual(
+    progressBefore,
+    progressState(world),
+  )
+    ? world.stagnationCount + 1
+    : 0;
   const randomDefinition = await planRandomEvent(input.story, world);
   const director = await planStoryEvents(
     input.story,
@@ -1132,8 +1164,6 @@ async function executeTurnCore(
       ),
     );
   }
-  await resolvePhoneSearch(input.story, world, action);
-
   const perceivedCharacterIds = new Set(
     stagedPerceptions.map(({ characterId }) => characterId),
   );

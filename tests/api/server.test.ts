@@ -63,6 +63,7 @@ function headers(
 
 function turn(
   installationId: string,
+  runId: string,
   requestId: string,
   action: unknown,
   extra: Record<string, unknown> = {},
@@ -70,7 +71,7 @@ function turn(
   return new Request("http://test/api/game/turn", {
     method: "POST",
     headers: headers(installationId),
-    body: JSON.stringify({ requestId, action, ...extra }),
+    body: JSON.stringify({ runId, requestId, action, ...extra }),
   });
 }
 
@@ -82,6 +83,10 @@ function tableCount(db: Database, table: string): number {
   return db
     .query<{ count: number }, []>(`SELECT count(*) AS count FROM ${table}`)
     .get()!.count;
+}
+
+function loadCurrentRun(db: Database): { id: string; turn: number } {
+  return db.query<{ id: string; turn: number }, []>("SELECT id, turn FROM runs").get()!;
 }
 
 test("strict game boundaries reject bad identities, JSON, actions, and extra fields", async () => {
@@ -98,6 +103,7 @@ test("strict game boundaries reject bad identities, JSON, actions, and extra fie
   ).toBe(400);
 
   const installationId = crypto.randomUUID();
+  const runId = crypto.randomUUID();
   const invalidJson = await handler(
     new Request("http://test/api/game/turn", {
       method: "POST",
@@ -109,10 +115,12 @@ test("strict game boundaries reject bad identities, JSON, actions, and extra fie
   expect(await json(invalidJson)).toEqual({ error: "INVALID_JSON" });
 
   for (const body of [
-    { requestId: "bad", action: { type: "wait" } },
-    { requestId: crypto.randomUUID(), action: { type: "dance" } },
-    { requestId: crypto.randomUUID(), action: { type: "wait", extra: true } },
-    { requestId: crypto.randomUUID(), action: { type: "wait" }, extra: true },
+    { runId, requestId: "bad", action: { type: "wait" } },
+    { runId: "bad", requestId: crypto.randomUUID(), action: { type: "wait" } },
+    { requestId: crypto.randomUUID(), action: { type: "wait" } },
+    { runId, requestId: crypto.randomUUID(), action: { type: "dance" } },
+    { runId, requestId: crypto.randomUUID(), action: { type: "wait", extra: true } },
+    { runId, requestId: crypto.randomUUID(), action: { type: "wait" }, extra: true },
   ]) {
     const response = await handler(
       new Request("http://test/api/game/turn", {
@@ -133,20 +141,26 @@ test("turn requires JSON media type before creating a run or calling the model",
     return scriptedModel(request);
   };
   const { db, handler } = await fixture("stories/fixture", model);
-  const body = JSON.stringify({
-    requestId: crypto.randomUUID(),
-    action: { type: "wait" },
-  });
-  const request = (contentType?: string) =>
+  const request = (
+    contentType: string | undefined,
+    installationId = crypto.randomUUID(),
+    runId = crypto.randomUUID(),
+  ) =>
     new Request("http://test/api/game/turn", {
       method: "POST",
       headers: {
         ...(contentType === undefined
           ? {}
           : { "content-type": contentType }),
-        "x-installation-id": crypto.randomUUID(),
+        "x-installation-id": installationId,
       },
-      body: new TextEncoder().encode(body),
+      body: new TextEncoder().encode(
+        JSON.stringify({
+          runId,
+          requestId: crypto.randomUUID(),
+          action: { type: "wait" },
+        }),
+      ),
     });
   const rejected = [
     undefined,
@@ -178,9 +192,18 @@ test("turn requires JSON media type before creating a run or calling the model",
     "Application/JSON ; Charset = UTF-8",
     'application/json; charset="UTF-8"',
   ];
-  for (const response of await Promise.all(
-    accepted.map((contentType) => handler(request(contentType))),
-  )) {
+  for (const contentType of accepted) {
+    const installationId = crypto.randomUUID();
+    const view = await json(
+      await handler(
+        new Request("http://test/api/game", {
+          headers: { "x-installation-id": installationId },
+        }),
+      ),
+    );
+    const response = await handler(
+      request(contentType, installationId, view.runId),
+    );
     expect(response.status).toBe(200);
   }
   expect(tableCount(db, "runs")).toBe(accepted.length);
@@ -338,8 +361,15 @@ test("turn returns a fresh view, is idempotent under concurrency, and never retu
   const { db, handler } = await fixture();
   const installationId = crypto.randomUUID();
   const requestId = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
   const makeRequest = () =>
-    turn(installationId, requestId, {
+    turn(installationId, initial.runId, requestId, {
       type: "move",
       to: "ancestral_hall",
     });
@@ -371,8 +401,15 @@ test("turn returns a fresh view, is idempotent under concurrency, and never retu
 test("incomplete stored turn JSON fails closed without leaking its narrative", async () => {
   const { db, handler } = await fixture();
   const installationId = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
   const committed = await handler(
-    turn(installationId, crypto.randomUUID(), { type: "wait" }),
+    turn(installationId, initial.runId, crypto.randomUUID(), { type: "wait" }),
   );
   expect(committed.status).toBe(200);
   db.query("UPDATE turn_requests SET result_json = ?").run(
@@ -393,8 +430,15 @@ test("incomplete stored turn JSON fails closed without leaking its narrative", a
 test("stored turn result must match the authoritative run turn", async () => {
   const { db, handler } = await fixture();
   const installationId = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
   const committed = await handler(
-    turn(installationId, crypto.randomUUID(), { type: "wait" }),
+    turn(installationId, initial.runId, crypto.randomUUID(), { type: "wait" }),
   );
   expect(committed.status).toBe(200);
   const row = db
@@ -431,7 +475,7 @@ test("model failure leaves the prior game view authoritative and hides provider 
     });
   const before = await json(await handler(gameRequest()));
   const failed = await handler(
-    turn(installationId, crypto.randomUUID(), { type: "wait" }),
+    turn(installationId, before.runId, crypto.randomUUID(), { type: "wait" }),
   );
   const failedText = await failed.text();
   const after = await json(await handler(gameRequest()));
@@ -449,9 +493,16 @@ test("model failure leaves the prior game view authoritative and hides provider 
 test("restart rejects any body, replaces all server game state, and accepts no notebook data", async () => {
   const { db, handler } = await fixture();
   const installationId = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
   const oldView = await json(
     await handler(
-      turn(installationId, crypto.randomUUID(), { type: "wait" }),
+      turn(installationId, initial.runId, crypto.randomUUID(), { type: "wait" }),
     ),
   );
   const rejected = await handler(
@@ -488,6 +539,79 @@ test("restart rejects any body, replaces all server game state, and accepts no n
   ).toBe(404);
 });
 
+test("a delayed envelope from before restart cannot advance the replacement run", async () => {
+  let modelCalls = 0;
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    modelCalls += 1;
+    return scriptedModel(request);
+  };
+  const { db, handler } = await fixture("stories/fixture", model);
+  const installationId = crypto.randomUUID();
+  const oldView = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+  const delayed = new Request("http://test/api/game/turn", {
+    method: "POST",
+    headers: headers(installationId),
+    body: JSON.stringify({
+      runId: oldView.runId,
+      requestId: crypto.randomUUID(),
+      action: { type: "wait" },
+    }),
+  });
+  const restarted = await json(
+    await handler(
+      new Request("http://test/api/game/restart", {
+        method: "POST",
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+
+  const response = await handler(delayed);
+  expect(response.status).toBe(409);
+  expect(await json(response)).toEqual({ error: "RUN_MISMATCH" });
+  expect(restarted.runId).not.toBe(oldView.runId);
+  expect(loadCurrentRun(db)).toEqual({ id: restarted.runId, turn: 0 });
+  expect(tableCount(db, "turn_requests")).toBe(0);
+  expect(modelCalls).toBe(0);
+});
+
+test("a new request after the ending is rejected as a conflict without calling the model", async () => {
+  let modelCalls = 0;
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    modelCalls += 1;
+    return scriptedModel(request);
+  };
+  const { db, handler } = await fixture("stories/fixture", model);
+  const installationId = crypto.randomUUID();
+  const view = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+  db.query("UPDATE runs SET ending_id = ? WHERE id = ?").run(
+    "truth",
+    view.runId,
+  );
+
+  const response = await handler(
+    turn(installationId, view.runId, crypto.randomUUID(), { type: "wait" }),
+  );
+
+  expect(response.status).toBe(409);
+  expect(await json(response)).toEqual({ error: "GAME_ALREADY_ENDED" });
+  expect(loadCurrentRun(db)).toEqual({ id: view.runId, turn: 0 });
+  expect(tableCount(db, "turn_requests")).toBe(0);
+  expect(modelCalls).toBe(0);
+});
+
 test("hidden co-located characters stay lazy and cannot be guessed as action targets", async () => {
   const root = copiedFixture();
   editJson(root, "characters/index.json", (index) => {
@@ -517,6 +641,7 @@ test("hidden co-located characters stay lazy and cannot be guessed as action tar
       }),
     )
   ).text();
+  const view = JSON.parse(viewText);
   expect(viewText).not.toContain("hidden_witness");
   expect(viewText).not.toContain("藏起来的人");
   expect(story.readTrace()).not.toContain("characters/hidden_witness.json");
@@ -526,7 +651,7 @@ test("hidden co-located characters stay lazy and cannot be guessed as action tar
     { type: "inspect", targetId: "hidden_witness" },
   ]) {
     const response = await handler(
-      turn(installationId, crypto.randomUUID(), action),
+      turn(installationId, view.runId, crypto.randomUUID(), action),
     );
     expect(response.status).toBe(422);
   }
@@ -617,7 +742,7 @@ test("item projection exposes only public legal affordances and accessible autho
   expect(
     (
       await handler(
-        turn(installationId, crypto.randomUUID(), {
+        turn(installationId, view.runId, crypto.randomUUID(), {
           type: "use",
           itemId: "key",
           targetId: "hidden",
@@ -628,7 +753,7 @@ test("item projection exposes only public legal affordances and accessible autho
   expect(
     (
       await handler(
-        turn(installationId, crypto.randomUUID(), {
+        turn(installationId, view.runId, crypto.randomUUID(), {
           type: "use",
           itemId: "key",
           targetId: "ancestral_hall",
@@ -639,7 +764,7 @@ test("item projection exposes only public legal affordances and accessible autho
   expect(
     (
       await handler(
-        turn(installationId, crypto.randomUUID(), {
+        turn(installationId, view.runId, crypto.randomUUID(), {
           type: "use",
           itemId: "key",
           targetId: "lin_qiu",
@@ -676,7 +801,7 @@ test("phone stays lazy, exposes public actions and loads only discovered page bo
 
   const searched = await json(
     await handler(
-      turn(installationId, crypto.randomUUID(), {
+      turn(installationId, first.runId, crypto.randomUUID(), {
         type: "phone.search",
         query: "祠堂",
       }),

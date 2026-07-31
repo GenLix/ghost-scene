@@ -24,6 +24,11 @@
       "value": true
     },
     {
+      "type": "set_flag",
+      "id": "truth_route_active",
+      "value": true
+    },
+    {
       "type": "move_character",
       "characterId": "chief",
       "locationId": "village_gate"

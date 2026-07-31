@@ -1,6 +1,7 @@
 import type { GameView, PlayerAction } from "../../src/contracts";
 
 export interface TurnEnvelope {
+  runId: string;
   requestId: string;
   action: PlayerAction;
 }
@@ -31,7 +32,8 @@ export function createApi(installationId: string) {
   const headers = { "x-installation-id": installationId };
   return {
     load: () => fetch("/api/game", { headers }).then(read),
-    envelope: (action: PlayerAction): TurnEnvelope => ({
+    envelope: (runId: string, action: PlayerAction): TurnEnvelope => ({
+      runId,
       requestId: crypto.randomUUID(),
       action,
     }),

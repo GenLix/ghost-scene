@@ -89,7 +89,7 @@ export const ManifestSchema = z
     initialConfirmedLocationIds: z.array(NonEmptyString).min(1),
     capabilities: z
       .object({
-        map: z.boolean(),
+        map: z.literal(true),
         inventory: z.boolean(),
         phone: PhoneCapabilitySchema,
       })

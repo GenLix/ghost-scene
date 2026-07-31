@@ -100,8 +100,8 @@ export function App({ api }: { api: GameApi }) {
   }
 
   function submit(action: PlayerAction): void {
-    if (locked.current || retry || view?.ending) return;
-    void submitEnvelope(api.envelope(action));
+    if (locked.current || retry || !view || view.ending) return;
+    void submitEnvelope(api.envelope(view.runId, action));
   }
 
   async function restart(): Promise<void> {

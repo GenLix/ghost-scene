@@ -52,6 +52,7 @@ const PlayerActionSchema: z.ZodType<PlayerAction> = z.discriminatedUnion(
 );
 const TurnRequestSchema = z
   .object({
+    runId: z.string().uuid(),
     requestId: z.string().uuid(),
     action: PlayerActionSchema,
   })
@@ -207,6 +208,8 @@ function publicError(error: unknown): Response {
   if (ruleErrors.has(code)) return errorResponse(code, 422);
   if (
     code === "STORY_MISMATCH" ||
+    code === "RUN_MISMATCH" ||
+    code === "GAME_ALREADY_ENDED" ||
     code === "TURN_CONFLICT" ||
     code === "RESULT_TURN_MISMATCH"
   ) {
@@ -306,6 +309,7 @@ export function createHandler({
 
       const body = await turnRequest(request);
       const run = await getOrCreateRun(db, installation, story);
+      if (body.runId !== run.id) throw new Error("RUN_MISMATCH");
       await runTurn({
         db,
         story,

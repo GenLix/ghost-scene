@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { realpath } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import type { z } from "zod";
 
@@ -81,8 +82,20 @@ export class StoryRepository {
     }
   }
 
-  loadLocation(id: string): Promise<LocationDefinition> {
-    return this.read(this.find(this.worldIndex.locations, id, "location").file, LocationSchema);
+  async loadLocation(id: string): Promise<LocationDefinition> {
+    const entry = this.find(this.worldIndex.locations, id, "location");
+    const location = await this.read(entry.file, LocationSchema);
+    if (
+      location.id !== entry.id ||
+      location.name !== entry.name ||
+      !isDeepStrictEqual(
+        [...location.exits].sort(),
+        [...entry.exits].sort(),
+      )
+    ) {
+      throw new Error(`LOCATION_INDEX_MISMATCH: ${id}`);
+    }
+    return location;
   }
 
   loadCharacter(id: string): Promise<CharacterDefinition> {

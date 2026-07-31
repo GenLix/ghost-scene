@@ -54,6 +54,32 @@ test("disabled phone capability needs no index", async () => {
   expect(story.readTrace().some((path) => path.startsWith("phone/"))).toBe(false);
 });
 
+test("the runtime manifest boundary requires every story to enable maps", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ghost-map-required-"));
+  cpSync("stories/fixture", root, { recursive: true });
+  const manifestPath = join(root, "manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  manifest.capabilities.map = false;
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+
+  await expect(StoryRepository.open(root)).rejects.toThrow();
+});
+
+test("a location chunk must match its compact map index when loaded", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ghost-map-mismatch-"));
+  cpSync("stories/fixture", root, { recursive: true });
+  const locationPath = join(root, "world/village_gate.json");
+  const location = JSON.parse(readFileSync(locationPath, "utf8"));
+  location.exits = [];
+  writeFileSync(locationPath, JSON.stringify(location));
+  const story = await StoryRepository.open(root);
+
+  await expect(story.loadLocation("village_gate")).rejects.toThrow(
+    "LOCATION_INDEX_MISMATCH",
+  );
+  expect(story.readTrace()).not.toContain("world/ancestral_hall.json");
+});
+
 test("items and allowlisted assets load lazily through the repository", async () => {
   const story = await StoryRepository.open("stories/fixture");
   expect(story.readTrace().some((path) => path === "items.json")).toBe(false);

@@ -379,6 +379,51 @@ test("failed restart preserves local data and a lost committed response reconcil
   expect(restartPosts).toBe(2);
 });
 
+test("a browser turn envelope stays bound to the run that created it across restart", async ({
+  page,
+}) => {
+  let envelope: any;
+  await page.route("**/api/game/turn", async (route) => {
+    envelope = route.request().postDataJSON();
+    await route.abort("failed");
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "等待" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  const oldRunId = envelope.runId;
+  expect(typeof oldRunId).toBe("string");
+  await page.unroute("**/api/game/turn");
+
+  await page.getByRole("button", { name: "重新开始" }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  const replay = await page.evaluate(async (delayed) => {
+    const installationId = localStorage.getItem("ghost.installationId")!;
+    const headers = {
+      "content-type": "application/json",
+      "x-installation-id": installationId,
+    };
+    const current = await fetch("/api/game", { headers }).then((response) =>
+      response.json(),
+    );
+    const response = await fetch("/api/game/turn", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(delayed),
+    });
+    const body = await response.json();
+    const after = await fetch("/api/game", { headers }).then((result) =>
+      result.json(),
+    );
+    return { status: response.status, body, current, after };
+  }, envelope);
+
+  expect(replay.current.runId).not.toBe(oldRunId);
+  expect(replay.status).toBe(409);
+  expect(replay.body).toEqual({ error: "RUN_MISMATCH" });
+  expect(replay.after.runId).toBe(replay.current.runId);
+  expect(replay.after.turn).toBe(0);
+});
+
 test("phone is optional, uses only projected actions, and authored page reading is local", async ({
   page,
 }) => {

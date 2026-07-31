@@ -10,6 +10,7 @@ import { openDatabase } from "../../src/store/database";
 import {
   getOrCreateRun,
   loadRun,
+  loadRunEngineState,
   restartRun,
 } from "../../src/store/runs";
 import { StoryRepository } from "../../src/story/repository";
@@ -175,6 +176,141 @@ test("same request is committed exactly once sequentially and concurrently", asy
       .get(run.id),
   ).toEqual({ count: 1 });
   expect(calls).toBe(2);
+});
+
+test("a reached ending freezes new turns while its committed request remains retryable", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [
+      {
+        id: "finish",
+        file: "story/beats/finish.json",
+        phaseId: "opening",
+        requiredFlags: [],
+      },
+    ];
+    index.events = [];
+    index.recoveryGoals = [];
+    index.endings = [
+      { id: "truth", title: "真相", requiresBeatIds: ["finish"] },
+    ];
+  });
+  writeFileSync(
+    join(root, "story/beats/finish.json"),
+    JSON.stringify({
+      id: "finish",
+      conditions: [],
+      effects: [{ type: "reach_ending", endingId: "truth" }],
+      narrative: ["真相已经揭开。"],
+    }),
+  );
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "ended-runtime", story);
+
+  const ending = await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "reach-ending",
+    action: { type: "wait" },
+    model: quietModel,
+  });
+  expect(loadRun(db, run.id).endingId).toBe("truth");
+  expect(loadRunEngineState(db, run.id).stagnationCount).toBe(0);
+  const before = tableSnapshot(db);
+  expect(
+    await runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "reach-ending",
+      action: { type: "wait" },
+      model: async () => {
+        throw new Error("idempotent ending retry called model");
+      },
+    }),
+  ).toEqual(ending);
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "after-ending",
+      action: { type: "wait" },
+      model: async () => {
+        throw new Error("ended run called model");
+      },
+    }),
+  ).rejects.toThrow("GAME_ALREADY_ENDED");
+  expect(tableSnapshot(db)).toEqual(before);
+});
+
+test("an authored effect cannot reach an ending before all required beats", async () => {
+  const root = copiedFixture();
+  editJson(root, "manifest.json", (manifest) => {
+    manifest.initialItemHolders = [
+      { itemId: "rope", holder: { type: "player", id: "player" } },
+    ];
+  });
+  editJson(root, "items.json", (items) => {
+    items.splice(0, items.length, {
+      id: "rope",
+      name: "麻绳",
+      description: "一段麻绳。",
+      initialHolder: { type: "player", id: "player" },
+      actions: ["use"],
+      useTargets: ["chief"],
+      useOutcomes: [
+        {
+          targetId: "chief",
+          conditions: [],
+          effects: [{ type: "reach_ending", endingId: "truth" }],
+          narrative: ["不应提前结束。"],
+        },
+      ],
+    });
+  });
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [
+      {
+        id: "required",
+        file: "story/beats/required.json",
+        phaseId: "opening",
+        requiredFlags: ["never"],
+      },
+    ];
+    index.events = [];
+    index.recoveryGoals = [];
+    index.endings = [
+      { id: "truth", title: "真相", requiresBeatIds: ["required"] },
+    ];
+  });
+  writeFileSync(
+    join(root, "story/beats/required.json"),
+    JSON.stringify({
+      id: "required",
+      conditions: [],
+      effects: [{ type: "reach_ending", endingId: "truth" }],
+      narrative: ["真正的结局。"],
+    }),
+  );
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "ending-requirements", story);
+  const before = tableSnapshot(db);
+
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "bypass-ending",
+      action: { type: "use", itemId: "rope", targetId: "chief" },
+      model: quietModel,
+    }),
+  ).rejects.toThrow("ENDING_REQUIREMENTS_NOT_MET");
+  expect(tableSnapshot(db)).toEqual(before);
 });
 
 test("a rejected queued turn does not poison the run queue", async () => {
@@ -532,7 +668,7 @@ test("blocked-goal recovery attempts advance across turns and use the alternate 
   expect(loadRun(db, run.id).flags).toMatchObject({
     escape_attempted: true,
     distraction_attempted: true,
-    bound_route_active: true,
+    truth_route_active: true,
   });
   expect(
     db
@@ -800,6 +936,159 @@ test("phone search returns no locked or unmatched authored page and never calls 
       .get(run.id),
   ).toEqual({ count: 0 });
   expect(calls).toBe(0);
+});
+
+test("inspect, talk, and unmatched search accumulate real stagnation before pressure acts", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.endings = [];
+    index.recoveryGoals = [];
+    index.events = [
+      {
+        id: "pressure",
+        file: "story/events/pressure.json",
+        phaseId: "opening",
+        requiredFlags: [],
+        actorIds: [],
+        forced: true,
+        blockedGoalTags: [],
+        trigger: { type: "stagnation", afterTurns: 3 },
+      },
+    ];
+  });
+  writeFileSync(
+    join(root, "story/events/pressure.json"),
+    JSON.stringify({
+      id: "pressure",
+      summary: "停滞压力。",
+      actorIds: [],
+      conditions: [],
+      effects: [{ type: "set_flag", id: "pressure_fired", value: true }],
+      narrative: ["雾从四面压近。"],
+    }),
+  );
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "real-stagnation", story);
+  const actions = [
+    { type: "inspect" as const, targetId: "village_gate" },
+    { type: "talk" as const, characterId: "chief", text: "……" },
+    { type: "phone.search" as const, query: "天气" },
+  ];
+
+  for (const [index, action] of actions.entries()) {
+    await runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: `stagnant-${index}`,
+      action,
+      model: quietModel,
+    });
+    expect(loadRunEngineState(db, run.id).stagnationCount).toBe(index + 1);
+  }
+  expect(loadRun(db, run.id).flags.pressure_fired).toBe(true);
+  expect(loadRunEngineState(db, run.id).stagnationCount).toBe(3);
+});
+
+test("authoritative progress resets stagnation regardless of action type", async () => {
+  const root = copiedFixture();
+  editJson(root, "manifest.json", (manifest) => {
+    manifest.initialConfirmedLocationIds = ["village_gate"];
+  });
+  editJson(root, "story/index.json", (index) => {
+    index.phases.push({ id: "investigation" });
+    index.beats = [
+      {
+        id: "progress",
+        file: "story/beats/progress.json",
+        phaseId: "opening",
+        requiredFlags: [],
+      },
+    ];
+    index.events = [];
+    index.recoveryGoals = [];
+    index.endings = [];
+  });
+  writeFileSync(
+    join(root, "story/beats/progress.json"),
+    JSON.stringify({
+      id: "progress",
+      conditions: [],
+      effects: [
+        { type: "set_flag", id: "clue_found", value: true },
+        {
+          type: "move_character",
+          characterId: "chief",
+          locationId: "ancestral_hall",
+        },
+        { type: "reveal_location", locationId: "ancestral_hall" },
+        { type: "advance_phase", phaseId: "investigation" },
+      ],
+      narrative: ["新的线索推动了调查。"],
+    }),
+  );
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "progress-reset", story);
+  db.query(
+    "UPDATE run_engine_state SET stagnation_count = 4 WHERE run_id = ?",
+  ).run(run.id);
+
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "progress-on-wait",
+    action: { type: "wait" },
+    model: quietModel,
+  });
+  expect(loadRunEngineState(db, run.id).stagnationCount).toBe(0);
+  expect(loadRun(db, run.id)).toMatchObject({
+    phaseId: "investigation",
+    flags: { clue_found: true },
+    characterLocations: { chief: "ancestral_hall" },
+  });
+  expect(
+    db
+      .query(
+        "SELECT discovery_id FROM discoveries WHERE run_id = ? AND kind IN ('beat', 'location') ORDER BY kind, discovery_id",
+      )
+      .all(run.id),
+  ).toContainEqual({ discovery_id: "progress" });
+});
+
+test("movement, item-holder changes, and authored page discovery each reset stagnation", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    index.beats = [];
+    index.events = [];
+    index.recoveryGoals = [];
+    index.endings = [];
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "concrete-progress", story);
+  const progressActions = [
+    { type: "move" as const, to: "ancestral_hall" },
+    { type: "take" as const, itemId: "rope" },
+    { type: "phone.search" as const, query: "祠堂" },
+  ];
+  for (const [index, action] of progressActions.entries()) {
+    db.query(
+      "UPDATE run_engine_state SET stagnation_count = 4 WHERE run_id = ?",
+    ).run(run.id);
+    await runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: `progress-${index}`,
+      action,
+      model: quietModel,
+    });
+    expect(loadRunEngineState(db, run.id).stagnationCount).toBe(0);
+  }
 });
 
 test("configured stagnation and phase-entry events fire once without Director model choice", async () => {
@@ -1337,7 +1626,7 @@ test("insufficient unseen recovery capacity takes the alternate, while repeatabl
       model: recoveryModel,
     });
   }
-  expect(loadRun(insufficientDb, insufficientRun.id).flags.bound_route_active).toBe(
+  expect(loadRun(insufficientDb, insufficientRun.id).flags.truth_route_active).toBe(
     true,
   );
 
@@ -1365,7 +1654,7 @@ test("insufficient unseen recovery capacity takes the alternate, while repeatabl
       model: recoveryModel,
     });
   }
-  expect(loadRun(repeatDb, repeatRun.id).flags.bound_route_active).toBe(true);
+  expect(loadRun(repeatDb, repeatRun.id).flags.truth_route_active).toBe(true);
   expect(
     repeatDb
       .query(

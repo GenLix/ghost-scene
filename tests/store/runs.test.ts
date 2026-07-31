@@ -457,6 +457,80 @@ test("request lookup is read-only and a committed request advances exactly once"
   expect(loadRun(db, run.id).turn).toBe(1);
 });
 
+test("commit authority enforces ending requirements and permanently freezes an ended run", async () => {
+  const { story, db } = await fixture();
+  const run = await getOrCreateRun(db, "ending-authority", story);
+  const result: TurnResult = { turn: 1, narrative: [], events: [] };
+  const incomplete = {
+    ...baseProjection(db, run),
+    endingId: "truth",
+    discoveries: [{ kind: "beat" as const, id: "opening" }],
+  };
+  const before = tableSnapshot(db);
+
+  expect(() =>
+    commitTurn(
+      db,
+      run.id,
+      "missing-required-beat",
+      0,
+      result,
+      incomplete,
+      story,
+    ),
+  ).toThrow("ENDING_REQUIREMENTS_NOT_MET");
+  expect(tableSnapshot(db)).toEqual(before);
+
+  const complete = {
+    ...incomplete,
+    discoveries: [
+      { kind: "beat" as const, id: "opening" },
+      { kind: "beat" as const, id: "truth_revealed" },
+    ],
+  };
+  const committed = commitTurn(
+    db,
+    run.id,
+    "reach-ending",
+    0,
+    result,
+    complete,
+    story,
+  );
+  expect(loadRun(db, run.id).endingId).toBe("truth");
+  const ended = tableSnapshot(db);
+  expect(
+    commitTurn(
+      db,
+      run.id,
+      "reach-ending",
+      0,
+      { turn: 1, narrative: ["ignored retry"], events: [] },
+      complete,
+      story,
+    ),
+  ).toEqual(committed);
+
+  for (const [requestId, projection] of [
+    ["advance-ended-run", undefined],
+    ["clear-ending", { ...complete, endingId: undefined }],
+    ["switch-ending", { ...complete, endingId: "invented" }],
+  ] as const) {
+    expect(() =>
+      commitTurn(
+        db,
+        run.id,
+        requestId,
+        1,
+        { turn: 2, narrative: [], events: [] },
+        projection,
+        projection ? story : undefined,
+      ),
+    ).toThrow("GAME_ALREADY_ENDED");
+    expect(tableSnapshot(db)).toEqual(ended);
+  }
+});
+
 test("turn conflicts roll back without writing a request", async () => {
   const { story, db } = await fixture();
   const run = await getOrCreateRun(db, "install-a", story);
