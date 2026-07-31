@@ -2676,6 +2676,55 @@ test("only signed run-scoped projected asset capabilities can read authored byte
   );
 });
 
+test("asset capabilities reject every non-canonical base64url signature before reading assets", async () => {
+  const { handler, story } = await fixture();
+  const installationId = crypto.randomUUID();
+  const view = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+  const projected = new URL(view.scene.image, "http://test");
+  const signature = projected.searchParams.get("signature")!;
+  const alphabet =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const finalIndex = alphabet.indexOf(signature.at(-1)!);
+
+  expect(signature).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(finalIndex % 4).toBe(0);
+  expect((await handler(new Request(projected))).status).toBe(200);
+
+  const padBitVariant =
+    `${signature.slice(0, -1)}${alphabet[finalIndex + 1]!}`;
+  const variants = [
+    `${signature}=`,
+    `${signature}!`,
+    `${signature} `,
+    padBitVariant,
+  ];
+  expect(Buffer.from(padBitVariant, "base64url")).toEqual(
+    Buffer.from(signature, "base64url"),
+  );
+  expect(Buffer.from(padBitVariant, "base64url").toString("base64url")).toBe(
+    signature,
+  );
+
+  for (const variant of variants) {
+    const invalid = new URL(projected);
+    invalid.searchParams.set("signature", variant);
+    const attempt = await story.captureReads(() =>
+      handler(new Request(invalid)),
+    );
+    expect(attempt.value.status).toBe(404);
+    expect(await json(attempt.value)).toEqual({ error: "NOT_FOUND" });
+    expect(attempt.reads.filter((path) => path.startsWith("assets/"))).toEqual(
+      [],
+    );
+  }
+});
+
 test("restart JSON authority rejects stale, duplicate, wrong-mode, and malformed requests", async () => {
   const { db, handler } = await fixture();
   const installationId = crypto.randomUUID();

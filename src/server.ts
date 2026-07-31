@@ -457,7 +457,8 @@ export function createHandler({
       storyId !== story.manifest.id ||
       storyVersion !== story.manifest.version ||
       !InstallationIdSchema.safeParse(runId).success ||
-      !/^(?:0|[1-9]\d*)$/.test(turnText)
+      !/^(?:0|[1-9]\d*)$/.test(turnText) ||
+      !/^[A-Za-z0-9_-]{43}$/.test(signatureText)
     ) {
       return false;
     }
@@ -491,6 +492,7 @@ export function createHandler({
     } catch {
       return false;
     }
+    if (supplied.toString("base64url") !== signatureText) return false;
     const expected = createHmac("sha256", assetSecret)
       .update(assetPayload(runId, issuedTurn, assetPath))
       .digest();
