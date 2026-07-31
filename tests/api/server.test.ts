@@ -13,6 +13,10 @@ import { join } from "node:path";
 
 import type { JsonModel, ModelRequest } from "../../src/ai/call-json";
 import type { TurnResult } from "../../src/contracts";
+import type {
+  TurnMetrics,
+  TurnMetricsSink,
+} from "../../src/runtime-harness/metrics";
 import { createHandler } from "../../src/server";
 import { openDatabase } from "../../src/store/database";
 import { commitTurn } from "../../src/store/runs";
@@ -41,6 +45,7 @@ async function fixture(
       newRunsPerMinute: number;
     };
     now?: () => number;
+    metricsSink?: TurnMetricsSink;
   } = {},
 ) {
   const db = openDatabase(":memory:");
@@ -51,6 +56,119 @@ async function fixture(
     handler: createHandler({ db, story, model, ...options }),
   };
 }
+
+test("HTTP turns preserve complete metrics without player or model text", async () => {
+  const observed: TurnMetrics[] = [];
+  const playerSentinel = "PLAYER_TEXT_MUST_NOT_ENTER_METRICS";
+  const modelSentinel = "MODEL_TEXT_MUST_NOT_ENTER_METRICS";
+  const model: JsonModel = async <T>(request: ModelRequest<T>) =>
+    (request.purpose === "director"
+      ? {
+          eventIds: [],
+          awakenCharacterIds: [],
+          reasonCode: "none",
+        }
+      : {
+          characterId: String(
+            (request.input as { character: { id: string } }).character.id,
+          ),
+          speech: modelSentinel,
+        }) as T;
+  const { handler } = await fixture("stories/fixture", model, {
+    metricsSink: (metrics) => {
+      observed.push(metrics);
+    },
+  });
+  const installationId = crypto.randomUUID();
+  const game = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+
+  const response = await handler(
+    turn(installationId, game.runId, crypto.randomUUID(), {
+      type: "talk",
+      characterId: "chief",
+      text: playerSentinel,
+    }),
+  );
+
+  expect(response.status).toBe(200);
+  expect(observed).toHaveLength(1);
+  expect(Object.keys(observed[0]!).sort()).toEqual([
+    "affectedCharacterIds",
+    "memoryIdsByCharacter",
+    "modelCalls",
+    "rejectedProposals",
+    "retrievedMemoryIdsByCharacter",
+    "storyChunksRead",
+    "totalDurationMs",
+  ]);
+  expect(observed[0]!.affectedCharacterIds).toContain("chief");
+  expect(observed[0]!.storyChunksRead.length).toBeGreaterThan(0);
+  expect(observed[0]!.modelCalls.some(({ characterId }) => characterId === "chief")).toBe(true);
+  expect(Object.keys(observed[0]!.retrievedMemoryIdsByCharacter)).toContain("chief");
+  const serialized = JSON.stringify(observed[0]);
+  expect(serialized).not.toContain(playerSentinel);
+  expect(serialized).not.toContain(modelSentinel);
+});
+
+test("HTTP committed retries do not emit duplicate metrics", async () => {
+  const observed: TurnMetrics[] = [];
+  const { handler } = await fixture("stories/fixture", scriptedModel, {
+    metricsSink: (metrics) => {
+      observed.push(metrics);
+    },
+  });
+  const installationId = crypto.randomUUID();
+  const game = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+  const requestId = crypto.randomUUID();
+  const request = () =>
+    turn(installationId, game.runId, requestId, { type: "wait" });
+
+  expect((await handler(request())).status).toBe(200);
+  expect((await handler(request())).status).toBe(200);
+  expect(observed).toHaveLength(1);
+});
+
+test("HTTP metrics sink failures never change game authority", async () => {
+  let sinkCalls = 0;
+  const { db, handler } = await fixture("stories/fixture", scriptedModel, {
+    metricsSink: () => {
+      sinkCalls += 1;
+      throw new Error("metrics unavailable");
+    },
+  });
+  const installationId = crypto.randomUUID();
+  const game = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+
+  expect(
+    (
+      await handler(
+        turn(installationId, game.runId, crypto.randomUUID(), {
+          type: "wait",
+        }),
+      )
+    ).status,
+  ).toBe(200);
+  expect(sinkCalls).toBe(1);
+  expect(loadCurrentRun(db)).toEqual({ id: game.runId, turn: 1 });
+});
 
 function copiedFixture(): string {
   const root = mkdtempSync(join(tmpdir(), "ghost-api-story-"));

@@ -5,6 +5,10 @@ import { z } from "zod";
 import type { JsonModel, ModelRequest } from "./ai/call-json";
 import { toGameView, toPhoneView } from "./api/view";
 import type { PlayerAction, RunSnapshot } from "./contracts";
+import type {
+  TurnMetrics,
+  TurnMetricsSink,
+} from "./runtime-harness/metrics";
 import { runTurn } from "./runtime-harness/run-turn";
 import { openDatabase, type Database } from "./store/database";
 import {
@@ -356,6 +360,10 @@ export function handle(request: Request): Response {
     : new Response("Not found", { status: 404 });
 }
 
+export function writeTurnMetrics(metrics: TurnMetrics): void {
+  process.stdout.write(`${JSON.stringify(metrics)}\n`);
+}
+
 export function createHandler({
   db,
   story,
@@ -363,6 +371,7 @@ export function createHandler({
   staticRoot = "dist/web",
   limits = DEFAULT_SERVER_LIMITS,
   now = Date.now,
+  metricsSink,
 }: {
   db: Database;
   story: StoryRepository;
@@ -370,6 +379,7 @@ export function createHandler({
   staticRoot?: string;
   limits?: ServerLimits;
   now?: () => number;
+  metricsSink?: TurnMetricsSink;
 }): (request: Request) => Promise<Response> {
   const safeLimits = parseServerLimits(limits);
   const acceptedTurns: number[] = [];
@@ -518,6 +528,7 @@ export function createHandler({
           requestId: body.requestId,
           action: body.action,
           model: guardedModel,
+          metricsSink,
         });
       } finally {
         await Promise.allSettled(inFlightModelCalls);
@@ -563,6 +574,7 @@ if (import.meta.main) {
       story,
       model: callJson,
       limits,
+      metricsSink: writeTurnMetrics,
     }),
   });
 }

@@ -33,6 +33,18 @@ bun run dev
 
 `x-installation-id` 只是单机安装标识，不是身份认证。上述额度在一个服务进程内对所有 installation 共享，用于限制匿名成本；多进程或公开部署仍必须在网关增加账号、IP 与总体流量策略。
 
+## 发行校验与运行指标
+
+默认门禁中的 `bun run story:check` 始终校验 `stories/fixture`，不会受环境中的 `STORY_ROOT` 影响。发布替换故事包前必须另外运行：
+
+```bash
+STORY_ROOT=stories/my-story bun run story:check:release
+# 或
+bun run story:check:release stories/my-story
+```
+
+生产服务器仍按需加载故事，不会在启动时全量读取故事包。每个实际执行的回合会向标准输出写入一行 JSON 指标，保留受影响角色、按角色提交与检索的记忆 ID、读取的故事块、模型调用、被拒提案和总耗时；不记录玩家原文或模型输出。已提交请求的重复重试不会重复写指标，指标输出失败也不会改变游戏状态。
+
 ## 三层边界
 
 1. 游戏引擎位于 `src/`，负责规则校验、存档事务、NPC 私有记忆、按需检索和 AI 导演。Runtime Harness 是引擎内部的运行与检索能力，不是测试工具或剧本创作助手。

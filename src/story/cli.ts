@@ -1,6 +1,6 @@
 import { validateStory } from "./validate";
 
-const root = process.argv[2];
+const root = process.argv[2] ?? process.env.STORY_ROOT;
 if (!root) {
   console.error("usage: bun src/story/cli.ts <story-root>");
   process.exit(2);

@@ -1214,9 +1214,12 @@ test("rejects an indexed release symlink whose lexical path enters checkpoints",
 });
 
 test("CLI reserves exit 2 for usage and prints nothing for a valid story", async () => {
+  const noStoryRoot = { ...process.env };
+  delete noStoryRoot.STORY_ROOT;
   const missingRoot = Bun.spawn(["bun", "src/story/cli.ts"], {
     stdout: "pipe",
     stderr: "pipe",
+    env: noStoryRoot,
   });
   const missingRootError = await new Response(missingRoot.stderr).text();
   expect(await missingRoot.exited).toBe(2);
@@ -1229,4 +1232,50 @@ test("CLI reserves exit 2 for usage and prints nothing for a valid story", async
   const validOutput = await new Response(valid.stderr).text();
   expect(await valid.exited).toBe(0);
   expect(validOutput).toBe("");
+});
+
+test("release story check accepts configured roots and reserves exit 2 for missing configuration", async () => {
+  const noStoryRoot = { ...process.env };
+  delete noStoryRoot.STORY_ROOT;
+  const valid = Bun.spawn(["bun", "run", "story:check:release"], {
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...noStoryRoot, STORY_ROOT: "stories/fixture" },
+  });
+  expect(await valid.exited).toBe(0);
+  expect(await new Response(valid.stderr).text()).not.toContain("INVALID_");
+
+  const invalid = Bun.spawn(["bun", "run", "story:check:release"], {
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...noStoryRoot, STORY_ROOT: join(tmpdir(), "missing-story-root") },
+  });
+  expect(await invalid.exited).toBe(1);
+  expect(await new Response(invalid.stderr).text()).toContain("INVALID_STORY");
+
+  const missing = Bun.spawn(["bun", "run", "story:check:release"], {
+    stdout: "pipe",
+    stderr: "pipe",
+    env: noStoryRoot,
+  });
+  expect(await missing.exited).toBe(2);
+  expect(await new Response(missing.stderr).text()).toContain(
+    "usage: bun src/story/cli.ts <story-root>",
+  );
+});
+
+test("fixture story check ignores an ambient release root", async () => {
+  const gate = Bun.spawn(["bun", "run", "story:check"], {
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      ...process.env,
+      STORY_ROOT: join(tmpdir(), "ambient-invalid-story-root"),
+    },
+  });
+
+  expect(await gate.exited).toBe(0);
+  const stderr = await new Response(gate.stderr).text();
+  expect(stderr).not.toContain("ambient-invalid-story-root");
+  expect(stderr).not.toContain("INVALID_");
 });

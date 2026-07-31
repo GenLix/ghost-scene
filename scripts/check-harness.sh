@@ -12,10 +12,8 @@ required=(
 for path in "${required[@]}"; do
   test -e "$path" || { echo "missing: $path" >&2; exit 1; }
 done
-for root in src web; do
-  test -d "$root" || continue
-  if rg -n "from [\"'][^\"']*(scripts|tests|fixtures|checkpoints|validation[-_ ]artifacts)/|import\\([\"'][^\"']*(scripts|tests|fixtures|checkpoints|validation[-_ ]artifacts)/" "$root"; then
-    echo "production code imports development artifacts" >&2
-    exit 1
-  fi
-done
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if ! bun "$script_dir/check-import-boundaries.ts" "$PWD/src" "$PWD/web"; then
+  echo "production code imports development artifacts" >&2
+  exit 1
+fi
