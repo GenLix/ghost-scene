@@ -3,15 +3,18 @@ import { z } from "zod";
 import {
   MAX_DIRECTOR_CANDIDATE_EVENTS,
   MAX_DIRECTOR_EVENT_SUMMARY_LENGTH,
-  MAX_DIRECTOR_ID_LENGTH,
   MAX_EVENT_ACTOR_IDS,
+  MAX_STORY_ENTITY_ID_LENGTH,
 } from "./limits";
 
 const NonEmptyString = z.string().min(1);
-const DirectorId = NonEmptyString.max(MAX_DIRECTOR_ID_LENGTH);
+export const StoryEntityIdSchema = NonEmptyString.max(
+  MAX_STORY_ENTITY_ID_LENGTH,
+).refine((value) => value.trim() === value);
+const StoryEntityId = StoryEntityIdSchema;
 export const RelationshipSchema = z
   .object({
-    characterId: NonEmptyString,
+    characterId: StoryEntityId,
     description: NonEmptyString,
   })
   .strict();
@@ -27,47 +30,47 @@ export const ProtagonistSchema = z
   .strict();
 
 export const ConditionSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("flag"), id: NonEmptyString, equals: z.boolean() }).strict(),
+  z.object({ type: z.literal("flag"), id: StoryEntityId, equals: z.boolean() }).strict(),
   z
     .object({
       type: z.literal("location"),
-      characterId: NonEmptyString,
-      locationId: NonEmptyString,
+      characterId: StoryEntityId,
+      locationId: StoryEntityId,
     })
     .strict(),
   z
     .object({
       type: z.literal("item_holder"),
-      itemId: NonEmptyString,
+      itemId: StoryEntityId,
       holderType: z.enum(["player", "location", "character"]),
-      holderId: NonEmptyString,
+      holderId: StoryEntityId,
     })
     .strict(),
 ]);
 
 export const EffectSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("set_flag"), id: NonEmptyString, value: z.boolean() }).strict(),
+  z.object({ type: z.literal("set_flag"), id: StoryEntityId, value: z.boolean() }).strict(),
   z
     .object({
       type: z.literal("move_character"),
-      characterId: NonEmptyString,
-      locationId: NonEmptyString,
+      characterId: StoryEntityId,
+      locationId: StoryEntityId,
     })
     .strict(),
-  z.object({ type: z.literal("reveal_location"), locationId: NonEmptyString }).strict(),
-  z.object({ type: z.literal("advance_phase"), phaseId: NonEmptyString }).strict(),
-  z.object({ type: z.literal("reach_ending"), endingId: NonEmptyString }).strict(),
+  z.object({ type: z.literal("reveal_location"), locationId: StoryEntityId }).strict(),
+  z.object({ type: z.literal("advance_phase"), phaseId: StoryEntityId }).strict(),
+  z.object({ type: z.literal("reach_ending"), endingId: StoryEntityId }).strict(),
 ]);
 
 export const LocationSchema = z
   .object({
-    id: NonEmptyString,
+    id: StoryEntityId,
     name: NonEmptyString,
     description: NonEmptyString,
     image: NonEmptyString.optional(),
-    exits: z.array(NonEmptyString),
-    visibleCharacterIds: z.array(NonEmptyString).default([]),
-    itemIds: z.array(NonEmptyString).default([]),
+    exits: z.array(StoryEntityId),
+    visibleCharacterIds: z.array(StoryEntityId).default([]),
+    itemIds: z.array(StoryEntityId).default([]),
   })
   .strict();
 
@@ -82,14 +85,14 @@ const InitialMemorySchema = z
 
 export const CharacterSchema = z
   .object({
-    id: NonEmptyString,
+    id: StoryEntityId,
     name: NonEmptyString,
     image: NonEmptyString.optional(),
     profile: NonEmptyString,
     goals: z.array(NonEmptyString).min(1),
     abilities: z.array(NonEmptyString),
     relationships: z.array(RelationshipSchema),
-    initialLocationId: NonEmptyString,
+    initialLocationId: StoryEntityId,
     initialMemories: z.array(InitialMemorySchema),
   })
   .strict();
@@ -101,13 +104,13 @@ const PhoneCapabilitySchema = z.discriminatedUnion("enabled", [
 
 export const ManifestSchema = z
   .object({
-    id: NonEmptyString,
+    id: StoryEntityId,
     title: NonEmptyString,
     version: NonEmptyString,
     protagonist: ProtagonistSchema,
-    initialLocationId: NonEmptyString,
-    initialPhaseId: NonEmptyString,
-    initialConfirmedLocationIds: z.array(NonEmptyString).min(1),
+    initialLocationId: StoryEntityId,
+    initialPhaseId: StoryEntityId,
+    initialConfirmedLocationIds: z.array(StoryEntityId).min(1),
     capabilities: z
       .object({
         map: z.literal(true),
@@ -120,11 +123,11 @@ export const ManifestSchema = z
       .array(
         z
           .object({
-            itemId: NonEmptyString,
+            itemId: StoryEntityId,
             holder: z
               .object({
                 type: z.enum(["player", "location", "character"]),
-                id: NonEmptyString,
+                id: StoryEntityId,
               })
               .strict(),
           })
@@ -138,23 +141,23 @@ export const ManifestSchema = z
 const HolderSchema = z
   .object({
     type: z.enum(["player", "location", "character"]),
-    id: NonEmptyString,
+    id: StoryEntityId,
   })
   .strict();
 
 export const ItemSchema = z
   .object({
-    id: NonEmptyString,
+    id: StoryEntityId,
     name: NonEmptyString,
     description: NonEmptyString,
     initialHolder: HolderSchema,
     actions: z.array(z.enum(["inspect", "take", "drop", "use"])),
-    useTargets: z.array(NonEmptyString).min(1).optional(),
+    useTargets: z.array(StoryEntityId).min(1).optional(),
     useOutcomes: z
       .array(
         z
           .object({
-            targetId: NonEmptyString.optional(),
+            targetId: StoryEntityId.optional(),
             conditions: z.array(ConditionSchema),
             effects: z.array(EffectSchema),
             narrative: z.array(NonEmptyString),
@@ -169,9 +172,9 @@ export const ItemsSchema = z.array(ItemSchema);
 
 const BlockedActorSchema = z
   .object({
-    characterId: NonEmptyString,
-    alternateBeatId: NonEmptyString.optional(),
-    alternateEventId: NonEmptyString.optional(),
+    characterId: StoryEntityId,
+    alternateBeatId: StoryEntityId.optional(),
+    alternateEventId: StoryEntityId.optional(),
   })
   .strict()
   .refine(
@@ -182,7 +185,7 @@ const BlockedActorSchema = z
 
 export const BeatSchema = z
   .object({
-    id: NonEmptyString,
+    id: StoryEntityId,
     image: NonEmptyString.optional(),
     conditions: z.array(ConditionSchema),
     effects: z.array(EffectSchema),
@@ -193,10 +196,10 @@ export const BeatSchema = z
 
 export const EventSchema = z
   .object({
-    id: DirectorId,
+    id: StoryEntityId,
     image: NonEmptyString.optional(),
     summary: NonEmptyString.max(MAX_DIRECTOR_EVENT_SUMMARY_LENGTH),
-    actorIds: z.array(DirectorId).max(MAX_EVENT_ACTOR_IDS),
+    actorIds: z.array(StoryEntityId).max(MAX_EVENT_ACTOR_IDS),
     conditions: z.array(ConditionSchema),
     effects: z.array(EffectSchema),
     narrative: z.array(NonEmptyString),
@@ -205,10 +208,10 @@ export const EventSchema = z
 
 const LocationIndexEntrySchema = z
   .object({
-    id: NonEmptyString,
+    id: StoryEntityId,
     file: NonEmptyString,
     name: NonEmptyString,
-    exits: z.array(NonEmptyString),
+    exits: z.array(StoryEntityId),
   })
   .strict();
 
@@ -221,9 +224,9 @@ export const WorldIndexSchema = z
 
 const CharacterIndexEntrySchema = z
   .object({
-    id: NonEmptyString,
+    id: StoryEntityId,
     file: NonEmptyString,
-    initialLocationId: NonEmptyString,
+    initialLocationId: StoryEntityId,
   })
   .strict();
 
@@ -235,23 +238,23 @@ export const CharacterIndexSchema = z
 
 const StoryChunkIndexEntrySchema = z
   .object({
-    id: NonEmptyString,
+    id: StoryEntityId,
     file: NonEmptyString,
-    phaseId: NonEmptyString,
-    locationId: NonEmptyString.optional(),
-    requiredFlags: z.array(NonEmptyString).default([]),
+    phaseId: StoryEntityId,
+    locationId: StoryEntityId.optional(),
+    requiredFlags: z.array(StoryEntityId).default([]),
     minTurn: z.number().int().min(0).optional(),
     maxTurn: z.number().int().min(0).optional(),
   })
   .strict();
 
 const BeatIndexEntrySchema = StoryChunkIndexEntrySchema.extend({
-  requiresBeatIds: z.array(NonEmptyString).default([]),
+  requiresBeatIds: z.array(StoryEntityId).default([]),
 }).strict();
 
 const EventIndexEntrySchema = StoryChunkIndexEntrySchema.extend({
-  id: DirectorId,
-  actorIds: z.array(DirectorId).max(MAX_EVENT_ACTOR_IDS).default([]),
+  id: StoryEntityId,
+  actorIds: z.array(StoryEntityId).max(MAX_EVENT_ACTOR_IDS).default([]),
   forced: z.boolean().default(false),
   blockedGoalTags: z.array(NonEmptyString).default([]),
   trigger: z
@@ -266,7 +269,7 @@ const EventIndexEntrySchema = StoryChunkIndexEntrySchema.extend({
       z
         .object({
           type: z.literal("blocked_goal"),
-          goalId: NonEmptyString,
+          goalId: StoryEntityId,
         })
         .strict(),
       z
@@ -282,26 +285,26 @@ const EventIndexEntrySchema = StoryChunkIndexEntrySchema.extend({
 
 const EndingIndexEntrySchema = z
   .object({
-    id: NonEmptyString,
+    id: StoryEntityId,
     title: NonEmptyString,
-    requiresBeatIds: z.array(NonEmptyString),
+    requiresBeatIds: z.array(StoryEntityId),
   })
   .strict();
 
 const RecoveryGoalIndexEntrySchema = z
   .object({
-    goalId: NonEmptyString,
-    blockedWhenFlag: NonEmptyString,
+    goalId: StoryEntityId,
+    blockedWhenFlag: StoryEntityId,
     blockedCharacterIds: z
-      .array(DirectorId)
+      .array(StoryEntityId)
       .min(1)
       .max(MAX_EVENT_ACTOR_IDS),
     recoveryEventIds: z
-      .array(DirectorId)
+      .array(StoryEntityId)
       .min(1)
       .max(MAX_DIRECTOR_CANDIDATE_EVENTS),
     maxRecoveryAttempts: z.number().int().positive(),
-    alternateEventId: DirectorId,
+    alternateEventId: StoryEntityId,
   })
   .strict()
   .superRefine(({ blockedCharacterIds, recoveryEventIds, alternateEventId }, context) => {
@@ -330,7 +333,7 @@ const RecoveryGoalIndexEntrySchema = z
 
 export const StoryIndexSchema = z
   .object({
-    phases: z.array(z.object({ id: NonEmptyString }).strict()),
+    phases: z.array(z.object({ id: StoryEntityId }).strict()),
     beats: z.array(BeatIndexEntrySchema),
     events: z.array(EventIndexEntrySchema),
     recoveryGoals: z.array(RecoveryGoalIndexEntrySchema).default([]),
@@ -340,7 +343,7 @@ export const StoryIndexSchema = z
 
 const PhoneContactSchema = z
   .object({
-    id: NonEmptyString,
+    id: StoryEntityId,
     name: NonEmptyString,
     callable: z.boolean(),
     messageable: z.boolean(),
@@ -349,7 +352,7 @@ const PhoneContactSchema = z
 
 const PhonePageIndexEntrySchema = z
   .object({
-    id: NonEmptyString,
+    id: StoryEntityId,
     file: NonEmptyString,
     title: NonEmptyString,
     snippet: NonEmptyString,
@@ -368,7 +371,7 @@ export const PhoneIndexSchema = z
 
 export const PhonePageSchema = z
   .object({
-    id: NonEmptyString,
+    id: StoryEntityId,
     title: NonEmptyString,
     body: NonEmptyString,
   })

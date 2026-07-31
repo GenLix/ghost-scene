@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -153,6 +160,16 @@ test("strict game boundaries reject bad identities, JSON, actions, and extra fie
     { runId: "bad", requestId: crypto.randomUUID(), action: { type: "wait" } },
     { requestId: crypto.randomUUID(), action: { type: "wait" } },
     { runId, requestId: crypto.randomUUID(), action: { type: "dance" } },
+    {
+      runId,
+      requestId: crypto.randomUUID(),
+      action: { type: "move", to: "x".repeat(129) },
+    },
+    {
+      runId,
+      requestId: crypto.randomUUID(),
+      action: { type: "move", to: " padded" },
+    },
     { runId, requestId: crypto.randomUUID(), action: { type: "wait", extra: true } },
     { runId, requestId: crypto.randomUUID(), action: { type: "wait" }, extra: true },
   ]) {
@@ -166,6 +183,15 @@ test("strict game boundaries reject bad identities, JSON, actions, and extra fie
     expect(response.status).toBe(400);
     expect(await json(response)).toEqual({ error: "INVALID_REQUEST" });
   }
+
+  const atIdLimit = await handler(
+    turn(installationId, runId, crypto.randomUUID(), {
+      type: "move",
+      to: "x".repeat(128),
+    }),
+  );
+  expect(atIdLimit.status).toBe(409);
+  expect(await json(atIdLimit)).toEqual({ error: "RUN_MISMATCH" });
 });
 
 test.each([
@@ -398,6 +424,29 @@ test("one deferred model-backed turn holds the global concurrency slot without p
       .get(views[1].runId),
   ).toEqual({ turn: 0 });
   expect(tableCount(db, "turn_requests")).toBe(1);
+});
+
+test("model timeout returns 503 without committing a partial turn", async () => {
+  const model: JsonModel = async () => {
+    throw new Error("MODEL_TIMEOUT");
+  };
+  const { db, handler } = await fixture("stories/fixture", model);
+  const installationId = crypto.randomUUID();
+  const view = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+
+  const response = await handler(
+    turn(installationId, view.runId, crypto.randomUUID(), { type: "wait" }),
+  );
+  expect(response.status).toBe(503);
+  expect(await json(response)).toEqual({ error: "MODEL_UNAVAILABLE" });
+  expect(loadCurrentRun(db)).toEqual({ id: view.runId, turn: 0 });
+  expect(tableCount(db, "turn_requests")).toBe(0);
 });
 
 test("a fast NPC failure holds admission until every parallel model call settles", async () => {
@@ -1852,4 +1901,25 @@ test("asset route serves only allowlisted assets and normalizes every failure to
     expect(text).not.toContain(root);
     expect(text).not.toContain("INVALID_ASSET_PATH");
   }
+});
+
+test("asset route hides an allowlisted file behind an external assets symlink", async () => {
+  const root = copiedFixture();
+  const externalAssets = join(
+    mkdtempSync(join(tmpdir(), "ghost-api-external-assets-")),
+    "assets",
+  );
+  cpSync(join(root, "assets"), externalAssets, { recursive: true });
+  rmSync(join(root, "assets"), { recursive: true });
+  symlinkSync(externalAssets, join(root, "assets"), "dir");
+  const { handler } = await fixture(root);
+
+  const response = await handler(
+    new Request("http://test/api/story/assets/village-gate.svg"),
+  );
+  const text = await response.text();
+  expect(response.status).toBe(404);
+  expect(JSON.parse(text)).toEqual({ error: "NOT_FOUND" });
+  expect(text).not.toContain(root);
+  expect(text).not.toContain(externalAssets);
 });

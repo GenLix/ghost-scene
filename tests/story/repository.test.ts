@@ -4,7 +4,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -73,6 +75,23 @@ test("opening a story reads indexes but not character or location chunks", async
   expect(story.readTrace().some((path) => path.endsWith("lin_qiu.json"))).toBe(true);
   expect(story.readTrace().some((path) => path.endsWith("chief.json"))).toBe(false);
   expect(story.readTrace().some((path) => path.endsWith("village_gate.json"))).toBe(false);
+});
+
+test("lazy reads stay under the canonical root after the configured symlink is retargeted", async () => {
+  const first = copyFixture("canonical-root-first");
+  const second = copyFixture("canonical-root-second");
+  const secondChiefPath = join(second, "characters/chief.json");
+  const secondChief = readJson(secondChiefPath);
+  secondChief.name = "第二包村长";
+  writeJson(secondChiefPath, secondChief);
+  const link = join(mkdtempSync(join(tmpdir(), "ghost-story-link-")), "story");
+  symlinkSync(first, link, "dir");
+  const story = await StoryRepository.open(link);
+
+  unlinkSync(link);
+  symlinkSync(second, link, "dir");
+
+  expect((await story.loadCharacter("chief")).name).toBe("村长");
 });
 
 test("entity loaders resolve indexed chunks once", async () => {
@@ -407,6 +426,64 @@ test("items and allowlisted assets load lazily through the repository", async ()
 
   await expect(story.loadAsset("../manifest.json")).rejects.toThrow("INVALID_ASSET_PATH");
   await expect(story.loadAsset("assets/unlisted.svg")).rejects.toThrow("UNKNOWN_ASSET");
+});
+
+test("an allowlisted asset cannot resolve through an external assets directory", async () => {
+  const root = copyFixture("external-assets");
+  const externalAssets = join(
+    mkdtempSync(join(tmpdir(), "ghost-external-assets-")),
+    "assets",
+  );
+  cpSync(join(root, "assets"), externalAssets, { recursive: true });
+  rmSync(join(root, "assets"), { recursive: true });
+  symlinkSync(externalAssets, join(root, "assets"), "dir");
+  const story = await StoryRepository.open(root);
+
+  await expect(
+    story.loadAsset("assets/village-gate.svg"),
+  ).rejects.toThrow("INVALID_ASSET_PATH");
+});
+
+test("a cached asset is revalidated after its assets directory is retargeted", async () => {
+  const root = copyFixture("retargeted-cached-assets");
+  const externalAssets = join(
+    mkdtempSync(join(tmpdir(), "ghost-retargeted-assets-")),
+    "assets",
+  );
+  cpSync(join(root, "assets"), externalAssets, { recursive: true });
+  const story = await StoryRepository.open(root);
+  await (await story.loadAsset("assets/village-gate.svg")).text();
+
+  rmSync(join(root, "assets"), { recursive: true });
+  symlinkSync(externalAssets, join(root, "assets"), "dir");
+
+  await expect(
+    story.loadAsset("assets/village-gate.svg"),
+  ).rejects.toThrow("INVALID_ASSET_PATH");
+});
+
+test("event actor IDs must be unique in both indexes and lazy chunks", async () => {
+  const indexRoot = copyFixture("duplicate-index-actors");
+  const indexPath = join(indexRoot, "story/index.json");
+  const index = readJson(indexPath);
+  index.events[0].actorIds = ["chief", "chief"];
+  writeJson(indexPath, index);
+  await expect(StoryRepository.open(indexRoot)).rejects.toThrow(
+    "DUPLICATE_EVENT_ACTOR",
+  );
+
+  const chunkRoot = copyFixture("duplicate-chunk-actors");
+  const chunkPath = join(
+    chunkRoot,
+    "story/events/power_cut_escape.json",
+  );
+  const chunk = readJson(chunkPath);
+  chunk.actorIds = ["chief", "chief"];
+  writeJson(chunkPath, chunk);
+  const story = await StoryRepository.open(chunkRoot);
+  await expect(story.loadEvent("power_cut_escape")).rejects.toThrow(
+    "DUPLICATE_EVENT_ACTOR",
+  );
 });
 
 test("a rejected shared read is removed so the corrected file can be retried", async () => {

@@ -243,6 +243,21 @@ test("NPC decisions reject identity changes, unknown thought fields, and disallo
   ).rejects.toThrow("NPC_ACTION_NOT_ALLOWED");
 });
 
+test("NPC decision IDs accept 128 characters and reject 129", async () => {
+  const accepted: boolean[] = [];
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    accepted.push(
+      request.schema.safeParse({ characterId: "x".repeat(128) }).success,
+      request.schema.safeParse({ characterId: "x".repeat(129) }).success,
+      request.schema.safeParse({ characterId: " padded" }).success,
+    );
+    return { characterId: "lin_qiu" } as T;
+  };
+
+  await decideNpc(npcInput(), model);
+  expect(accepted).toEqual([true, false, false]);
+});
+
 test("NPC fails closed on another character's state or memory", async () => {
   const model: JsonModel = async <T>() =>
     ({ characterId: "lin_qiu" }) as T;
@@ -598,6 +613,47 @@ test("callJson turns configured timeout and transport failures into stable error
       schema: z.object({}).strict(),
     }),
   ).rejects.toThrow(/^MODEL_REQUEST_FAILED$/);
+});
+
+test("callJson preserves timeout classification while reading a delayed body", async () => {
+  setFetch(async (_input, init) => {
+    const signal = init?.signal;
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          signal?.addEventListener(
+            "abort",
+            () => controller.error(signal.reason),
+            { once: true },
+          );
+        },
+      }),
+    );
+  });
+  const story = await StoryRepository.open("stories/fixture");
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "body-timeout", story);
+
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "body-timeout",
+      action: { type: "wait" },
+      model: callJson,
+    }),
+  ).rejects.toThrow(/^MODEL_TIMEOUT$/);
+  expect(
+    db.query<{ turn: number }, [string]>(
+      "SELECT turn FROM runs WHERE id = ?",
+    ).get(run.id),
+  ).toEqual({ turn: 0 });
+  expect(
+    db.query<{ count: number }, []>(
+      "SELECT count(*) AS count FROM turn_requests",
+    ).get(),
+  ).toEqual({ count: 0 });
 });
 
 test("callJson rejects unsafe base URLs at module initialization", () => {

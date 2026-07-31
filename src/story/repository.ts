@@ -61,11 +61,18 @@ export class StoryRepository {
   }
 
   static async open(root: string): Promise<StoryRepository> {
-    const story = new StoryRepository(root);
+    const story = new StoryRepository(await realpath(resolve(root)));
     await story.read("manifest.json", ManifestSchema);
     await story.read("world/index.json", WorldIndexSchema);
     await story.read("characters/index.json", CharacterIndexSchema);
     await story.read("story/index.json", StoryIndexSchema);
+    if (
+      story.storyIndex.events.some(
+        ({ actorIds }) => new Set(actorIds).size !== actorIds.length,
+      )
+    ) {
+      throw new Error("DUPLICATE_EVENT_ACTOR");
+    }
     return story;
   }
 
@@ -134,6 +141,9 @@ export class StoryRepository {
   async loadEvent(id: string): Promise<EventDefinition> {
     const entry = this.find(this.storyIndex.events, id, "event");
     const event = await this.read(entry.file, EventSchema);
+    if (new Set(event.actorIds).size !== event.actorIds.length) {
+      throw new Error(`DUPLICATE_EVENT_ACTOR: ${id}`);
+    }
     if (
       event.id !== entry.id ||
       !isDeepStrictEqual(event.actorIds, entry.actorIds)
@@ -199,20 +209,24 @@ export class StoryRepository {
   }
 
   async loadAsset(path: string): Promise<Blob> {
-    const root = resolve(this.root);
+    const root = this.root;
     const assetsRoot = resolve(root, "assets");
     const absolute = resolve(root, path);
     if (relative(root, absolute) !== path || !absolute.startsWith(`${assetsRoot}${sep}`)) {
       throw new Error(`INVALID_ASSET_PATH: ${path}`);
     }
     if (!this.manifest.assets.includes(path)) throw new Error(`UNKNOWN_ASSET: ${path}`);
-    const cached = this.cache.get(path);
-    if (cached) return cached as Blob;
     const resolvedAssetsRoot = await realpath(assetsRoot);
     const resolvedAsset = await realpath(absolute);
-    if (!resolvedAsset.startsWith(`${resolvedAssetsRoot}${sep}`)) {
+    if (
+      !resolvedAssetsRoot.startsWith(`${root}${sep}`) ||
+      !resolvedAsset.startsWith(`${root}${sep}`) ||
+      !resolvedAsset.startsWith(`${resolvedAssetsRoot}${sep}`)
+    ) {
       throw new Error(`INVALID_ASSET_PATH: ${path}`);
     }
+    const cached = this.cache.get(path);
+    if (cached) return cached as Blob;
     const file = Bun.file(resolvedAsset);
     this.cache.set(path, file);
     const entry = { order: this.nextReadOrder++, path };

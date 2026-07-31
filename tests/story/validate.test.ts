@@ -26,6 +26,26 @@ function writeJson(path: string, value: unknown): void {
   writeFileSync(path, JSON.stringify(value));
 }
 
+function replaceStoryId(root: string, from: string, to: string): void {
+  const replace = (value: any): any => {
+    if (value === from) return to;
+    if (Array.isArray(value)) return value.map(replace);
+    if (typeof value === "object" && value !== null) {
+      return Object.fromEntries(
+        Object.entries(value).map(([key, entry]) => [key, replace(entry)]),
+      );
+    }
+    return value;
+  };
+  for (const relative of new Bun.Glob("**/*.json").scanSync({
+    cwd: root,
+    onlyFiles: true,
+  })) {
+    const path = join(root, relative);
+    writeJson(path, replace(readJson(path)));
+  }
+}
+
 function configureTwoBeatEnding(root: string, trigger: "opening" | "after"): void {
   const storyIndexPath = join(root, "story/index.json");
   const storyIndex = readJson(storyIndexPath);
@@ -54,6 +74,59 @@ function configureTwoBeatEnding(root: string, trigger: "opening" | "after"): voi
 
 test("fixture story has no diagnostics", async () => {
   expect(await validateStory("stories/fixture")).toEqual([]);
+});
+
+test("rejects coherent 129-character location, character, and item IDs", async () => {
+  for (const [kind, id] of [
+    ["location", "village_gate"],
+    ["character", "lin_qiu"],
+    ["item", "rope"],
+  ] as const) {
+    const atLimit = copyFixture();
+    replaceStoryId(atLimit, id, kind[0]!.repeat(128));
+    expect(await validateStory(atLimit), `${kind} at limit`).toEqual([]);
+
+    const overLimit = copyFixture();
+    replaceStoryId(overLimit, id, kind[0]!.repeat(129));
+    expect(await validateStory(overLimit), `${kind} over limit`).not.toEqual(
+      [],
+    );
+  }
+});
+
+test("rejects a coherent story entity ID with surrounding whitespace", async () => {
+  const root = copyFixture();
+  replaceStoryId(root, "lin_qiu", " lin_qiu");
+  expect(await validateStory(root)).not.toEqual([]);
+});
+
+test("reports duplicate event actor IDs in both the index and chunk", async () => {
+  const root = copyFixture();
+  const indexPath = join(root, "story/index.json");
+  const index = readJson(indexPath);
+  index.events[0].actorIds = ["chief", "chief"];
+  writeJson(indexPath, index);
+  const chunkPath = join(root, "story/events/power_cut_escape.json");
+  const chunk = readJson(chunkPath);
+  chunk.actorIds = ["chief", "chief"];
+  writeJson(chunkPath, chunk);
+
+  expect(
+    (await validateStory(root)).filter(
+      ({ code }) => code === "DUPLICATE_EVENT_ACTOR",
+    ),
+  ).toEqual([
+    {
+      code: "DUPLICATE_EVENT_ACTOR",
+      path: "story/events/power_cut_escape.json#actorIds/1",
+      message: "duplicate event actor chief",
+    },
+    {
+      code: "DUPLICATE_EVENT_ACTOR",
+      path: "story/index.json#events/0/actorIds/1",
+      message: "duplicate event actor chief",
+    },
+  ]);
 });
 
 test("reports every unknown authored visual reference", async () => {

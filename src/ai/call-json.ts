@@ -86,6 +86,7 @@ async function readResponse(response: Response): Promise<string> {
     ) {
       throw error;
     }
+    if (isTimeout(error)) throw new Error("MODEL_TIMEOUT");
     throw new Error("MODEL_RESPONSE_INVALID");
   } finally {
     reader.releaseLock();
@@ -137,7 +138,8 @@ export const callJson: JsonModel = async <T>(
     if (
       error instanceof Error &&
       (error.message === "LLM_RESPONSE_TOO_LARGE" ||
-        error.message === "MODEL_RESPONSE_INVALID")
+        error.message === "MODEL_RESPONSE_INVALID" ||
+        error.message === "MODEL_TIMEOUT")
     ) {
       throw error;
     }

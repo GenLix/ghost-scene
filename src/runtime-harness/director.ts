@@ -3,20 +3,16 @@ import { z } from "zod";
 import type { JsonModel, ModelRequest } from "../ai/call-json";
 import {
   ProtagonistSchema,
+  StoryEntityIdSchema,
   type ProtagonistDefinition,
 } from "../story/schema";
 import {
   MAX_DIRECTOR_CANDIDATE_EVENTS,
   MAX_DIRECTOR_EVENT_SUMMARY_LENGTH,
-  MAX_DIRECTOR_ID_LENGTH,
   MAX_EVENT_ACTOR_IDS,
 } from "../story/limits";
 
-const Id = z
-  .string()
-  .min(1)
-  .max(MAX_DIRECTOR_ID_LENGTH)
-  .refine((value) => value.trim() === value);
+const Id = StoryEntityIdSchema;
 const Summary = z
   .string()
   .min(1)

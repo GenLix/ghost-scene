@@ -80,6 +80,13 @@ export async function validateStory(root: string): Promise<Diagnostic[]> {
   validateDuplicateIds(storyIndex?.phases ?? [], "story/index.json#phases", "phase", add);
   validateDuplicateIds(beatEntries, "story/index.json#beats", "beat", add);
   validateDuplicateIds(eventEntries, "story/index.json#events", "event", add);
+  eventEntries.forEach((entry, index) =>
+    validateDuplicateEventActors(
+      entry.actorIds,
+      `story/index.json#events/${index}/actorIds`,
+      add,
+    ),
+  );
   validateDuplicateValues(
     storyIndex?.recoveryGoals.map(({ goalId }) => goalId) ?? [],
     "story/index.json#recoveryGoals",
@@ -615,6 +622,11 @@ function validateReferences(input: {
   }
   for (const { entry, value } of events) {
     validateAsset(value.image, `${entry.file}#image`);
+    validateDuplicateEventActors(
+      value.actorIds,
+      `${entry.file}#actorIds`,
+      add,
+    );
     if (!isDeepStrictEqual(value.actorIds, entry.actorIds)) {
       add(
         "EVENT_INDEX_MISMATCH",
@@ -906,6 +918,24 @@ function validateDuplicateValues(
       add("DUPLICATE_ID", `${path}/${index}/${field}`, `duplicate ${kind} id ${value}`);
     }
     seen.add(value);
+  });
+}
+
+function validateDuplicateEventActors(
+  actorIds: string[],
+  path: string,
+  add: AddDiagnostic,
+): void {
+  const seen = new Set<string>();
+  actorIds.forEach((actorId, index) => {
+    if (seen.has(actorId)) {
+      add(
+        "DUPLICATE_EVENT_ACTOR",
+        `${path}/${index}`,
+        `duplicate event actor ${actorId}`,
+      );
+    }
+    seen.add(actorId);
   });
 }
 

@@ -13,9 +13,10 @@ import {
   restartRun,
 } from "./store/runs";
 import { StoryRepository } from "./story/repository";
+import { StoryEntityIdSchema } from "./story/schema";
 
 const MAX_BODY_BYTES = 16 * 1024;
-const Id = z.string().min(1).max(128);
+const Id = StoryEntityIdSchema;
 const Text = z.string().max(16 * 1024);
 const PlayerActionSchema: z.ZodType<PlayerAction> = z.discriminatedUnion(
   "type",

@@ -10,13 +10,14 @@ import type {
   JsonModel,
   ModelRequest,
 } from "../ai/call-json";
-import type {
-  CharacterDefinition,
-  LocationDefinition,
-  ProtagonistDefinition,
+import {
+  StoryEntityIdSchema,
+  type CharacterDefinition,
+  type LocationDefinition,
+  type ProtagonistDefinition,
 } from "../story/schema";
 
-const Id = z.string().min(1).max(128);
+const Id = StoryEntityIdSchema;
 const Text = z.string().min(1).max(1_000);
 const PlayerActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("move"), to: Id }).strict(),
