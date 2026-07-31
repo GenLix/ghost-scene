@@ -4,7 +4,11 @@ import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { TurnResult } from "../../src/contracts";
+import type { TurnResult, WorldEvent } from "../../src/contracts";
+import {
+  stagePerceptions,
+  type PerceptionWitness,
+} from "../../src/core/perception";
 import { conditionsMatch } from "../../src/core/rules";
 import { StoryRepository } from "../../src/story/repository";
 import { openDatabase } from "../../src/store/database";
@@ -963,6 +967,153 @@ test("projected commits require the complete canonical perception set atomically
     expect(tableSnapshot(db)).toEqual(before);
   }
 });
+
+const invalidEventOriginCases: Array<{
+  name: string;
+  disconnectVillageGate?: true;
+  event: (runId: string) => WorldEvent;
+  witnesses: PerceptionWitness[];
+  project: (projection: TurnCommitProjection) => void;
+}> = [
+  {
+    name: "a forged player movement origin",
+    event: (runId) => ({
+      id: `${runId}:1:root`,
+      type: "player.moved",
+      actorId: "player",
+      from: "ancestral_hall",
+      to: "village_gate",
+    }),
+    witnesses: [
+      { characterId: "chief", locationId: "village_gate" },
+      { characterId: "lin_qiu", locationId: "village_gate" },
+    ],
+    project: () => undefined,
+  },
+  {
+    name: "a forged NPC movement origin",
+    event: (runId) => ({
+      id: `${runId}:1:npc:chief`,
+      type: "character.moved",
+      actorId: "chief",
+      from: "ancestral_hall",
+      to: "village_gate",
+    }),
+    witnesses: [
+      { characterId: "lin_qiu", locationId: "village_gate" },
+      { characterId: "chief", locationId: "village_gate" },
+    ],
+    project: () => undefined,
+  },
+  {
+    name: "a forged player wait location",
+    event: (runId) => ({
+      id: `${runId}:1:root`,
+      type: "player.waited",
+      actorId: "player",
+      locationId: "ancestral_hall",
+    }),
+    witnesses: [
+      { characterId: "chief", locationId: "village_gate" },
+      { characterId: "lin_qiu", locationId: "village_gate" },
+    ],
+    project: () => undefined,
+  },
+  {
+    name: "a forged NPC wait location",
+    event: (runId) => ({
+      id: `${runId}:1:npc:chief`,
+      type: "character.waited",
+      actorId: "chief",
+      locationId: "ancestral_hall",
+    }),
+    witnesses: [{ characterId: "chief", locationId: "ancestral_hall" }],
+    project: () => undefined,
+  },
+  {
+    name: "a non-exit player movement",
+    disconnectVillageGate: true,
+    event: (runId) => ({
+      id: `${runId}:1:root`,
+      type: "player.moved",
+      actorId: "player",
+      from: "village_gate",
+      to: "ancestral_hall",
+    }),
+    witnesses: [
+      { characterId: "chief", locationId: "village_gate" },
+      { characterId: "lin_qiu", locationId: "village_gate" },
+    ],
+    project: (projection) => {
+      projection.currentLocationId = "ancestral_hall";
+    },
+  },
+  {
+    name: "a non-exit NPC movement",
+    disconnectVillageGate: true,
+    event: (runId) => ({
+      id: `${runId}:1:npc:chief`,
+      type: "character.moved",
+      actorId: "chief",
+      from: "village_gate",
+      to: "ancestral_hall",
+    }),
+    witnesses: [
+      { characterId: "lin_qiu", locationId: "village_gate" },
+      { characterId: "chief", locationId: "ancestral_hall" },
+    ],
+    project: (projection) => {
+      projection.characters = projection.characters.map((character) =>
+        character.characterId === "chief"
+          ? { ...character, locationId: "ancestral_hall" }
+          : character,
+      );
+    },
+  },
+];
+
+for (const testCase of invalidEventOriginCases) {
+  test(`projected commits reject ${testCase.name} with matching perceptions atomically`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "ghost-store-event-origin-"));
+    cpSync("stories/fixture", root, { recursive: true });
+    if (testCase.disconnectVillageGate) {
+      const indexPath = join(root, "world/index.json");
+      const index = JSON.parse(readFileSync(indexPath, "utf8"));
+      const village = index.locations.find(
+        ({ id }: { id: string }) => id === "village_gate",
+      );
+      village.exits = [];
+      writeFileSync(indexPath, JSON.stringify(index));
+      const locationPath = join(root, "world/village_gate.json");
+      const location = JSON.parse(readFileSync(locationPath, "utf8"));
+      location.exits = [];
+      writeFileSync(locationPath, JSON.stringify(location));
+    }
+    const story = await StoryRepository.open(root);
+    const db = openDatabase(":memory:");
+    const run = await getOrCreateRun(db, testCase.name, story);
+    await story.loadLocation("village_gate");
+    await story.loadLocation("ancestral_hall");
+    const event = testCase.event(run.id);
+    const projection = baseProjection(db, run);
+    testCase.project(projection);
+    projection.memories = stagePerceptions(1, event, testCase.witnesses);
+    const before = tableSnapshot(db);
+
+    expect(() =>
+      commitTurn(
+        db,
+        run.id,
+        testCase.name,
+        0,
+        { turn: 1, narrative: [], events: [event] },
+        projection,
+        story,
+      ),
+    ).toThrow("INVALID_PERCEPTION_MEMORY");
+    expect(tableSnapshot(db)).toEqual(before);
+  });
+}
 
 test("projected commits require the exact authored beat image before every write", async () => {
   for (const [requestId, image] of [

@@ -989,7 +989,17 @@ function reconstructPerceptions(
     const beforeRun = cloneRunSnapshot(run);
     let movementIds: string[] = [];
     if (event.type === "player.moved") {
+      if (
+        event.from !== run.currentLocationId ||
+        !story.loadedLocation(event.from)?.exits.includes(event.to)
+      ) {
+        throw new Error("INVALID_PERCEPTION_MEMORY");
+      }
       run.currentLocationId = event.to;
+    } else if (event.type === "player.waited") {
+      if (event.locationId !== run.currentLocationId) {
+        throw new Error("INVALID_PERCEPTION_MEMORY");
+      }
     } else if (event.type === "item.changed") {
       if (event.action === "take") {
         run.itemHolders[event.itemId] = { type: "player", id: "player" };
@@ -1004,7 +1014,17 @@ function reconstructPerceptions(
       movementIds = movementCharacterIds(effects);
       applyCharacterMovements(run, effects);
     } else if (event.type === "character.moved") {
+      if (
+        event.from !== run.characterLocations[event.actorId] ||
+        !story.loadedLocation(event.from)?.exits.includes(event.to)
+      ) {
+        throw new Error("INVALID_PERCEPTION_MEMORY");
+      }
       run.characterLocations[event.actorId] = event.to;
+    } else if (event.type === "character.waited") {
+      if (event.locationId !== run.characterLocations[event.actorId]) {
+        throw new Error("INVALID_PERCEPTION_MEMORY");
+      }
     }
     memories.push(
       ...stagePerceptions(
