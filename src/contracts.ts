@@ -104,8 +104,25 @@ export interface TurnResult {
   events: WorldEvent[];
 }
 
+export interface PhoneView {
+  runId: string;
+  contacts: Array<{
+    id: string;
+    name: string;
+    actions: Array<"call" | "message">;
+  }>;
+  browser: boolean;
+  discoveredPages: Array<{
+    id: string;
+    title: string;
+    snippet: string;
+    body: string;
+  }>;
+}
+
 export interface GameView {
   runId: string;
+  story: { id: string; title: string };
   turn: number;
   scene: { id: string; name: string; description: string; image?: string };
   exits: Array<{ id: string; name: string }>;
@@ -125,20 +142,7 @@ export interface GameView {
     nodes: Array<{ id: string; name: string }>;
     edges: Array<[string, string]>;
   };
-  phone?: {
-    contacts: Array<{
-      id: string;
-      name: string;
-      actions: Array<"call" | "message">;
-    }>;
-    browser: boolean;
-    discoveredPages: Array<{
-      id: string;
-      title: string;
-      snippet: string;
-      body: string;
-    }>;
-  };
+  phone?: true;
   ending?: { id: string; title: string };
   narrative: string[];
 }

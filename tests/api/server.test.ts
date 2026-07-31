@@ -340,6 +340,7 @@ test("GET creates and reuses one run and returns only a whitelist game view", as
   expect(tableCount(db, "runs")).toBe(1);
   expect(firstView).toEqual({
     runId: firstView.runId,
+    story: { id: "fixture", title: "雾村" },
     turn: 0,
     scene: {
       id: "village_gate",
@@ -361,17 +362,7 @@ test("GET creates and reuses one run and returns only a whitelist game view", as
       ],
       edges: [["ancestral_hall", "village_gate"]],
     },
-    phone: {
-      contacts: [
-        {
-          id: "lin_qiu",
-          name: "林秋",
-          actions: ["call", "message"],
-        },
-      ],
-      browser: true,
-      discoveredPages: [],
-    },
+    phone: true,
     narrative: [],
   });
   for (const secret of [
@@ -404,6 +395,72 @@ test("GET creates and reuses one run and returns only a whitelist game view", as
       secret.toLocaleLowerCase(),
     );
   }
+});
+
+test("game projection skips item definitions when no item is visible or held", async () => {
+  const { story, handler } = await fixture();
+  const installationId = crypto.randomUUID();
+
+  const { value: response, reads } = await story.captureReads(() =>
+    handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+
+  expect(response.status).toBe(200);
+  expect((await json(response)).visibleItems).toEqual([]);
+  expect(reads).not.toContain("items.json");
+});
+
+test("game projection takes its public story identity and title from the manifest", async () => {
+  const root = copiedFixture();
+  editJson(root, "manifest.json", (manifest) => {
+    manifest.id = "paper_moon_manor";
+    manifest.title = "纸月山庄";
+  });
+  const { handler } = await fixture(root);
+
+  const view = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": crypto.randomUUID() },
+      }),
+    ),
+  );
+
+  expect(view.story).toEqual({
+    id: "paper_moon_manor",
+    title: "纸月山庄",
+  });
+});
+
+test("game projection reads item definitions when a visible item needs a name", async () => {
+  const root = copiedFixture();
+  editJson(root, "manifest.json", (manifest) => {
+    manifest.initialItemHolders.find(
+      ({ itemId }: { itemId: string }) => itemId === "rope",
+    ).holder = { type: "location", id: "village_gate" };
+  });
+  editJson(root, "world/village_gate.json", (location) => {
+    location.itemIds = ["rope"];
+  });
+  const { story, handler } = await fixture(root);
+
+  const { value: response, reads } = await story.captureReads(() =>
+    handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": crypto.randomUUID() },
+      }),
+    ),
+  );
+
+  expect(response.status).toBe(200);
+  expect((await json(response)).visibleItems).toEqual([
+    { id: "rope", name: "麻绳", actions: ["inspect", "take"] },
+  ]);
+  expect(reads).toContain("items.json");
 });
 
 test("turn returns a fresh view, is idempotent under concurrency, and never returns events", async () => {
@@ -825,17 +882,33 @@ test("item projection exposes only public legal affordances and accessible autho
   ).toBe(200);
 });
 
-test("phone stays lazy, exposes public actions and loads only discovered page bodies", async () => {
-  const { story, handler } = await fixture();
+test("phone content loads only from the current run's read-only projection", async () => {
+  const { db, story, handler } = await fixture();
   const installationId = crypto.randomUUID();
-  const first = await json(
-    await handler(
-      new Request("http://test/api/game", {
-        headers: { "x-installation-id": installationId },
-      }),
-    ),
+  const { value: gameResponse, reads: gameReads } = await story.captureReads(
+    () =>
+      handler(
+        new Request("http://test/api/game", {
+          headers: { "x-installation-id": installationId },
+        }),
+      ),
   );
-  expect(first.phone).toEqual({
+  const first = await json(gameResponse);
+  expect(first.phone).toBe(true);
+  expect(gameReads.filter((path) => path.startsWith("phone/"))).toEqual([]);
+
+  const { value: phoneResponse, reads: phoneReads } =
+    await story.captureReads(() =>
+      handler(
+        new Request(
+          `http://test/api/game/phone?runId=${encodeURIComponent(first.runId)}`,
+          { headers: { "x-installation-id": installationId } },
+        ),
+      ),
+    );
+  expect(phoneResponse.status).toBe(200);
+  expect(await json(phoneResponse)).toEqual({
+    runId: first.runId,
     contacts: [
       {
         id: "lin_qiu",
@@ -846,9 +919,8 @@ test("phone stays lazy, exposes public actions and loads only discovered page bo
     browser: true,
     discoveredPages: [],
   });
-  expect(story.readTrace()).not.toContain(
-    "phone/pages/missing_person.json",
-  );
+  expect(phoneReads).toEqual(["phone/index.json"]);
+  expect(loadCurrentRun(db).turn).toBe(0);
 
   const searched = await json(
     await handler(
@@ -858,7 +930,22 @@ test("phone stays lazy, exposes public actions and loads only discovered page bo
       }),
     ),
   );
-  expect(searched.phone.discoveredPages).toEqual([
+  expect(searched.phone).toBe(true);
+  expect(story.readTrace()).not.toContain(
+    "phone/pages/missing_person.json",
+  );
+
+  const { value: discoveredResponse, reads: discoveredReads } =
+    await story.captureReads(() =>
+      handler(
+        new Request(
+          `http://test/api/game/phone?runId=${encodeURIComponent(first.runId)}`,
+          { headers: { "x-installation-id": installationId } },
+        ),
+      ),
+    );
+  expect(discoveredResponse.status).toBe(200);
+  expect((await json(discoveredResponse)).discoveredPages).toEqual([
     {
       id: "missing_person",
       title: "失踪人口档案",
@@ -866,22 +953,95 @@ test("phone stays lazy, exposes public actions and loads only discovered page bo
       body: "档案记载，失踪者最后一次被看见是在祠堂附近。",
     },
   ]);
-  expect(story.readTrace()).toContain("phone/pages/missing_person.json");
+  expect(discoveredReads).toEqual(["phone/pages/missing_person.json"]);
+  expect(loadCurrentRun(db).turn).toBe(1);
+});
+
+test("phone projection rejects stale, malformed, unauthenticated, and disabled requests", async () => {
+  const enabled = await fixture();
+  const installationId = crypto.randomUUID();
+  const first = await json(
+    await enabled.handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+  const restarted = await json(
+    await enabled.handler(
+      new Request("http://test/api/game/restart", {
+        method: "POST",
+        headers: { "x-installation-id": installationId },
+      }),
+    ),
+  );
+
+  for (const [url, requestHeaders, error] of [
+    [
+      `http://test/api/game/phone?runId=${first.runId}`,
+      { "x-installation-id": installationId },
+      "RUN_MISMATCH",
+    ],
+    [
+      "http://test/api/game/phone",
+      { "x-installation-id": installationId },
+      "INVALID_REQUEST",
+    ],
+    [
+      `http://test/api/game/phone?runId=${restarted.runId}`,
+      {},
+      "MISSING_INSTALLATION_ID",
+    ],
+  ] as const) {
+    const response = await enabled.handler(
+      new Request(url, { headers: requestHeaders }),
+    );
+    expect(response.status).toBe(error === "RUN_MISMATCH" ? 409 : 400);
+    expect(await json(response)).toEqual({ error });
+  }
 
   const disabledRoot = copiedFixture();
   editJson(disabledRoot, "manifest.json", (manifest) => {
     manifest.capabilities.phone = { enabled: false };
   });
   const disabled = await fixture(disabledRoot);
-  const disabledView = await json(
-    await disabled.handler(
+  const { value: disabledGame, reads } = await disabled.story.captureReads(() =>
+    disabled.handler(
       new Request("http://test/api/game", {
-        headers: { "x-installation-id": crypto.randomUUID() },
+        headers: { "x-installation-id": installationId },
       }),
     ),
   );
+  const disabledView = await json(disabledGame);
   expect(disabledView.phone).toBeUndefined();
-  expect(disabled.story.readTrace()).not.toContain("phone/index.json");
+  expect(reads.filter((path) => path.startsWith("phone/"))).toEqual([]);
+  const disabledPhone = await disabled.handler(
+    new Request(
+      `http://test/api/game/phone?runId=${disabledView.runId}`,
+      {
+        headers: { "x-installation-id": installationId },
+      },
+    ),
+  );
+  expect(disabledPhone.status).toBe(422);
+  expect(await json(disabledPhone)).toEqual({ error: "PHONE_UNAVAILABLE" });
+  expect(
+    disabled.story
+      .readTrace()
+      .filter((path) => path.startsWith("phone/")),
+  ).toEqual([]);
+
+  const wrongMethod = await enabled.handler(
+    new Request(
+      `http://test/api/game/phone?runId=${restarted.runId}`,
+      {
+        method: "POST",
+        headers: { "x-installation-id": installationId },
+      },
+    ),
+  );
+  expect(wrongMethod.status).toBe(405);
+  expect(wrongMethod.headers.get("allow")).toBe("GET");
 });
 
 test("asset route serves only allowlisted assets and normalizes every failure to 404", async () => {

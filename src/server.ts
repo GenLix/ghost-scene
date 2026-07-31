@@ -3,7 +3,7 @@ import { mkdir, realpath, stat } from "node:fs/promises";
 import { z } from "zod";
 
 import type { JsonModel, ModelRequest } from "./ai/call-json";
-import { toGameView } from "./api/view";
+import { toGameView, toPhoneView } from "./api/view";
 import type { PlayerAction } from "./contracts";
 import { runTurn } from "./runtime-harness/run-turn";
 import { openDatabase, type Database } from "./store/database";
@@ -136,6 +136,18 @@ function installationId(request: Request): string {
     throw new Error("INVALID_INSTALLATION_ID");
   }
   return value;
+}
+
+function requestedRunId(url: URL): string {
+  const entries = [...url.searchParams.entries()];
+  if (
+    entries.length !== 1 ||
+    entries[0]![0] !== "runId" ||
+    !InstallationIdSchema.safeParse(entries[0]![1]).success
+  ) {
+    throw new Error("INVALID_REQUEST");
+  }
+  return entries[0]![1];
 }
 
 async function readBody(request: Request): Promise<Uint8Array> {
@@ -286,11 +298,12 @@ export function createHandler({
 
     const gameRoute =
       path === "/api/game" ||
+      path === "/api/game/phone" ||
       path === "/api/game/turn" ||
       path === "/api/game/restart";
     if (!gameRoute) return errorResponse("NOT_FOUND", 404);
     const allowed =
-      path === "/api/game" ? "GET" : "POST";
+      path === "/api/game" || path === "/api/game/phone" ? "GET" : "POST";
     if (request.method !== allowed) return methodNotAllowed(allowed);
 
     try {
@@ -298,6 +311,18 @@ export function createHandler({
       if (path === "/api/game") {
         const run = await getOrCreateRun(db, installation, story);
         return Response.json(await toGameView({ db, story, run }));
+      }
+      if (path === "/api/game/phone") {
+        const runId = requestedRunId(url);
+        const current = db
+          .query<{ id: string }, [string]>(
+            "SELECT id FROM runs WHERE installation_id = ?",
+          )
+          .get(installation);
+        if (!current || current.id !== runId) throw new Error("RUN_MISMATCH");
+        return Response.json(
+          await toPhoneView({ db, story, run: loadRun(db, runId) }),
+        );
       }
       if (path === "/api/game/restart") {
         if ((await readBody(request)).byteLength !== 0) {

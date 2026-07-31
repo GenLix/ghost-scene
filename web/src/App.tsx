@@ -6,7 +6,7 @@ import {
   type KeyboardEvent,
 } from "react";
 
-import type { GameView, PlayerAction } from "../../src/contracts";
+import type { GameView, PhoneView, PlayerAction } from "../../src/contracts";
 import type { GameApi, TurnEnvelope } from "./api";
 import { InventoryPanel } from "./InventoryPanel";
 import { MapPanel } from "./MapPanel";
@@ -44,10 +44,40 @@ export function App({ api }: { api: GameApi }) {
   const [talkingTo, setTalkingTo] = useState<string>();
   const [draft, setDraft] = useState("");
   const [activeTab, setActiveTab] = useState<TabId>("scene");
+  const [phone, setPhone] = useState<PhoneView>();
+  const [phoneLoading, setPhoneLoading] = useState(false);
+  const [phoneError, setPhoneError] = useState<string>();
   const locked = useRef(false);
+  const phoneRequest = useRef(0);
   const sceneHeading = useRef<HTMLHeadingElement>(null);
   const previousScene = useRef<string | undefined>(undefined);
   const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
+
+  function resetPhone(): void {
+    phoneRequest.current += 1;
+    setPhone(undefined);
+    setPhoneLoading(false);
+    setPhoneError(undefined);
+  }
+
+  async function loadPhone(runId: string): Promise<void> {
+    const request = ++phoneRequest.current;
+    setPhoneLoading(true);
+    setPhoneError(undefined);
+    try {
+      const next = await api.phone(runId);
+      if (next.runId !== runId) throw new Error("RUN_MISMATCH");
+      if (phoneRequest.current === request) setPhone(next);
+    } catch (reason) {
+      if (phoneRequest.current === request) {
+        setPhoneError(
+          reason instanceof Error ? reason.message : "REQUEST_FAILED",
+        );
+      }
+    } finally {
+      if (phoneRequest.current === request) setPhoneLoading(false);
+    }
+  }
 
   useEffect(() => {
     api
@@ -70,7 +100,12 @@ export function App({ api }: { api: GameApi }) {
   }, [activeTab, view]);
 
   useEffect(() => {
+    if (view) document.title = view.story.title;
+  }, [view?.story.title]);
+
+  useEffect(() => {
     if (activeTab !== "phone" || view?.phone) return;
+    resetPhone();
     setActiveTab("scene");
     requestAnimationFrame(() => tabRefs.current.scene?.focus());
   }, [activeTab, view?.phone]);
@@ -87,7 +122,12 @@ export function App({ api }: { api: GameApi }) {
     setBusy(true);
     setError(undefined);
     try {
-      setView(await api.turn(envelope));
+      const next = await api.turn(envelope);
+      setView(next);
+      if (!next.phone) resetPhone();
+      else if (envelope.action.type.startsWith("phone.")) {
+        void loadPhone(next.runId);
+      }
       setRetry(undefined);
       setDraft("");
     } catch (reason) {
@@ -132,7 +172,9 @@ export function App({ api }: { api: GameApi }) {
   }
 
   function acceptRestart(next: GameView, oldRunId: string): void {
+    resetPhone();
     setView(next);
+    setActiveTab("scene");
     if (next.runId !== oldRunId) {
       try {
         localStorage.removeItem(`ghost.mapGuesses.${oldRunId}`);
@@ -156,7 +198,7 @@ export function App({ api }: { api: GameApi }) {
             </button>
           </div>
         ) : (
-          <p role="status">正在载入雾中的世界…</p>
+          <p role="status">正在载入故事…</p>
         )}
       </main>
     );
@@ -183,6 +225,7 @@ export function App({ api }: { api: GameApi }) {
 
   function activateTab(id: TabId, focus = false): void {
     setActiveTab(id);
+    if (id === "phone" && view?.phone) void loadPhone(view.runId);
     if (focus) requestAnimationFrame(() => tabRefs.current[id]?.focus());
   }
 
@@ -202,7 +245,7 @@ export function App({ api }: { api: GameApi }) {
   return (
     <main aria-busy={busy} className="game-shell">
       <header className="masthead">
-        <p className="eyebrow">雾村调查记录</p>
+        <p className="eyebrow">{view.story.title}</p>
         <p aria-label={`回合 ${view.turn}`}>回合 {view.turn}</p>
       </header>
 
@@ -394,11 +437,25 @@ export function App({ api }: { api: GameApi }) {
           hidden={activeTab !== "phone"}
           className="workspace-panel"
         >
-          <PhonePanel
-            phone={view.phone}
-            disabled={ordinaryDisabled}
-            onAction={submit}
-          />
+          {phoneLoading && <p role="status">正在载入手机…</p>}
+          {phoneError && (
+            <div role="alert">
+              无法载入手机：{phoneError}
+              <button
+                type="button"
+                onClick={() => void loadPhone(view.runId)}
+              >
+                重试载入手机
+              </button>
+            </div>
+          )}
+          {phone && (
+            <PhonePanel
+              phone={phone}
+              disabled={ordinaryDisabled || phoneLoading}
+              onAction={submit}
+            />
+          )}
         </div>
       )}
 

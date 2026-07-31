@@ -1,13 +1,13 @@
 import { useEffect, useState, type FormEvent } from "react";
 
-import type { GameView, PlayerAction } from "../../src/contracts";
+import type { PhoneView, PlayerAction } from "../../src/contracts";
 
 export function PhonePanel({
   phone,
   disabled,
   onAction,
 }: {
-  phone: NonNullable<GameView["phone"]>;
+  phone: PhoneView;
   disabled: boolean;
   onAction: (action: PlayerAction) => void;
 }) {

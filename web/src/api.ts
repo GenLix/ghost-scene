@@ -1,4 +1,4 @@
-import type { GameView, PlayerAction } from "../../src/contracts";
+import type { GameView, PhoneView, PlayerAction } from "../../src/contracts";
 
 export interface TurnEnvelope {
   runId: string;
@@ -15,8 +15,8 @@ export class ApiError extends Error {
   }
 }
 
-async function read(response: Response): Promise<GameView> {
-  if (response.ok) return response.json() as Promise<GameView>;
+async function read<T>(response: Response): Promise<T> {
+  if (response.ok) return response.json() as Promise<T>;
   const body = await response.json().catch(() => null);
   const code =
     body &&
@@ -31,7 +31,11 @@ async function read(response: Response): Promise<GameView> {
 export function createApi(installationId: string) {
   const headers = { "x-installation-id": installationId };
   return {
-    load: () => fetch("/api/game", { headers }).then(read),
+    load: () => fetch("/api/game", { headers }).then(read<GameView>),
+    phone: (runId: string) =>
+      fetch(`/api/game/phone?runId=${encodeURIComponent(runId)}`, {
+        headers,
+      }).then(read<PhoneView>),
     envelope: (runId: string, action: PlayerAction): TurnEnvelope => ({
       runId,
       requestId: crypto.randomUUID(),
@@ -42,9 +46,11 @@ export function createApi(installationId: string) {
         method: "POST",
         headers: { ...headers, "content-type": "application/json" },
         body: JSON.stringify(envelope),
-      }).then(read),
+      }).then(read<GameView>),
     restart: () =>
-      fetch("/api/game/restart", { method: "POST", headers }).then(read),
+      fetch("/api/game/restart", { method: "POST", headers }).then(
+        read<GameView>,
+      ),
   };
 }
 

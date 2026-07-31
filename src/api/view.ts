@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 
-import type { GameView, RunSnapshot } from "../contracts";
+import type { GameView, PhoneView, RunSnapshot } from "../contracts";
 import { loadCommittedRequest } from "../store/runs";
 import type { StoryRepository } from "../story/repository";
 
@@ -67,9 +67,6 @@ export async function toGameView({
     presentCharacters.map((character) => [character.id, character]),
   );
 
-  const definitions =
-    Object.keys(run.itemHolders).length === 0 ? [] : await story.loadItems();
-  const itemById = new Map(definitions.map((item) => [item.id, item]));
   const visibleIds = Object.entries(run.itemHolders)
     .filter(
       ([id, holder]) =>
@@ -83,6 +80,11 @@ export async function toGameView({
     .filter(([, holder]) => holder.type === "player")
     .map(([id]) => id)
     .sort();
+  const definitions =
+    visibleIds.length === 0 && inventoryIds.length === 0
+      ? []
+      : await story.loadItems();
+  const itemById = new Map(definitions.map((item) => [item.id, item]));
   const visibleItems = visibleIds.flatMap((id) => {
     const item = itemById.get(id);
     return item
@@ -156,47 +158,15 @@ export async function toGameView({
     .sort()
     .map((edge) => edge.split("\0") as [string, string]);
 
-  let phone: GameView["phone"];
-  if (story.manifest.capabilities.phone.enabled) {
-    const index = await story.loadPhoneIndex();
-    const discoveredIds = new Set(
-      db
-        .query<{ discovery_id: string }, [string]>(
-          "SELECT discovery_id FROM discoveries WHERE run_id = ? AND kind = 'page'",
-        )
-        .all(run.id)
-        .map(({ discovery_id }) => discovery_id),
-    );
-    const discoveredPages = await Promise.all(
-      index.pages
-        .filter(({ id }) => discoveredIds.has(id))
-        .sort(compareIds)
-        .map(async ({ id, title, snippet }) => {
-          const page = await story.loadPhonePage(id);
-          return { id, title, snippet, body: page.body };
-        }),
-    );
-    phone = {
-      contacts: index.contacts
-        .map(({ id, name, callable, messageable }) => ({
-          id,
-          name,
-          actions: [
-            ...(callable ? (["call"] as const) : []),
-            ...(messageable ? (["message"] as const) : []),
-          ],
-        }))
-        .sort(compareIds),
-      browser: index.browser,
-      discoveredPages,
-    };
-  }
-
   const ending = run.endingId
     ? story.storyIndex.endings.find(({ id }) => id === run.endingId)
     : undefined;
   return {
     runId: run.id,
+    story: {
+      id: story.manifest.id,
+      title: story.manifest.title,
+    },
     turn: run.turn,
     scene: {
       id: location.id,
@@ -214,8 +184,55 @@ export async function toGameView({
     visibleItems,
     inventory,
     confirmedMap: { nodes, edges },
-    ...(phone ? { phone } : {}),
+    ...(story.manifest.capabilities.phone.enabled ? { phone: true as const } : {}),
     ...(ending ? { ending: { id: ending.id, title: ending.title } } : {}),
     narrative: latestNarrative(db, run),
+  };
+}
+
+export async function toPhoneView({
+  db,
+  story,
+  run,
+}: {
+  db: Database;
+  story: StoryRepository;
+  run: RunSnapshot;
+}): Promise<PhoneView> {
+  if (!story.manifest.capabilities.phone.enabled) {
+    throw new Error("PHONE_UNAVAILABLE");
+  }
+  const index = await story.loadPhoneIndex();
+  const discoveredIds = new Set(
+    db
+      .query<{ discovery_id: string }, [string]>(
+        "SELECT discovery_id FROM discoveries WHERE run_id = ? AND kind = 'page'",
+      )
+      .all(run.id)
+      .map(({ discovery_id }) => discovery_id),
+  );
+  const discoveredPages = await Promise.all(
+    index.pages
+      .filter(({ id }) => discoveredIds.has(id))
+      .sort(compareIds)
+      .map(async ({ id, title, snippet }) => {
+        const page = await story.loadPhonePage(id);
+        return { id, title, snippet, body: page.body };
+      }),
+  );
+  return {
+    runId: run.id,
+    contacts: index.contacts
+      .map(({ id, name, callable, messageable }) => ({
+        id,
+        name,
+        actions: [
+          ...(callable ? (["call"] as const) : []),
+          ...(messageable ? (["message"] as const) : []),
+        ],
+      }))
+      .sort(compareIds),
+    browser: index.browser,
+    discoveredPages,
   };
 }

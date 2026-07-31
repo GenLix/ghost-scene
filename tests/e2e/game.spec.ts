@@ -22,6 +22,33 @@ test("moves only through a server-provided exit", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "祠堂" })).toBeFocused();
 });
 
+test("uses the projected story title with fixture-neutral bootstrap HTML", async ({
+  page,
+  request,
+}) => {
+  const bootstrap = await request.get("/");
+  const html = await bootstrap.text();
+  expect(html).toContain("<title>交互式叙事游戏</title>");
+  expect(html).not.toContain("雾村");
+
+  await page.route("**/api/game", async (route) => {
+    const response = await route.fetch();
+    const view = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...view,
+        story: { id: "paper_moon_manor", title: "纸月山庄" },
+      },
+    });
+  });
+  await page.goto("/");
+
+  await expect(page.locator(".masthead")).toContainText("纸月山庄");
+  await expect(page.locator(".masthead")).not.toContainText("雾村调查记录");
+  await expect(page).toHaveTitle("纸月山庄");
+});
+
 test("locks every turn action synchronously while one request is pending", async ({
   page,
 }) => {
@@ -424,39 +451,40 @@ test("a browser turn envelope stays bound to the run that created it across rest
   expect(replay.after.turn).toBe(0);
 });
 
-test("phone is optional, uses only projected actions, and authored page reading is local", async ({
+test("phone loads on open, refreshes after its turn, and authored page reading is local", async ({
   page,
 }) => {
   const envelopes: any[] = [];
-  let firstGame = true;
-  await page.route("**/api/game", async (route) => {
+  let phoneRequests = 0;
+  await page.route("**/api/game/phone?*", async (route) => {
+    phoneRequests += 1;
     const response = await route.fetch();
-    const view = await response.json();
+    const phone = await response.json();
     await route.fulfill({
       response,
-      json: firstGame
+      json:
+        phoneRequests === 1
         ? {
-            ...view,
-            phone: {
-              ...view.phone,
+              ...phone,
               contacts: [{ id: "lin_qiu", name: "林秋", actions: ["call"] }],
-            },
           }
-        : view,
+          : phone,
     });
-    firstGame = false;
   });
   await page.route("**/api/game/turn", async (route) => {
     envelopes.push(route.request().postDataJSON());
     await route.continue();
   });
   await page.goto("/");
+  expect(phoneRequests).toBe(0);
   await page.getByRole("tab", { name: "手机" }).click();
+  await expect.poll(() => phoneRequests).toBe(1);
   await expect(page.getByRole("button", { name: "呼叫林秋" })).toBeVisible();
   await expect(page.getByRole("button", { name: "给林秋发消息" })).toHaveCount(0);
   await page.getByRole("searchbox", { name: "手机搜索" }).fill("失踪");
   await page.getByRole("button", { name: "搜索" }).click();
   await expect(page.getByRole("button", { name: "打开失踪人口档案" })).toBeVisible();
+  expect(phoneRequests).toBe(2);
   expect(envelopes[0].action).toEqual({
     type: "phone.search",
     query: "失踪",
@@ -479,6 +507,74 @@ test("phone is optional, uses only projected actions, and authored page reading 
   await pageWithoutPhone.goto("/");
   await expect(pageWithoutPhone.getByRole("tab", { name: "手机" })).toHaveCount(0);
   await expect(pageWithoutPhone.getByRole("tabpanel", { name: "手机" })).toHaveCount(0);
+});
+
+test("phone loading and failures are accessible and retryable", async ({
+  page,
+}) => {
+  let calls = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/game/phone?*", async (route) => {
+    calls += 1;
+    if (calls === 1) {
+      await gate;
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "PHONE_TEMPORARILY_UNAVAILABLE" }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "手机" }).click();
+  await expect(page.getByRole("status")).toContainText("正在载入手机");
+  release();
+  await expect(page.getByRole("alert")).toContainText(
+    "PHONE_TEMPORARILY_UNAVAILABLE",
+  );
+  await page.getByRole("button", { name: "重试载入手机" }).click();
+  await expect(page.getByRole("button", { name: "呼叫林秋" })).toBeVisible();
+  expect(calls).toBe(2);
+});
+
+test("a phone response from before restart cannot populate the replacement run", async ({
+  page,
+}) => {
+  let release!: () => void;
+  let phoneRequested = false;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/game/phone?*", async (route) => {
+    phoneRequested = true;
+    await gate;
+    const url = new URL(route.request().url());
+    await route.fulfill({
+      json: {
+        runId: url.searchParams.get("runId"),
+        contacts: [
+          {
+            id: "stale",
+            name: "旧周目联系人",
+            actions: ["call"],
+          },
+        ],
+        browser: false,
+        discoveredPages: [],
+      },
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "手机" }).click();
+  await expect.poll(() => phoneRequested).toBe(true);
+  await page.getByRole("button", { name: "重新开始" }).click();
+  release();
+  await expect(page.getByText("旧周目联系人")).toHaveCount(0);
 });
 
 test("tabs use roving keyboard focus and recover when the selected phone disappears", async ({
