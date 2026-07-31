@@ -208,9 +208,10 @@ export class StoryRepository {
 
   loadedPhoneIndex(): PhoneIndex | undefined {
     if (!this.manifest.capabilities.phone.enabled) return undefined;
-    return this.cache.get(this.manifest.capabilities.phone.index) as
-      | PhoneIndex
-      | undefined;
+    return this.loaded(
+      this.manifest.capabilities.phone.index,
+      PhoneIndexSchema,
+    );
   }
 
   loadedLocation(id: string): LocationDefinition | undefined {
@@ -220,6 +221,7 @@ export class StoryRepository {
     return entry
       ? this.loadedAuthority<LocationDefinition>(
           entry.file,
+          LocationSchema,
           `location:${entry.id}`,
         )
       : undefined;
@@ -228,6 +230,7 @@ export class StoryRepository {
   loadedItems(): ItemDefinition[] | undefined {
     return this.loadedAuthority<ItemDefinition[]>(
       this.manifest.itemsFile,
+      ItemsSchema,
       "items",
     );
   }
@@ -239,6 +242,7 @@ export class StoryRepository {
     return entry
       ? this.loadedAuthority<CharacterDefinition>(
           entry.file,
+          CharacterSchema,
           `character:${entry.id}`,
         )
       : undefined;
@@ -247,14 +251,22 @@ export class StoryRepository {
   loadedBeat(id: string): BeatDefinition | undefined {
     const entry = this.storyIndex.beats.find((candidate) => candidate.id === id);
     return entry
-      ? this.loadedAuthority<BeatDefinition>(entry.file, `beat:${entry.id}`)
+      ? this.loadedAuthority<BeatDefinition>(
+          entry.file,
+          BeatSchema,
+          `beat:${entry.id}`,
+        )
       : undefined;
   }
 
   loadedEvent(id: string): EventDefinition | undefined {
     const entry = this.storyIndex.events.find((candidate) => candidate.id === id);
     return entry
-      ? this.loadedAuthority<EventDefinition>(entry.file, `event:${entry.id}`)
+      ? this.loadedAuthority<EventDefinition>(
+          entry.file,
+          EventSchema,
+          `event:${entry.id}`,
+        )
       : undefined;
   }
 
@@ -266,30 +278,55 @@ export class StoryRepository {
       throw new Error(`INVALID_ASSET_PATH: ${path}`);
     }
     if (!this.manifest.assets.includes(path)) throw new Error(`UNKNOWN_ASSET: ${path}`);
-    const resolvedAssetsRoot = await realpath(assetsRoot);
-    const resolvedAsset = await realpath(absolute);
-    if (
-      !resolvedAssetsRoot.startsWith(`${root}${sep}`) ||
-      !resolvedAsset.startsWith(`${root}${sep}`) ||
-      !resolvedAsset.startsWith(`${resolvedAssetsRoot}${sep}`)
-    ) {
-      throw new Error(`INVALID_ASSET_PATH: ${path}`);
-    }
+    const resolveValidatedAsset = async (): Promise<string> => {
+      const resolvedAssetsRoot = await realpath(assetsRoot);
+      const resolvedAsset = await realpath(absolute);
+      if (
+        !resolvedAssetsRoot.startsWith(`${root}${sep}`) ||
+        !resolvedAsset.startsWith(`${root}${sep}`) ||
+        !resolvedAsset.startsWith(`${resolvedAssetsRoot}${sep}`)
+      ) {
+        throw new Error(`INVALID_ASSET_PATH: ${path}`);
+      }
+      return resolvedAsset;
+    };
     const cached = this.cache.get(path);
     if (cached) {
       if (this.cacheSchemas.get(path) !== ASSET_RESOURCE) {
         throw new Error(`STORY_RESOURCE_TYPE_MISMATCH: ${path}`);
       }
+      await resolveValidatedAsset();
       return cached as Blob;
     }
-    const source = Bun.file(resolvedAsset);
-    const file = new Blob([await source.arrayBuffer()], { type: source.type });
-    this.cache.set(path, file);
-    this.cacheSchemas.set(path, ASSET_RESOURCE);
+    const pending = this.inflight.get(path);
+    if (pending) {
+      if (this.inflightSchemas.get(path) !== ASSET_RESOURCE) {
+        throw new Error(`STORY_RESOURCE_TYPE_MISMATCH: ${path}`);
+      }
+      return pending as Promise<Blob>;
+    }
+
     const entry = { order: this.nextReadOrder++, path };
-    this.reads.push(entry);
-    this.readCapture.getStore()?.push(entry);
-    return file;
+    const captured = this.readCapture.getStore();
+    const read = resolveValidatedAsset()
+      .then(async (resolvedAsset) => {
+        const source = Bun.file(resolvedAsset);
+        const file = new Blob([await source.arrayBuffer()], { type: source.type });
+        this.cache.set(path, file);
+        this.cacheSchemas.set(path, ASSET_RESOURCE);
+        this.reads.push(entry);
+        captured?.push(entry);
+        return file;
+      })
+      .finally(() => {
+        this.inflight.delete(path);
+        this.inflightAuthorityKeys.delete(path);
+        this.inflightSchemas.delete(path);
+      });
+    this.inflight.set(path, read);
+    this.inflightAuthorityKeys.set(path, undefined);
+    this.inflightSchemas.set(path, ASSET_RESOURCE);
+    return read;
   }
 
   private find<T extends { id: string }>(entries: T[], id: string, kind: string): T {
@@ -304,9 +341,19 @@ export class StoryRepository {
     return value as T;
   }
 
-  private loadedAuthority<T>(relative: string, authority: string): T | undefined {
-    return this.validatedAuthorities.has(`${relative}\0${authority}`)
+  private loaded<T>(relative: string, schema: z.ZodType<T>): T | undefined {
+    return this.cacheSchemas.get(relative) === schema
       ? (this.cache.get(relative) as T | undefined)
+      : undefined;
+  }
+
+  private loadedAuthority<T>(
+    relative: string,
+    schema: z.ZodType<T>,
+    authority: string,
+  ): T | undefined {
+    return this.validatedAuthorities.has(`${relative}\0${authority}`)
+      ? this.loaded(relative, schema)
       : undefined;
   }
 

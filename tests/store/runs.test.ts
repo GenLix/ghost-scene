@@ -483,6 +483,35 @@ test("request lookup is read-only and a committed request advances exactly once"
   expect(loadRun(db, run.id).turn).toBe(1);
 });
 
+test("a rejected phone-index alias cannot crash projected Store validation", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ghost-store-phone-index-alias-"));
+  cpSync("stories/fixture", root, { recursive: true });
+  const manifestPath = join(root, "manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  manifest.capabilities.phone.index = "world/index.json";
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const story = await StoryRepository.open(root);
+  await expect(story.loadPhoneIndex()).rejects.toThrow(
+    "STORY_RESOURCE_TYPE_MISMATCH",
+  );
+  expect(story.loadedPhoneIndex()).toBeUndefined();
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "phone-index-alias", story);
+
+  expect(() =>
+    commitTurn(
+      db,
+      run.id,
+      "phone-index-alias",
+      0,
+      { turn: 1, narrative: [], events: [] },
+      baseProjection(db, run),
+      story,
+    ),
+  ).not.toThrow();
+  expect(loadRun(db, run.id).turn).toBe(1);
+});
+
 test("commit authority enforces ending requirements and permanently freezes an ended run", async () => {
   const { story, db } = await fixture();
   const run = await getOrCreateRun(db, "ending-authority", story);

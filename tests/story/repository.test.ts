@@ -39,6 +39,23 @@ async function crossSchemaAliasStory(): Promise<StoryRepository> {
   return StoryRepository.open(root);
 }
 
+async function assetLocationAliasStory(
+  label: string,
+): Promise<{ story: StoryRepository; path: string }> {
+  const root = copyFixture(label);
+  const path = "assets/village-gate.json";
+  cpSync(join(root, "world/village_gate.json"), join(root, path));
+  const indexPath = join(root, "world/index.json");
+  const index = readJson(indexPath);
+  index.locations[0].file = path;
+  writeJson(indexPath, index);
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.assets.push(path);
+  writeJson(manifestPath, manifest);
+  return { story: await StoryRepository.open(root), path };
+}
+
 test("story identities are authored and strict", async () => {
   const story = await StoryRepository.open("stories/fixture");
 
@@ -182,6 +199,125 @@ test("a cross-schema items alias cannot evict the loaded world index", async () 
     "ancestral_hall",
   ]);
   expect(story.loadedItems()).toBeUndefined();
+});
+
+test("serial asset and JSON aliases reject cross-type cache reuse in both directions", async () => {
+  const jsonFirst = await assetLocationAliasStory("json-then-asset");
+  const location = await jsonFirst.story.loadLocation("village_gate");
+  await expect(jsonFirst.story.loadAsset(jsonFirst.path)).rejects.toThrow(
+    "STORY_RESOURCE_TYPE_MISMATCH",
+  );
+  expect(jsonFirst.story.loadedLocation("village_gate")).toBe(location);
+  expect(jsonFirst.story.loadedLocation("village_gate")).not.toBeInstanceOf(
+    Blob,
+  );
+
+  const assetFirst = await assetLocationAliasStory("asset-then-json");
+  const asset = await assetFirst.story.loadAsset(assetFirst.path);
+  await expect(assetFirst.story.loadLocation("village_gate")).rejects.toThrow(
+    "STORY_RESOURCE_TYPE_MISMATCH",
+  );
+  expect(await assetFirst.story.loadAsset(assetFirst.path)).toBe(asset);
+  expect(assetFirst.story.loadedLocation("village_gate")).toBeUndefined();
+});
+
+test("a JSON-first concurrent alias rejects the asset without overwriting the location", async () => {
+  const { story, path } = await assetLocationAliasStory("concurrent-json-first");
+  const results = await Promise.allSettled([
+    story.loadLocation("village_gate"),
+    story.loadAsset(path),
+  ]);
+
+  expect(results.map(({ status }) => status)).toEqual([
+    "fulfilled",
+    "rejected",
+  ]);
+  expect(
+    results[1]?.status === "rejected"
+      ? String(results[1].reason)
+      : "missing rejection",
+  ).toContain("STORY_RESOURCE_TYPE_MISMATCH");
+  expect(story.loadedLocation("village_gate")).toBe(
+    results[0]?.status === "fulfilled" ? results[0].value : undefined,
+  );
+  expect(story.loadedLocation("village_gate")).not.toBeInstanceOf(Blob);
+  expect(story.readTrace().filter((read) => read === path)).toHaveLength(1);
+});
+
+test("an asset-first concurrent alias rejects JSON without overwriting the blob", async () => {
+  const { story, path } = await assetLocationAliasStory("concurrent-asset-first");
+  const results = await Promise.allSettled([
+    story.loadAsset(path),
+    story.loadLocation("village_gate"),
+  ]);
+
+  expect(results.map(({ status }) => status)).toEqual([
+    "fulfilled",
+    "rejected",
+  ]);
+  expect(
+    results[1]?.status === "rejected"
+      ? String(results[1].reason)
+      : "missing rejection",
+  ).toContain("STORY_RESOURCE_TYPE_MISMATCH");
+  const asset = results[0];
+  if (asset?.status !== "fulfilled") throw new Error("missing asset");
+  expect(asset.value).toBeInstanceOf(Blob);
+  expect(story.loadedLocation("village_gate")).toBeUndefined();
+  expect(await story.loadAsset(path)).toBe(asset.value);
+  expect(story.readTrace().filter((read) => read === path)).toHaveLength(1);
+});
+
+test("same-asset concurrent loads share one blob read and trace", async () => {
+  const story = await StoryRepository.open("stories/fixture");
+  const path = "assets/village-gate.svg";
+  const [left, right] = await Promise.all([
+    story.loadAsset(path),
+    story.loadAsset(path),
+  ]);
+
+  expect(left).toBe(right);
+  expect(story.readTrace().filter((read) => read === path)).toHaveLength(1);
+});
+
+test("a failed shared asset claim clears so the corrected file can retry", async () => {
+  const root = copyFixture("asset-retry");
+  const path = "assets/retry.svg";
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.assets.push(path);
+  writeJson(manifestPath, manifest);
+  const story = await StoryRepository.open(root);
+
+  const failures = await Promise.allSettled([
+    story.loadAsset(path),
+    story.loadAsset(path),
+  ]);
+  expect(failures.map(({ status }) => status)).toEqual([
+    "rejected",
+    "rejected",
+  ]);
+
+  writeFileSync(join(root, path), "<svg>retry</svg>");
+  await expect(story.loadAsset(path).then((asset) => asset.text())).resolves.toBe(
+    "<svg>retry</svg>",
+  );
+  expect(story.readTrace().filter((read) => read === path)).toHaveLength(1);
+});
+
+test("a phone index alias never exposes a cached world index", async () => {
+  const root = copyFixture("phone-world-index-alias");
+  const manifestPath = join(root, "manifest.json");
+  const manifest = readJson(manifestPath);
+  manifest.capabilities.phone.index = "world/index.json";
+  writeJson(manifestPath, manifest);
+  const story = await StoryRepository.open(root);
+
+  await expect(story.loadPhoneIndex()).rejects.toThrow(
+    "STORY_RESOURCE_TYPE_MISMATCH",
+  );
+  expect(story.loadedPhoneIndex()).toBeUndefined();
+  expect(story.worldIndex.locations).toHaveLength(2);
 });
 
 test("authored visual metadata loads without reading asset bytes", async () => {
