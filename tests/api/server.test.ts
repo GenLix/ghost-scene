@@ -25,13 +25,21 @@ const scriptedModel: JsonModel = async <T>(request: ModelRequest<T>) =>
 async function fixture(
   root = "stories/fixture",
   model: JsonModel = scriptedModel,
+  options: {
+    limits?: {
+      maxConcurrentTurns: number;
+      turnsPerMinute: number;
+      newRunsPerMinute: number;
+    };
+    now?: () => number;
+  } = {},
 ) {
   const db = openDatabase(":memory:");
   const story = await StoryRepository.open(root);
   return {
     db,
     story,
-    handler: createHandler({ db, story, model }),
+    handler: createHandler({ db, story, model, ...options }),
   };
 }
 
@@ -89,6 +97,32 @@ function loadCurrentRun(db: Database): { id: string; turn: number } {
   return db.query<{ id: string; turn: number }, []>("SELECT id, turn FROM runs").get()!;
 }
 
+function delayNextLocation(
+  story: StoryRepository,
+  when: () => boolean = () => true,
+): { entered: Promise<void>; release: () => void } {
+  let enter!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const loadLocation = story.loadLocation.bind(story);
+  let armed = true;
+  story.loadLocation = async (id) => {
+    const location = await loadLocation(id);
+    if (armed && when()) {
+      armed = false;
+      enter();
+      await gate;
+    }
+    return location;
+  };
+  return { entered, release };
+}
+
 test("strict game boundaries reject bad identities, JSON, actions, and extra fields", async () => {
   const { handler } = await fixture();
   expect((await handler(new Request("http://test/api/game"))).status).toBe(400);
@@ -132,6 +166,293 @@ test("strict game boundaries reject bad identities, JSON, actions, and extra fie
     expect(response.status).toBe(400);
     expect(await json(response)).toEqual({ error: "INVALID_REQUEST" });
   }
+});
+
+test.each([
+  {
+    maxConcurrentTurns: 0,
+    turnsPerMinute: 1,
+    newRunsPerMinute: 1,
+  },
+  {
+    maxConcurrentTurns: 1,
+    turnsPerMinute: 1.5,
+    newRunsPerMinute: 1,
+  },
+  {
+    maxConcurrentTurns: 1,
+    turnsPerMinute: 1,
+    newRunsPerMinute: Number.POSITIVE_INFINITY,
+  },
+])("invalid anonymous cost limits fail handler startup", async (limits) => {
+  await expect(
+    fixture("stories/fixture", scriptedModel, { limits }),
+  ).rejects.toThrow("SERVER_LIMIT_CONFIG_INVALID");
+});
+
+test("new-run admission is global, includes restart, and rolls after one minute", async () => {
+  let now = 100_000;
+  const { db, handler } = await fixture(
+    "stories/fixture",
+    scriptedModel,
+    {
+      limits: {
+        maxConcurrentTurns: 1,
+        turnsPerMinute: 1,
+        newRunsPerMinute: 2,
+      },
+      now: () => now,
+    },
+  );
+  const firstInstallation = crypto.randomUUID();
+  const secondInstallation = crypto.randomUUID();
+  const first = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": firstInstallation },
+      }),
+    ),
+  );
+  const restarted = await json(
+    await handler(
+      new Request("http://test/api/game/restart", {
+        method: "POST",
+        headers: { "x-installation-id": firstInstallation },
+      }),
+    ),
+  );
+  expect(restarted.runId).not.toBe(first.runId);
+
+  const rejected = await handler(
+    new Request("http://test/api/game", {
+      headers: { "x-installation-id": secondInstallation },
+    }),
+  );
+  expect(rejected.status).toBe(429);
+  expect(await json(rejected)).toEqual({ error: "RATE_LIMITED" });
+  expect(tableCount(db, "runs")).toBe(1);
+  expect(
+    db
+      .query("SELECT 1 FROM runs WHERE installation_id = ?")
+      .get(secondInstallation),
+  ).toBeNull();
+  const rejectedRestart = await handler(
+    new Request("http://test/api/game/restart", {
+      method: "POST",
+      headers: { "x-installation-id": firstInstallation },
+    }),
+  );
+  expect(rejectedRestart.status).toBe(429);
+  expect(loadCurrentRun(db)).toEqual({ id: restarted.runId, turn: 0 });
+
+  now += 60_001;
+  expect(
+    (
+      await handler(
+        new Request("http://test/api/game", {
+          headers: { "x-installation-id": secondInstallation },
+        }),
+      )
+    ).status,
+  ).toBe(200);
+  expect(tableCount(db, "runs")).toBe(2);
+});
+
+test("deterministic turns do not consume model admission", async () => {
+  const root = copiedFixture();
+  editJson(root, "story/index.json", (index) => {
+    index.events = index.events.filter(
+      (event: { trigger?: { type?: string } }) =>
+        event.trigger?.type !== "random",
+    );
+  });
+  let modelCalls = 0;
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    modelCalls += 1;
+    return scriptedModel(request);
+  };
+  const { handler } = await fixture(root, model, {
+    limits: {
+      maxConcurrentTurns: 1,
+      turnsPerMinute: 1,
+      newRunsPerMinute: 10,
+    },
+  });
+  const installation = crypto.randomUUID();
+  const view = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installation },
+      }),
+    ),
+  );
+  const deterministic = await handler(
+    turn(installation, view.runId, crypto.randomUUID(), {
+      type: "phone.search",
+      query: "失踪",
+    }),
+  );
+  expect(deterministic.status).toBe(200);
+  expect(modelCalls).toBe(0);
+
+  const firstModelTurn = await handler(
+    turn(installation, view.runId, crypto.randomUUID(), {
+      type: "talk",
+      characterId: "chief",
+      text: "开门",
+    }),
+  );
+  expect(firstModelTurn.status).toBe(200);
+  expect(modelCalls).toBeGreaterThan(0);
+  const callsAfterAdmission = modelCalls;
+
+  const rejected = await handler(
+    turn(installation, view.runId, crypto.randomUUID(), {
+      type: "talk",
+      characterId: "chief",
+      text: "再说一次",
+    }),
+  );
+  expect(rejected.status).toBe(429);
+  expect(modelCalls).toBe(callsAfterAdmission);
+});
+
+test("one deferred model-backed turn holds the global concurrency slot without partial state", async () => {
+  let modelCalls = 0;
+  let enteredModel!: () => void;
+  let releaseModel!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    enteredModel = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    releaseModel = resolve;
+  });
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    modelCalls += 1;
+    if (modelCalls === 1) {
+      enteredModel();
+    }
+    await gate;
+    return scriptedModel(request);
+  };
+  const { db, handler } = await fixture("stories/fixture", model, {
+    limits: {
+      maxConcurrentTurns: 1,
+      turnsPerMinute: 1,
+      newRunsPerMinute: 10,
+    },
+  });
+  const installations = [crypto.randomUUID(), crypto.randomUUID()];
+  const views = await Promise.all(
+    installations.map((installation) =>
+      handler(
+        new Request("http://test/api/game", {
+          headers: { "x-installation-id": installation },
+        }),
+      ).then(json),
+    ),
+  );
+  const firstRequestId = crypto.randomUUID();
+  const makeFirst = () =>
+    turn(installations[0]!, views[0].runId, firstRequestId, {
+      type: "talk",
+      characterId: "chief",
+      text: "第一条",
+    });
+  const firstTurn = handler(makeFirst());
+  await entered;
+  const duplicate = handler(makeFirst());
+  await Promise.resolve();
+  await Promise.resolve();
+  const callsWhileHeld = modelCalls;
+  expect(callsWhileHeld).toBeGreaterThan(1);
+
+  const rejected = await handler(
+    turn(installations[1]!, views[1].runId, crypto.randomUUID(), {
+      type: "talk",
+      characterId: "chief",
+      text: "第二条",
+    }),
+  );
+  expect(rejected.status).toBe(429);
+  expect(await json(rejected)).toEqual({ error: "RATE_LIMITED" });
+  expect(modelCalls).toBe(callsWhileHeld);
+  expect(
+    db
+      .query<{ turn: number }, [string]>(
+        "SELECT turn FROM runs WHERE id = ?",
+      )
+      .get(views[1].runId),
+  ).toEqual({ turn: 0 });
+  expect(tableCount(db, "turn_requests")).toBe(0);
+  expect(tableCount(db, "memories")).toBe(0);
+
+  releaseModel();
+  expect((await firstTurn).status).toBe(200);
+  expect((await duplicate).status).toBe(200);
+  expect(
+    db
+      .query<{ turn: number }, [string]>(
+        "SELECT turn FROM runs WHERE id = ?",
+      )
+      .get(views[1].runId),
+  ).toEqual({ turn: 0 });
+  expect(tableCount(db, "turn_requests")).toBe(1);
+});
+
+test("committed retries are admission-free while unique turns use the rolling window", async () => {
+  let now = 100_000;
+  let modelCalls = 0;
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    modelCalls += 1;
+    return scriptedModel(request);
+  };
+  const { db, handler } = await fixture("stories/fixture", model, {
+    limits: {
+      maxConcurrentTurns: 1,
+      turnsPerMinute: 1,
+      newRunsPerMinute: 10,
+    },
+    now: () => now,
+  });
+  const installation = crypto.randomUUID();
+  const view = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installation },
+      }),
+    ),
+  );
+  const requestId = crypto.randomUUID();
+  const makeFirst = () =>
+    turn(installation, view.runId, requestId, {
+      type: "talk",
+      characterId: "chief",
+      text: "同一封信",
+    });
+  expect((await handler(makeFirst())).status).toBe(200);
+  const callsAfterCommit = modelCalls;
+  expect((await handler(makeFirst())).status).toBe(200);
+  expect(modelCalls).toBe(callsAfterCommit);
+
+  const nextRequestId = crypto.randomUUID();
+  const makeNext = () =>
+    turn(installation, view.runId, nextRequestId, {
+      type: "talk",
+      characterId: "chief",
+      text: "下一封信",
+    });
+  const rejected = await handler(makeNext());
+  expect(rejected.status).toBe(429);
+  expect(await json(rejected)).toEqual({ error: "RATE_LIMITED" });
+  expect(modelCalls).toBe(callsAfterCommit);
+  expect(loadCurrentRun(db).turn).toBe(1);
+  expect(tableCount(db, "turn_requests")).toBe(1);
+
+  now += 60_001;
+  expect((await handler(makeNext())).status).toBe(200);
+  expect(loadCurrentRun(db).turn).toBe(2);
+  expect(tableCount(db, "turn_requests")).toBe(2);
 });
 
 test("turn requires JSON media type before creating a run or calling the model", async () => {
@@ -508,6 +829,226 @@ test("turn returns a fresh view, is idempotent under concurrency, and never retu
     db.query<{ turn: number }, []>("SELECT turn FROM runs").get(),
   ).toEqual({ turn: 1 });
   expect(tableCount(db, "turn_requests")).toBe(1);
+});
+
+test("a GET projection conflicts when the same run advances before its view returns", async () => {
+  const { db, story, handler } = await fixture();
+  const installation = crypto.randomUUID();
+  const gameRequest = () =>
+    new Request("http://test/api/game", {
+      headers: { "x-installation-id": installation },
+    });
+  const initial = await json(await handler(gameRequest()));
+  const delayed = delayNextLocation(story);
+  const staleResponse = handler(gameRequest());
+  await delayed.entered;
+
+  const advanced = await handler(
+    turn(installation, initial.runId, crypto.randomUUID(), { type: "wait" }),
+  );
+  expect(advanced.status).toBe(200);
+  expect(loadCurrentRun(db)).toEqual({ id: initial.runId, turn: 1 });
+  delayed.release();
+
+  const stale = await staleResponse;
+  expect(stale.status).toBe(409);
+  expect(await json(stale)).toEqual({ error: "RUN_MISMATCH" });
+});
+
+test("a turn projection conflicts when the same run advances again before its view returns", async () => {
+  const { db, story, handler } = await fixture();
+  const installation = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installation },
+      }),
+    ),
+  );
+  const delayed = delayNextLocation(
+    story,
+    () => loadCurrentRun(db).turn === 1,
+  );
+  const first = handler(
+    turn(installation, initial.runId, crypto.randomUUID(), { type: "wait" }),
+  );
+  await delayed.entered;
+
+  const second = await handler(
+    turn(installation, initial.runId, crypto.randomUUID(), { type: "wait" }),
+  );
+  expect(second.status).toBe(200);
+  expect(loadCurrentRun(db)).toEqual({ id: initial.runId, turn: 2 });
+  delayed.release();
+
+  const stale = await first;
+  expect(stale.status).toBe(409);
+  expect(await json(stale)).toEqual({ error: "RUN_MISMATCH" });
+});
+
+test("a committed turn projection conflicts when restart replaces its run before the view returns", async () => {
+  const { db, story, handler } = await fixture();
+  const installation = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installation },
+      }),
+    ),
+  );
+  const delayed = delayNextLocation(
+    story,
+    () => loadCurrentRun(db).turn === 1,
+  );
+  const turning = handler(
+    turn(installation, initial.runId, crypto.randomUUID(), { type: "wait" }),
+  );
+  await delayed.entered;
+
+  const restarted = await json(
+    await handler(
+      new Request("http://test/api/game/restart", {
+        method: "POST",
+        headers: { "x-installation-id": installation },
+      }),
+    ),
+  );
+  expect(restarted.runId).not.toBe(initial.runId);
+  delayed.release();
+
+  const stale = await turning;
+  expect(stale.status).toBe(409);
+  expect(await json(stale)).toEqual({ error: "RUN_MISMATCH" });
+  expect(loadCurrentRun(db)).toEqual({ id: restarted.runId, turn: 0 });
+});
+
+test("a restart projection conflicts when its replacement run advances before the view returns", async () => {
+  const { db, story, handler } = await fixture();
+  const installation = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installation },
+      }),
+    ),
+  );
+  const delayed = delayNextLocation(
+    story,
+    () => loadCurrentRun(db).id !== initial.runId,
+  );
+  const restarting = handler(
+    new Request("http://test/api/game/restart", {
+      method: "POST",
+      headers: { "x-installation-id": installation },
+    }),
+  );
+  await delayed.entered;
+  const replacement = loadCurrentRun(db);
+  expect(replacement.turn).toBe(0);
+
+  const advanced = await handler(
+    turn(installation, replacement.id, crypto.randomUUID(), { type: "wait" }),
+  );
+  expect(advanced.status).toBe(200);
+  expect(loadCurrentRun(db)).toEqual({ id: replacement.id, turn: 1 });
+  delayed.release();
+
+  const stale = await restarting;
+  expect(stale.status).toBe(409);
+  expect(await json(stale)).toEqual({ error: "RUN_MISMATCH" });
+});
+
+test("the first of two concurrent restarts cannot return its deleted replacement", async () => {
+  const { db, story, handler } = await fixture();
+  const installation = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installation },
+      }),
+    ),
+  );
+  const delayed = delayNextLocation(
+    story,
+    () => loadCurrentRun(db).id !== initial.runId,
+  );
+  const firstRestart = handler(
+    new Request("http://test/api/game/restart", {
+      method: "POST",
+      headers: { "x-installation-id": installation },
+    }),
+  );
+  await delayed.entered;
+  const firstReplacement = loadCurrentRun(db);
+
+  const secondRestart = await json(
+    await handler(
+      new Request("http://test/api/game/restart", {
+        method: "POST",
+        headers: { "x-installation-id": installation },
+      }),
+    ),
+  );
+  expect(secondRestart.runId).not.toBe(firstReplacement.id);
+  delayed.release();
+
+  const stale = await firstRestart;
+  expect(stale.status).toBe(409);
+  expect(await json(stale)).toEqual({ error: "RUN_MISMATCH" });
+  expect(loadCurrentRun(db)).toEqual({ id: secondRestart.runId, turn: 0 });
+});
+
+test("a run deleted while its model is pending becomes a public conflict", async () => {
+  let enterModel!: () => void;
+  let releaseModel!: () => void;
+  let firstModel = true;
+  const entered = new Promise<void>((resolve) => {
+    enterModel = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    releaseModel = resolve;
+  });
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    if (firstModel) {
+      firstModel = false;
+      enterModel();
+      await gate;
+    }
+    return scriptedModel(request);
+  };
+  const { db, handler } = await fixture("stories/fixture", model);
+  const installation = crypto.randomUUID();
+  const initial = await json(
+    await handler(
+      new Request("http://test/api/game", {
+        headers: { "x-installation-id": installation },
+      }),
+    ),
+  );
+  const pending = handler(
+    turn(installation, initial.runId, crypto.randomUUID(), {
+      type: "talk",
+      characterId: "chief",
+      text: "别关门",
+    }),
+  );
+  await entered;
+
+  const restarted = await json(
+    await handler(
+      new Request("http://test/api/game/restart", {
+        method: "POST",
+        headers: { "x-installation-id": installation },
+      }),
+    ),
+  );
+  expect(restarted.runId).not.toBe(initial.runId);
+  releaseModel();
+
+  const stale = await pending;
+  expect(stale.status).toBe(409);
+  expect(await json(stale)).toEqual({ error: "RUN_MISMATCH" });
+  expect(loadCurrentRun(db)).toEqual({ id: restarted.runId, turn: 0 });
 });
 
 test("incomplete stored turn JSON fails closed without leaking its narrative", async () => {

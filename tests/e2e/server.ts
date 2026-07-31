@@ -27,6 +27,11 @@ const handler = createHandler({
   db: openDatabase(":memory:"),
   story: await StoryRepository.open("stories/fixture"),
   model,
+  limits: {
+    maxConcurrentTurns: 100,
+    turnsPerMinute: 10_000,
+    newRunsPerMinute: 10_000,
+  },
 });
 
 Bun.serve({

@@ -7,13 +7,28 @@ import {
 } from "react";
 
 import type { GameView, PhoneView, PlayerAction } from "../../src/contracts";
-import type { GameApi, TurnEnvelope } from "./api";
+import { ApiError, type GameApi, type TurnEnvelope } from "./api";
 import { InventoryPanel } from "./InventoryPanel";
 import { MapPanel } from "./MapPanel";
 import { NotebookPanel } from "./NotebookPanel";
 import { PhonePanel } from "./PhonePanel";
 
 type TabId = "scene" | "map" | "inventory" | "phone" | "notebook";
+
+function clearAllMapGuesses(): void {
+  try {
+    const keys = Array.from(
+      { length: localStorage.length },
+      (_, index) => localStorage.key(index),
+    ).filter(
+      (key): key is string =>
+        key?.startsWith("ghost.mapGuesses.") ?? false,
+    );
+    for (const key of keys) localStorage.removeItem(key);
+  } catch {
+    // A storage failure must not hide the authoritative restarted view.
+  }
+}
 
 function TurnButton({
   children,
@@ -39,6 +54,7 @@ function TurnButton({
 export function App({ api }: { api: GameApi }) {
   const [view, setView] = useState<GameView>();
   const [error, setError] = useState<string>();
+  const [storyMismatch, setStoryMismatch] = useState(false);
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState<TurnEnvelope>();
   const [talkingTo, setTalkingTo] = useState<string>();
@@ -82,10 +98,18 @@ export function App({ api }: { api: GameApi }) {
   useEffect(() => {
     api
       .load()
-      .then(setView)
-      .catch((reason: unknown) =>
-        setError(reason instanceof Error ? reason.message : "REQUEST_FAILED"),
-      );
+      .then((next) => {
+        setView(next);
+        setStoryMismatch(false);
+      })
+      .catch((reason: unknown) => {
+        setStoryMismatch(
+          reason instanceof ApiError &&
+            reason.status === 409 &&
+            reason.code === "STORY_MISMATCH",
+        );
+        setError(reason instanceof Error ? reason.message : "REQUEST_FAILED");
+      });
   }, [api]);
 
   useEffect(() => {
@@ -131,6 +155,19 @@ export function App({ api }: { api: GameApi }) {
       setRetry(undefined);
       setDraft("");
     } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409) {
+        setRetry(undefined);
+        try {
+          acceptAuthoritative(await api.load(), envelope.runId);
+        } catch (reconcileReason) {
+          setError(
+            reconcileReason instanceof Error
+              ? reconcileReason.message
+              : "REQUEST_FAILED",
+          );
+        }
+        return;
+      }
       setRetry(envelope);
       setError(reason instanceof Error ? reason.message : "REQUEST_FAILED");
     } finally {
@@ -144,21 +181,25 @@ export function App({ api }: { api: GameApi }) {
     void submitEnvelope(api.envelope(view.runId, action));
   }
 
-  async function restart(): Promise<void> {
-    if (locked.current || !view) return;
-    const oldRunId = view.runId;
+  async function restart(upgradeStory = false): Promise<void> {
+    if (locked.current || (!view && !upgradeStory)) return;
+    const oldRunId = view?.runId;
     locked.current = true;
     setBusy(true);
     setError(undefined);
     try {
-      acceptRestart(await api.restart(), oldRunId);
+      acceptAuthoritative(await api.restart(), oldRunId, upgradeStory);
     } catch (reason) {
       const message =
         reason instanceof Error ? reason.message : "REQUEST_FAILED";
       try {
         const reconciled = await api.load();
-        if (reconciled.runId !== oldRunId) {
-          acceptRestart(reconciled, oldRunId);
+        if (
+          upgradeStory ||
+          (reason instanceof ApiError && reason.status === 409) ||
+          reconciled.runId !== oldRunId
+        ) {
+          acceptAuthoritative(reconciled, oldRunId, upgradeStory);
           return;
         }
       } catch {
@@ -171,11 +212,17 @@ export function App({ api }: { api: GameApi }) {
     }
   }
 
-  function acceptRestart(next: GameView, oldRunId: string): void {
+  function acceptAuthoritative(
+    next: GameView,
+    oldRunId?: string,
+    clearEveryMap = false,
+  ): void {
     resetPhone();
     setView(next);
     setActiveTab("scene");
-    if (next.runId !== oldRunId) {
+    if (clearEveryMap) {
+      clearAllMapGuesses();
+    } else if (oldRunId !== undefined && next.runId !== oldRunId) {
       try {
         localStorage.removeItem(`ghost.mapGuesses.${oldRunId}`);
       } catch {
@@ -185,17 +232,28 @@ export function App({ api }: { api: GameApi }) {
     setRetry(undefined);
     setTalkingTo(undefined);
     setDraft("");
+    setError(undefined);
+    setStoryMismatch(false);
   }
 
   if (!view) {
     return (
-      <main className="loading-shell">
+      <main className="loading-shell" aria-busy={busy}>
         {error ? (
           <div role="alert">
             无法载入游戏：{error}
             <button type="button" onClick={() => location.reload()}>
               重新载入
             </button>
+            {storyMismatch && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void restart(true)}
+              >
+                使用当前故事版本重新开始
+              </button>
+            )}
           </div>
         ) : (
           <p role="status">正在载入故事…</p>

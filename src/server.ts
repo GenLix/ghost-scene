@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import type { JsonModel, ModelRequest } from "./ai/call-json";
 import { toGameView, toPhoneView } from "./api/view";
-import type { PlayerAction } from "./contracts";
+import type { PlayerAction, RunSnapshot } from "./contracts";
 import { runTurn } from "./runtime-harness/run-turn";
 import { openDatabase, type Database } from "./store/database";
 import {
@@ -60,6 +60,19 @@ const TurnRequestSchema = z
 const InstallationIdSchema = z.string().uuid();
 const JsonMediaType =
   /^[ \t]*application\/json[ \t]*(?:;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8")[ \t]*)?$/i;
+const ServerLimitsSchema = z
+  .object({
+    maxConcurrentTurns: z.number().int().positive(),
+    turnsPerMinute: z.number().int().positive(),
+    newRunsPerMinute: z.number().int().positive(),
+  })
+  .strict();
+type ServerLimits = z.infer<typeof ServerLimitsSchema>;
+const DEFAULT_SERVER_LIMITS: ServerLimits = {
+  maxConcurrentTurns: 4,
+  turnsPerMinute: 60,
+  newRunsPerMinute: 20,
+};
 
 const ruleErrors = new Set([
   "UNKNOWN_OR_UNREACHABLE_LOCATION",
@@ -218,6 +231,10 @@ function publicError(error: unknown): Response {
     return errorResponse(code, 413);
   }
   if (ruleErrors.has(code)) return errorResponse(code, 422);
+  if (code === "RATE_LIMITED") return errorResponse(code, 429);
+  if (code === "RUN_NOT_FOUND") {
+    return errorResponse("RUN_MISMATCH", 409);
+  }
   if (
     code === "STORY_MISMATCH" ||
     code === "RUN_MISMATCH" ||
@@ -240,6 +257,78 @@ function publicError(error: unknown): Response {
   return errorResponse("INTERNAL_ERROR", 500);
 }
 
+function parseServerLimits(value: unknown): ServerLimits {
+  const parsed = ServerLimitsSchema.safeParse(value);
+  if (!parsed.success) throw new Error("SERVER_LIMIT_CONFIG_INVALID");
+  return parsed.data;
+}
+
+function currentRun(
+  db: Database,
+  installation: string,
+): {
+  id: string;
+  turn: number;
+  storyId: string;
+  storyVersion: string;
+} | undefined {
+  const row = db
+    .query<
+      {
+        id: string;
+        turn: number;
+        story_id: string;
+        story_version: string;
+      },
+      [string]
+    >(
+      "SELECT id, turn, story_id, story_version FROM runs WHERE installation_id = ?",
+    )
+    .get(installation);
+  return row
+    ? {
+        id: row.id,
+        turn: row.turn,
+        storyId: row.story_id,
+        storyVersion: row.story_version,
+      }
+    : undefined;
+}
+
+function isCurrentRun(
+  db: Database,
+  installation: string,
+  run: RunSnapshot,
+): boolean {
+  const current = currentRun(db, installation);
+  return (
+    current?.id === run.id &&
+    current.turn === run.turn &&
+    current.storyId === run.storyId &&
+    current.storyVersion === run.storyVersion
+  );
+}
+
+async function gameResponse(
+  db: Database,
+  story: StoryRepository,
+  installation: string,
+  run: RunSnapshot,
+): Promise<Response> {
+  try {
+    const view = await toGameView({ db, story, run });
+    if (!isCurrentRun(db, installation, run)) {
+      throw new Error("RUN_MISMATCH");
+    }
+    return Response.json(view);
+  } catch (error) {
+    if (!isCurrentRun(db, installation, run)) {
+      throw new Error("RUN_MISMATCH");
+    }
+    throw error;
+  }
+}
+
 export function handle(request: Request): Response {
   return new URL(request.url).pathname === "/api/health"
     ? Response.json({ ok: true })
@@ -251,12 +340,53 @@ export function createHandler({
   story,
   model,
   staticRoot = "dist/web",
+  limits = DEFAULT_SERVER_LIMITS,
+  now = Date.now,
 }: {
   db: Database;
   story: StoryRepository;
   model: JsonModel;
   staticRoot?: string;
+  limits?: ServerLimits;
+  now?: () => number;
 }): (request: Request) => Promise<Response> {
+  const safeLimits = parseServerLimits(limits);
+  const acceptedTurns: number[] = [];
+  const acceptedRuns: number[] = [];
+  let activeTurns = 0;
+
+  function prune(timestamps: number[], timestamp: number): void {
+    const cutoff = timestamp - 60_000;
+    while (timestamps[0] !== undefined && timestamps[0] <= cutoff) {
+      timestamps.shift();
+    }
+  }
+
+  function admitNewRun(): void {
+    const timestamp = now();
+    prune(acceptedRuns, timestamp);
+    if (acceptedRuns.length >= safeLimits.newRunsPerMinute) {
+      throw new Error("RATE_LIMITED");
+    }
+    acceptedRuns.push(timestamp);
+  }
+
+  function admitModelTurn(): () => void {
+    const timestamp = now();
+    prune(acceptedTurns, timestamp);
+    if (
+      activeTurns >= safeLimits.maxConcurrentTurns ||
+      acceptedTurns.length >= safeLimits.turnsPerMinute
+    ) {
+      throw new Error("RATE_LIMITED");
+    }
+    activeTurns += 1;
+    acceptedTurns.push(timestamp);
+    return () => {
+      activeTurns -= 1;
+    };
+  }
+
   const safeModel: JsonModel = async <T>(
     request: ModelRequest<T>,
   ): Promise<T> => {
@@ -309,8 +439,9 @@ export function createHandler({
     try {
       const installation = installationId(request);
       if (path === "/api/game") {
+        if (!currentRun(db, installation)) admitNewRun();
         const run = await getOrCreateRun(db, installation, story);
-        return Response.json(await toGameView({ db, story, run }));
+        return await gameResponse(db, story, installation, run);
       }
       if (path === "/api/game/phone") {
         const runId = requestedRunId(url);
@@ -335,8 +466,9 @@ export function createHandler({
         if ((await readBody(request)).byteLength !== 0) {
           throw new Error("RESTART_BODY_NOT_ALLOWED");
         }
+        admitNewRun();
         const run = await restartRun(db, installation, story);
-        return Response.json(await toGameView({ db, story, run }));
+        return await gameResponse(db, story, installation, run);
       }
 
       const body = await turnRequest(request);
@@ -349,16 +481,30 @@ export function createHandler({
         throw new Error("RUN_MISMATCH");
       }
       const run = loadRun(db, current.id);
-      await runTurn({
+      let releaseTurn: (() => void) | undefined;
+      const guardedModel: JsonModel = async <T>(
+        modelRequest: ModelRequest<T>,
+      ): Promise<T> => {
+        releaseTurn ??= admitModelTurn();
+        return safeModel(modelRequest);
+      };
+      try {
+        await runTurn({
+          db,
+          story,
+          runId: run.id,
+          requestId: body.requestId,
+          action: body.action,
+          model: guardedModel,
+        });
+      } finally {
+        releaseTurn?.();
+      }
+      return await gameResponse(
         db,
         story,
-        runId: run.id,
-        requestId: body.requestId,
-        action: body.action,
-        model: safeModel,
-      });
-      return Response.json(
-        await toGameView({ db, story, run: loadRun(db, run.id) }),
+        installation,
+        loadRun(db, run.id),
       );
     } catch (error) {
       return publicError(error);
@@ -367,6 +513,20 @@ export function createHandler({
 }
 
 if (import.meta.main) {
+  const limits = parseServerLimits({
+    maxConcurrentTurns: Number(
+      process.env.MAX_CONCURRENT_TURNS ??
+        DEFAULT_SERVER_LIMITS.maxConcurrentTurns,
+    ),
+    turnsPerMinute: Number(
+      process.env.MAX_TURNS_PER_MINUTE ??
+        DEFAULT_SERVER_LIMITS.turnsPerMinute,
+    ),
+    newRunsPerMinute: Number(
+      process.env.MAX_NEW_RUNS_PER_MINUTE ??
+        DEFAULT_SERVER_LIMITS.newRunsPerMinute,
+    ),
+  });
   const databasePath = process.env.DATABASE_PATH ?? "data/game.sqlite";
   await mkdir(dirname(databasePath), { recursive: true });
   const [{ callJson }, story] = await Promise.all([
@@ -379,6 +539,7 @@ if (import.meta.main) {
       db: openDatabase(databasePath),
       story,
       model: callJson,
+      limits,
     }),
   });
 }

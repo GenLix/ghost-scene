@@ -11,6 +11,76 @@ test.beforeEach(async ({ page }) => {
   await newGame(page);
 });
 
+test("initial story mismatch offers an explicit upgrade restart and preserves only durable local data", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("ghost.notebook", "跨版本保留");
+    localStorage.setItem("ghost.mapGuesses.old-run-a", '{"nodes":[]}');
+    localStorage.setItem("ghost.mapGuesses.old-run-b", '{"nodes":[]}');
+  });
+  let initial = true;
+  await page.route("**/api/game", async (route) => {
+    if (initial) {
+      initial = false;
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "STORY_MISMATCH" }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+  await page.goto("/");
+
+  const upgrade = page.getByRole("button", {
+    name: "使用当前故事版本重新开始",
+  });
+  await expect(page.getByRole("alert")).toContainText("STORY_MISMATCH");
+  await expect(upgrade).toBeVisible();
+  await upgrade.click();
+
+  await expect(page.getByRole("heading", { name: "村口" })).toBeVisible();
+  await page.getByRole("tab", { name: "笔记" }).click();
+  await expect(page.getByRole("textbox", { name: "调查笔记" })).toHaveValue(
+    "跨版本保留",
+  );
+  expect(
+    await page.evaluate(() => ({
+      first: localStorage.getItem("ghost.mapGuesses.old-run-a"),
+      second: localStorage.getItem("ghost.mapGuesses.old-run-b"),
+      notebook: localStorage.getItem("ghost.notebook"),
+      installation: localStorage.getItem("ghost.installationId"),
+    })),
+  ).toEqual({
+    first: null,
+    second: null,
+    notebook: "跨版本保留",
+    installation: expect.any(String),
+  });
+});
+
+test("generic initial service failure never offers destructive story restart", async ({
+  page,
+}) => {
+  await page.route("**/api/game", async (route) => {
+    await route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "MODEL_UNAVAILABLE" }),
+    });
+  });
+  await page.goto("/");
+
+  await expect(page.getByRole("alert")).toContainText("MODEL_UNAVAILABLE");
+  await expect(
+    page.getByRole("button", {
+      name: "使用当前故事版本重新开始",
+    }),
+  ).toHaveCount(0);
+});
+
 test("moves only through a server-provided exit", async ({ page }) => {
   await page.goto("/");
 
@@ -181,6 +251,66 @@ test("a failed turn preserves the authoritative view and conversation draft", as
   await expect(input).toHaveValue("别开门");
   await expect(page.getByRole("heading", { name: "雾村真相" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "重试" })).toBeVisible();
+});
+
+test("turn conflict discards the stale envelope and loads the replacement run", async ({
+  page,
+  request,
+}) => {
+  let replacementRunId = "";
+  let staleEnvelope: any;
+  await page.route("**/api/game/turn", async (route) => {
+    staleEnvelope = route.request().postDataJSON();
+    const installation = route.request().headers()["x-installation-id"]!;
+    const restarted = await request.post("/api/game/restart", {
+      headers: { "x-installation-id": installation },
+    });
+    replacementRunId = (await restarted.json()).runId;
+    await route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "RUN_MISMATCH" }),
+    });
+  }, { times: 1 });
+  await page.goto("/");
+  const oldRunId = await page.evaluate(async () => {
+    const installation = localStorage.getItem("ghost.installationId")!;
+    return fetch("/api/game", {
+      headers: { "x-installation-id": installation },
+    })
+      .then((response) => response.json())
+      .then((view) => view.runId as string);
+  });
+  await page.evaluate((runId) => {
+    localStorage.setItem(`ghost.mapGuesses.${runId}`, '{"nodes":[]}');
+  }, oldRunId);
+  await page.getByRole("button", { name: "与村长交谈" }).click();
+  await page.getByRole("textbox", { name: "对村长说" }).fill("旧回合草稿");
+  await page.getByRole("button", { name: "发送给村长" }).click();
+
+  await expect.poll(() => replacementRunId).not.toBe("");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByText("回合 0")).toBeVisible();
+  await expect(page.getByRole("button", { name: "重试" })).toHaveCount(0);
+  await expect(
+    page.getByRole("textbox", { name: "对村长说" }),
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate((runId) =>
+      localStorage.getItem(`ghost.mapGuesses.${runId}`),
+    oldRunId),
+  ).toBeNull();
+
+  let freshEnvelope: any;
+  await page.route("**/api/game/turn", async (route) => {
+    freshEnvelope = route.request().postDataJSON();
+    await route.continue();
+  }, { times: 1 });
+  await page.getByRole("button", { name: "等待" }).click();
+  await expect.poll(() => freshEnvelope).toBeTruthy();
+  expect(freshEnvelope.runId).toBe(replacementRunId);
+  expect(freshEnvelope.requestId).not.toBe(staleEnvelope.requestId);
+  await expect(page.getByText("回合 1")).toBeVisible();
 });
 
 test("offers wait but invents no route when the server provides no exits", async ({
@@ -404,6 +534,30 @@ test("failed restart preserves local data and a lost committed response reconcil
     "保留这条",
   );
   expect(restartPosts).toBe(2);
+});
+
+test("restart conflict reconciles the committed replacement without a second POST", async ({
+  page,
+}) => {
+  let restartPosts = 0;
+  let replacementRunId = "";
+  await page.route("**/api/game/restart", async (route) => {
+    restartPosts += 1;
+    const committed = await route.fetch();
+    replacementRunId = (await committed.json()).runId;
+    await route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "RUN_MISMATCH" }),
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "重新开始" }).click();
+
+  await expect.poll(() => replacementRunId).not.toBe("");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByText("回合 0")).toBeVisible();
+  expect(restartPosts).toBe(1);
 });
 
 test("a browser turn envelope stays bound to the run that created it across restart", async ({

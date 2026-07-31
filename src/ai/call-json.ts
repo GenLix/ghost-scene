@@ -103,6 +103,9 @@ async function readResponse(response: Response): Promise<string> {
 export const callJson: JsonModel = async <T>(
   request: ModelRequest<T>,
 ): Promise<T> => {
+  const system = `${request.system}\n\nOutput JSON Schema:\n${JSON.stringify(
+    z.toJSONSchema(request.schema),
+  )}`;
   let response: Response;
   try {
     response = await fetch(completionsUrl, {
@@ -116,7 +119,7 @@ export const callJson: JsonModel = async <T>(
         temperature: 0.4,
         response_format: { type: "json_object" },
         messages: [
-          { role: "system", content: request.system },
+          { role: "system", content: system },
           { role: "user", content: JSON.stringify(request.input) },
         ],
       }),
