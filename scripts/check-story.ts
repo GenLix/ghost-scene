@@ -213,6 +213,7 @@ async function replayRoutes(
       const model = replayModel(() => step);
       let lastRecoveryEventId: string | undefined;
       for ([stepIndex, step] of route.steps.entries()) {
+        const recoveryBeforeTurn = lastRecoveryEventId;
         const result = await runTurn({
           db,
           story,
@@ -228,6 +229,15 @@ async function replayRoutes(
         if (!isDeepStrictEqual(actualEventIds, step.expectEventIds)) {
           throw new Error(
             `expected events ${JSON.stringify(step.expectEventIds)}, received ${JSON.stringify(actualEventIds)}`,
+          );
+        }
+        const endingId = loadRun(db, run.id).endingId;
+        if (
+          endingId !== undefined &&
+          recoveryBeforeTurn !== route.sourceEventId
+        ) {
+          throw new Error(
+            `ending ${endingId} was reached before recovery event ${route.sourceEventId}`,
           );
         }
         for (const event of result.events) {
