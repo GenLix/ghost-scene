@@ -925,6 +925,32 @@ test("rejects an indexed release symlink that resolves into checkpoints", async 
   ]);
 });
 
+test("rejects an indexed release symlink whose lexical path enters checkpoints", async () => {
+  const root = copyFixture();
+  mkdirSync(join(root, "checkpoints"), { recursive: true });
+  symlinkSync(
+    "../characters/chief.json",
+    join(root, "checkpoints/chief-link.json"),
+  );
+  const indexPath = join(root, "characters/index.json");
+  const index = readJson(indexPath);
+  index.characters.find(({ id }: { id: string }) => id === "chief").file =
+    "checkpoints/chief-link.json";
+  writeJson(indexPath, index);
+
+  expect(
+    (await validateStory(root)).filter(
+      ({ path }) => path === "checkpoints/chief-link.json",
+    ),
+  ).toEqual([
+    {
+      code: "INVALID_CHUNK",
+      path: "checkpoints/chief-link.json",
+      message: "character path is invalid",
+    },
+  ]);
+});
+
 test("CLI reserves exit 2 for usage and prints nothing for a valid story", async () => {
   const missingRoot = Bun.spawn(["bun", "src/story/cli.ts"], {
     stdout: "pipe",

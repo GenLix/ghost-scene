@@ -183,6 +183,28 @@ test("an indexed production JSON symlink cannot resolve into checkpoints", async
   expect(story.readTrace()).not.toContain("characters/checkpoint-link.json");
 });
 
+test("an indexed production JSON symlink cannot lexically enter checkpoints", async () => {
+  const root = copyFixture("lexical-checkpoint-symlink");
+  mkdirSync(join(root, "checkpoints"), { recursive: true });
+  symlinkSync(
+    "../characters/chief.json",
+    join(root, "checkpoints/chief-link.json"),
+  );
+  const indexPath = join(root, "characters/index.json");
+  const index = readJson(indexPath);
+  index.characters.find(({ id }: { id: string }) => id === "chief").file =
+    "checkpoints/chief-link.json";
+  writeJson(indexPath, index);
+  const story = await StoryRepository.open(root);
+
+  const error = await story.loadCharacter("chief").then(
+    () => undefined,
+    (reason) => reason,
+  );
+  expect(error).toMatchObject({ code: "INVALID_STORY_PATH" });
+  expect(story.readTrace()).not.toContain("checkpoints/chief-link.json");
+});
+
 for (const mismatch of [
   {
     name: "character ID",
