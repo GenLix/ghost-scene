@@ -400,6 +400,103 @@ test("one deferred model-backed turn holds the global concurrency slot without p
   expect(tableCount(db, "turn_requests")).toBe(1);
 });
 
+test("a fast NPC failure holds admission until every parallel model call settles", async () => {
+  let modelCalls = 0;
+  let firstWave = true;
+  let fastFailed!: () => void;
+  let deferredEntered!: () => void;
+  let releaseDeferred!: () => void;
+  const failed = new Promise<void>((resolve) => {
+    fastFailed = resolve;
+  });
+  const entered = new Promise<void>((resolve) => {
+    deferredEntered = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    releaseDeferred = resolve;
+  });
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    modelCalls += 1;
+    if (firstWave && request.purpose === "npc") {
+      const characterId = String(
+        (request.input as { character: { id: string } }).character.id,
+      );
+      if (characterId === "chief") {
+        fastFailed();
+        throw new Error("fast failure");
+      }
+      if (characterId === "lin_qiu") {
+        deferredEntered();
+        await gate;
+        throw new Error("deferred failure");
+      }
+    }
+    return scriptedModel(request);
+  };
+  const { db, handler } = await fixture("stories/fixture", model, {
+    limits: {
+      maxConcurrentTurns: 1,
+      turnsPerMinute: 10,
+      newRunsPerMinute: 10,
+    },
+  });
+  const installations = [crypto.randomUUID(), crypto.randomUUID()];
+  const views = await Promise.all(
+    installations.map((installation) =>
+      handler(
+        new Request("http://test/api/game", {
+          headers: { "x-installation-id": installation },
+        }),
+      ).then(json),
+    ),
+  );
+  const firstTurn = handler(
+    turn(installations[0]!, views[0].runId, crypto.randomUUID(), {
+      type: "talk",
+      characterId: "chief",
+      text: "第一条",
+    }),
+  );
+  await Promise.all([failed, entered]);
+  for (let flush = 0; flush < 8; flush += 1) await Promise.resolve();
+  const callsWhilePending = modelCalls;
+  expect(callsWhilePending).toBeGreaterThan(1);
+
+  const secondRequestId = crypto.randomUUID();
+  const makeSecond = () =>
+    turn(installations[1]!, views[1].runId, secondRequestId, {
+      type: "talk",
+      characterId: "chief",
+      text: "第二条",
+    });
+  const rejected = await handler(makeSecond());
+  try {
+    expect(rejected.status).toBe(429);
+    expect(await json(rejected)).toEqual({ error: "RATE_LIMITED" });
+    expect(modelCalls).toBe(callsWhilePending);
+    expect(
+      db
+        .query<{ turn: number }, [string]>(
+          "SELECT turn FROM runs WHERE id = ?",
+        )
+        .get(views[1].runId),
+    ).toEqual({ turn: 0 });
+  } finally {
+    firstWave = false;
+    releaseDeferred();
+  }
+
+  expect((await firstTurn).status).toBe(502);
+  expect((await handler(makeSecond())).status).toBe(200);
+  expect(
+    db
+      .query<{ turn: number }, [string]>(
+        "SELECT turn FROM runs WHERE id = ?",
+      )
+      .get(views[1].runId),
+  ).toEqual({ turn: 1 });
+});
+
 test("committed retries are admission-free while unique turns use the rolling window", async () => {
   let now = 100_000;
   let modelCalls = 0;

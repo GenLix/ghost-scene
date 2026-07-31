@@ -482,11 +482,14 @@ export function createHandler({
       }
       const run = loadRun(db, current.id);
       let releaseTurn: (() => void) | undefined;
+      const inFlightModelCalls: Promise<unknown>[] = [];
       const guardedModel: JsonModel = async <T>(
         modelRequest: ModelRequest<T>,
       ): Promise<T> => {
         releaseTurn ??= admitModelTurn();
-        return safeModel(modelRequest);
+        const modelCall = safeModel(modelRequest);
+        inFlightModelCalls.push(modelCall);
+        return modelCall;
       };
       try {
         await runTurn({
@@ -498,6 +501,7 @@ export function createHandler({
           model: guardedModel,
         });
       } finally {
+        await Promise.allSettled(inFlightModelCalls);
         releaseTurn?.();
       }
       return await gameResponse(

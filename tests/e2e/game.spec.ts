@@ -33,6 +33,10 @@ test("initial story mismatch offers an explicit upgrade restart and preserves on
     await route.continue();
   });
   await page.goto("/");
+  const installationId = await page.evaluate(() =>
+    localStorage.getItem("ghost.installationId"),
+  );
+  expect(installationId).not.toBeNull();
 
   const upgrade = page.getByRole("button", {
     name: "使用当前故事版本重新开始",
@@ -57,7 +61,7 @@ test("initial story mismatch offers an explicit upgrade restart and preserves on
     first: null,
     second: null,
     notebook: "跨版本保留",
-    installation: expect.any(String),
+    installation: installationId,
   });
 });
 
