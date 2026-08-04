@@ -150,7 +150,13 @@ export const callJson: JsonModel = async <T>(
 
   let content: unknown;
   try {
-    content = JSON.parse(parsedEnvelope.data.choices[0]!.message.content);
+    let json = parsedEnvelope.data.choices[0]!.message.content.trim();
+    if (json.startsWith("<think>")) {
+      const end = json.indexOf("</think>");
+      if (end < 0) throw new Error("MODEL_JSON_INVALID");
+      json = json.slice(end + "</think>".length).trim();
+    }
+    content = JSON.parse(json);
   } catch {
     throw new Error("MODEL_JSON_INVALID");
   }

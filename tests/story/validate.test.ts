@@ -1319,7 +1319,10 @@ test("rejects an indexed release symlink whose lexical path enters checkpoints",
 });
 
 test("CLI reserves exit 2 for usage and prints nothing for a valid story", async () => {
-  const noStoryRoot = { ...process.env };
+  const noStoryRoot: Record<string, string | undefined> = {
+    ...process.env,
+    BUN_OPTIONS: "--env-file=/dev/null",
+  };
   delete noStoryRoot.STORY_ROOT;
   const missingRoot = Bun.spawn(["bun", "scripts/check-story.ts"], {
     stdout: "pipe",
@@ -1340,7 +1343,10 @@ test("CLI reserves exit 2 for usage and prints nothing for a valid story", async
 });
 
 test("release story check accepts configured roots and reserves exit 2 for missing configuration", async () => {
-  const noStoryRoot = { ...process.env };
+  const noStoryRoot: Record<string, string | undefined> = {
+    ...process.env,
+    BUN_OPTIONS: "--env-file=/dev/null",
+  };
   delete noStoryRoot.STORY_ROOT;
   const valid = Bun.spawn(["bun", "run", "story:check:release"], {
     stdout: "pipe",
