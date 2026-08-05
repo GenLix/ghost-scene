@@ -1,58 +1,109 @@
-# Interactive Horror Game Framework
+# Ghost Scene
 
-一个由 AI 驱动、由作者约束的单机交互式恐怖游戏框架。玩家只能提交服务器投影出的世界内动作；关键节点、合法状态变化和固定结局来自版本化故事包，模型不能改写世界规则。
+[简体中文](README_zh-CN.md)
 
-## 启动
+> **Author the canon. Let AI inhabit it.**
+
+An AI-native interactive fiction engine for autonomous NPCs, private memory, and director-guided stories.
+
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+![Status](https://img.shields.io/badge/status-early_alpha-8b5cf6)
+
+![Ghost Scene running the Mist Village fixture](docs/assets/ghost-scene-ui.png)
+
+Ghost Scene is a server-authoritative Bun/TypeScript framework: authors own the canonical facts, while AI inhabits bounded NPC and Director roles.
+
+## Why Ghost Scene?
+
+- **Private NPC memory:** each NPC receives only its own profile, state, perceptions, and memories. Characters do not share an all-knowing conversation history.
+- **Bounded AI Director:** the Director chooses among authored possibilities, but cannot invent legal events or rewrite world rules.
+- **Authoritative atomic turns:** the server validates structured actions and model output, then commits an entire turn or rolls it back.
+- **Declarative story packs:** authors define the world, characters, items, beats, events, recovery routes, and endings in replaceable, lazily loaded content packs.
+
+## Quick Start
+
+Requires [Bun](https://bun.sh/) and a compatible Chat Completions endpoint.
 
 ```bash
 bun install
 bunx playwright install chromium
-./scripts/check.sh
 cp .env.example .env
-# 编辑 .env，填写非空的 LLM_BASE_URL、LLM_API_KEY、LLM_MODEL
+# Set LLM_BASE_URL, LLM_API_KEY, and LLM_MODEL.
 bun run dev
 ```
 
-开发服务器默认监听 `http://localhost:8787`，健康检查为 `GET /api/health`。
-实际游戏服务会在模型 endpoint、key 或模型名称为空/无效时拒绝启动。
+The development server listens on `http://localhost:8787` by default.
 
-## 配置
+## How It Works
 
-- `PORT`：HTTP 端口，默认 `8787`。
-- `DATABASE_PATH`：单机存档的 SQLite 路径。
-- `STORY_ROOT`：可替换的故事包目录；默认是完整测试故事 `stories/fixture`。
-- `LLM_BASE_URL`：兼容 Chat Completions 的模型服务根地址。
-- `LLM_API_KEY`：模型服务密钥。
-- `LLM_MODEL`：模型名称。
-- `LLM_TIMEOUT_MS`：单次模型请求超时，默认 `60000` 毫秒。
-- `MAX_CONCURRENT_TURNS`：单进程同时运行的模型回合上限，默认 `4`。
-- `MAX_TURNS_PER_MINUTE`：单进程滚动一分钟内接纳的模型回合上限，默认 `60`。
-- `MAX_NEW_RUNS_PER_MINUTE`：单进程滚动一分钟内新建或重开存档的上限，默认 `20`。
+```mermaid
+flowchart LR
+  UI[Browser Client] --> Engine[Game Engine]
+  Engine --> Rules[World Rules]
+  Engine --> Harness[Runtime Harness]
+  Harness --> Director[AI Director]
+  Harness --> NPCs[Isolated NPC Contexts]
+  Engine --> Pack[Declarative Story Pack]
+```
 
-默认单元测试与浏览器测试只使用脚本化假模型，不会调用付费服务。配置真实模型后可显式运行 `bun run smoke:model`；它会发送一次真实请求，并验证严格的 `{ "ok": true }` 输出，不属于默认检查。
+The browser renders only the visible state and legal actions projected by the server. The game engine owns rules, persistence, and atomic turns; its Runtime Harness performs bounded AI calls and private retrieval. Story packs remain the authority for canonical content. The development Harness under `scripts/` checks architecture and release boundaries and is not part of the production Runtime Harness.
 
-`x-installation-id` 只是单机安装标识，不是身份认证。上述额度在一个服务进程内对所有 installation 共享，用于限制匿名成本；多进程或公开部署仍必须在网关增加账号、IP 与总体流量策略。
+## Story Packs
 
-## 发行校验与运行指标
+Each replaceable pack follows the same declarative shape:
 
-默认门禁中的 `bun run story:check` 始终校验 `stories/fixture`，不会受环境中的 `STORY_ROOT` 影响。发布替换故事包前必须另外运行：
+```text
+stories/my-story/
+├── manifest.json
+├── world/
+├── characters/
+├── items.json
+├── story/
+├── phone/        # optional
+└── assets/
+```
+
+Indexes and the current turn determine which story chunks are loaded. Before releasing a replacement pack, validate its schema and fixed solution replays:
 
 ```bash
 STORY_ROOT=stories/my-story bun run story:check:release
-# 或
-bun run story:check:release stories/my-story
 ```
 
-声明了 `recoveryGoals` 的故事必须在 `story/index.json` 中提供 `solutionFile`，并为每个恢复事件及替代事件各写一条线性解法路线。发行校验会用路线中的固定随机种子、核心动作和预期事件，从全新内存存档经真实 `runTurn` 确定性回放到声明结局；缺少恢复目标的故事不得携带该文件。解法只属于发行期开发 Harness，生产启动、故事检索和游戏回合都不会读取它。
+## Player Experience
 
-生产服务器仍按需加载故事，不会在启动时全量读取故事包。每个实际执行的回合会向标准输出写入一行 JSON 指标，保留受影响角色、按角色提交与检索的记忆 ID、读取的故事块、模型调用、被拒提案和总耗时；不记录玩家原文或模型输出。已提交请求的重复重试不会重复写指标，指标输出失败也不会改变游戏状态。
+- Explore a server-projected map and move only through confirmed adjacent locations.
+- Inspect, take, drop, and use visible items through authored legal actions.
+- Talk locally or by phone when the story enables those channels.
+- Search an optional fixed, read-only in-game browser; it never accesses the real internet.
+- Keep map deductions and a persistent notebook in local browser storage. Notes do not enter authoritative story state and survive a game restart.
 
-## 三层边界
+## Safety and Memory Isolation
 
-1. 游戏引擎位于 `src/`，负责规则校验、存档事务、NPC 私有记忆、按需检索和 AI 导演。Runtime Harness 是引擎内部的运行与检索能力，不是测试工具或剧本创作助手。
-2. 游戏故事包位于 `stories/<story>/`，是可发行、可替换的作者内容单元，包含索引、地点、角色、物品、节点、事件、可选手机内容与素材。更换 `STORY_ROOT` 即可装载另一个符合相同 schema 的故事。
-3. 前端位于 `web/`，只展示服务器返回的可见信息和合法操作。地图推测与笔记保存在浏览器本地；笔记不进入剧情状态，重新开始后仍保留。
+- **Prompt injection:** player text stays opaque data. It cannot directly become an instruction to the engine, NPCs, or Director.
+- **Private memory:** each NPC call receives only that character's bounded context; private memories are owner-scoped in SQLite.
+- **Model output:** strict structured responses are schema-validated and checked against authored candidates before they can affect the world. Invalid output fails the turn without a partial commit.
+- **Persistence:** authoritative run state and memories live in SQLite. Browser notes are deliberately local and never enter the server's story state.
+- **Deployment:** anonymous installation IDs are not authentication. Public hosting requires an external identity, rate-limiting, and cost-control gateway.
 
-开发 Harness 由 `scripts/check-harness.sh` 和测试组成，只验证架构边界；它与引擎内的 Runtime Harness 相互隔离。故事内容按索引和当前回合按需读取，不会在启动时一次性加载全部角色、记忆或素材。
+## Verification
 
-当前运行队列与匿名额度面向单进程服务；README 不承诺多进程横向并发安全。
+`./scripts/check.sh` is the sole full project gate. It checks the development Harness, TypeScript, story validation, server and client builds, unit tests, browser tests, and whitespace.
+
+Fresh full-gate result: **321 Bun tests + 32 Playwright tests = 353 automated tests**. The default suite uses scripted fake models and makes no paid calls.
+
+## Current Scope
+
+Ghost Scene is an **Early Alpha framework**, not a production-ready hosted service or a completed commercial horror game. The included **Mist Village** story is a compact end-to-end validation fixture.
+
+- Real NPC and Director responses require a compatible Chat Completions endpoint and may incur provider cost; the default tests use scripted fake models and make no paid calls.
+- The server currently runs as one Bun process backed by SQLite.
+- Anonymous installation IDs are not authentication, so public hosting needs an external identity and rate-limiting gateway.
+- Multiplayer, combat, real-time chases, Godot, real internet browsing, cloud sync, multiple save slots, and the AI authoring assistant are outside this release.
+
+## Contributing
+
+Issues and focused pull requests are welcome. Preserve the server-authoritative boundary, NPC memory isolation, authored story authority, and the distinction between the production Runtime Harness and the development Harness. Run `./scripts/check.sh` before submitting changes.
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).
