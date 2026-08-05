@@ -250,10 +250,10 @@ Run:
 ```bash
 git status --short
 git ls-files .env data dist test-results playwright-report output
-git grep -n "LLM_API_KEY=" -- ':!README*' ':!.env.example'
+git grep -n -E '^[[:space:]]*(export[[:space:]]+)?LLM_API_KEY=[^[:space:]#][^[:space:]]*' -- ':!README*' ':!.env.example'
 ```
 
-Expected: clean status, no generated paths are tracked, and no configured key assignment is found.
+Expected: clean status, no generated paths are tracked, and no non-empty configured key assignment is found.
 
 - [ ] **Step 3: Fast-forward local main from the primary checkout**
 
