@@ -189,7 +189,7 @@ export class StoryRepository {
   }
 
   async loadPhoneIndex(): Promise<PhoneIndex> {
-    if (!this.manifest.capabilities.phone.enabled) throw new Error("PHONE_DISABLED");
+    if (!this.manifest.capabilities.phone?.enabled) throw new Error("PHONE_DISABLED");
     return this.read(this.manifest.capabilities.phone.index, PhoneIndexSchema);
   }
 
@@ -206,11 +206,35 @@ export class StoryRepository {
     });
   }
 
+  async loadItemArchivePage(itemId: string, pageId: string): Promise<PhonePage> {
+    const items = await this.loadItems();
+    const item = this.find(items, itemId, "item");
+    const archive = item.capabilities?.archive;
+    if (!archive) throw new Error("ITEM_ARCHIVE_UNAVAILABLE");
+    const entry = this.find(archive.pages, pageId, "archive page");
+    return this.read(entry.file, PhonePageSchema, {
+      authority: `archive-page:${itemId}:${entry.id}`,
+      check: (page) => {
+        if (page.id !== entry.id) {
+          throw new Error(`ARCHIVE_PAGE_INDEX_MISMATCH: ${pageId}`);
+        }
+      },
+    });
+  }
+
   loadedPhoneIndex(): PhoneIndex | undefined {
-    if (!this.manifest.capabilities.phone.enabled) return undefined;
+    if (!this.manifest.capabilities.phone?.enabled) return undefined;
     return this.loaded(
       this.manifest.capabilities.phone.index,
       PhoneIndexSchema,
+    );
+  }
+
+  loadedItemArchivePageIds(): Set<string> {
+    const items = this.loadedItems();
+    if (!items) return new Set();
+    return new Set(
+      items.flatMap((item) => item.capabilities?.archive?.pages.map(({ id }) => id) ?? []),
     );
   }
 

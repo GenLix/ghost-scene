@@ -124,7 +124,7 @@ export async function validateStory(root: string): Promise<Diagnostic[]> {
   validateDuplicateIds(items, `${manifest?.itemsFile ?? "items.json"}#items`, "item", add);
 
   const phoneIndex =
-    manifest?.capabilities.phone.enabled === true
+    manifest?.capabilities.phone?.enabled === true
       ? await inspect(
           root,
           manifest.capabilities.phone.index,
@@ -134,7 +134,7 @@ export async function validateStory(root: string): Promise<Diagnostic[]> {
           add,
         )
       : undefined;
-  if (phoneIndex && manifest?.capabilities.phone.enabled) {
+  if (phoneIndex && manifest?.capabilities.phone?.enabled) {
     validateDuplicateIds(
       phoneIndex.pages,
       `${manifest.capabilities.phone.index}#pages`,
@@ -142,6 +142,22 @@ export async function validateStory(root: string): Promise<Diagnostic[]> {
       add,
     );
     await inspectEntries(root, phoneIndex.pages, PhonePageSchema, "phone page", add);
+  }
+
+  const itemArchivePages = items.flatMap((item) => {
+    const pages = item.capabilities?.archive?.pages ?? [];
+    if (pages.length > 0) {
+      validateDuplicateIds(
+        pages,
+        `${manifest?.itemsFile ?? "items.json"}#${item.id}/capabilities/archive/pages`,
+        "archive page",
+        add,
+      );
+    }
+    return pages;
+  });
+  if (itemArchivePages.length > 0) {
+    await inspectEntries(root, itemArchivePages, PhonePageSchema, "archive page", add);
   }
 
   if (manifest) {
@@ -157,7 +173,8 @@ export async function validateStory(root: string): Promise<Diagnostic[]> {
         ...characterEntries.map(({ file }) => file),
         ...beatEntries.map(({ file }) => file),
         ...eventEntries.map(({ file }) => file),
-        ...(manifest.capabilities.phone.enabled
+        ...itemArchivePages.map(({ file }) => file),
+        ...(manifest.capabilities.phone?.enabled
           ? [
               manifest.capabilities.phone.index,
               ...(phoneIndex?.pages.map(({ file }) => file) ?? []),
@@ -790,7 +807,7 @@ function validateReferences(input: {
     }
   }
 
-  if (manifest?.capabilities.phone.enabled && phoneIndex) {
+  if (manifest?.capabilities.phone?.enabled && phoneIndex) {
     const phonePath = manifest.capabilities.phone.index;
     phoneIndex.contacts.forEach((contact, index) =>
       reference(
@@ -812,6 +829,29 @@ function validateReferences(input: {
       ),
     );
   }
+
+  const itemsPath = manifest?.itemsFile ?? "items.json";
+  items.forEach((item, itemIndex) => {
+    item.capabilities?.communicator?.contacts.forEach((contact, contactIndex) =>
+      reference(
+        characterIds,
+        contact.id,
+        "UNKNOWN_CHARACTER",
+        `${itemsPath}#${itemIndex}/capabilities/communicator/contacts/${contactIndex}/id`,
+        add,
+      ),
+    );
+    item.capabilities?.archive?.pages.forEach((page, pageIndex) =>
+      validateConditions(
+        page.conditions,
+        `${itemsPath}#${itemIndex}/capabilities/archive/pages/${pageIndex}`,
+        locationIds,
+        characterIds,
+        itemIds,
+        add,
+      ),
+    );
+  });
 
   validateEndingSites(storyIndex, beats, events, items, manifest, add);
   validateEndings(storyIndex, beats, beatIds, add);

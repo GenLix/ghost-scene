@@ -1,0 +1,35 @@
+{
+  "id": "lu_yuan",
+  "name": "陆远",
+  "profile": "北门哨岗的守卫队长，神色冷峻、警惕外来者，极力维持边陲最后的秩序。",
+  "goals": [
+    "查明旧钟楼为何频频在无风之夜自行鸣响",
+    "防止不法之徒擅闯沉湖地窖引发灾变"
+  ],
+  "abilities": ["剑术", "哨岗巡逻"],
+  "relationships": [
+    {
+      "characterId": "player",
+      "description": "来历不明的旅人，需要保持观察。"
+    },
+    {
+      "characterId": "su_wan",
+      "description": "酒馆老板娘，消息比哨岗还灵通。"
+    }
+  ],
+  "initialLocationId": "north_gate",
+  "initialMemories": [
+    {
+      "summary": "近七日每逢入夜，旧钟楼的星纹巨钟都会无故震颤，钟声总是朝南边的灰湖方向回荡。",
+      "importance": 95,
+      "credibility": 100,
+      "tags": ["watchtower", "harbor", "bell"]
+    },
+    {
+      "summary": "巡逻队曾在低语林地边缘见过一个黑袍隐者，但追进雾里就失去了踪影。",
+      "importance": 80,
+      "credibility": 90,
+      "tags": ["hermit_mo", "whisper_woods"]
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 280" role="img" aria-label="沉湖地窖">
+  <defs>
+    <radialGradient id="sealGlow" cx="50%" cy="55%" r="45%">
+      <stop offset="0%" stop-color="#9cc6dc" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#13191e" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="640" height="280" fill="#12161a"/>
+  <path d="M80 280 L80 120 Q320 -10 560 120 L560 280 Z" fill="#1c2228" stroke="#44525e" stroke-width="3"/>
+  <rect width="640" height="280" fill="url(#sealGlow)"/>
+  <!-- Stele -->
+  <polygon points="282,250 292,102 320,84 348,102 358,250" fill="#28313a" stroke="#7da3b8" stroke-width="2"/>
+  <polygon points="320,132 336,144 336,164 320,176 304,164 304,144" fill="#a8d8f0" opacity="0.85"/>
+  <circle cx="320" cy="154" r="36" fill="none" stroke="#85b5ce" stroke-width="1.5" stroke-dasharray="4 4"/>
+</svg>

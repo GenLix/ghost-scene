@@ -1,4 +1,9 @@
-import type { GameView, PhoneView, PlayerAction } from "../../src/contracts";
+import type {
+  GameView,
+  ItemDeviceView,
+  PhoneView,
+  PlayerAction,
+} from "../../src/contracts";
 
 export interface TurnEnvelope {
   runId: string;
@@ -41,6 +46,11 @@ export function createApi(installationId: string) {
       fetch(`/api/game/phone?runId=${encodeURIComponent(runId)}`, {
         headers,
       }).then(read<PhoneView>),
+    itemDevice: (runId: string, itemId: string) =>
+      fetch(
+        `/api/game/item?runId=${encodeURIComponent(runId)}&itemId=${encodeURIComponent(itemId)}`,
+        { headers },
+      ).then(read<ItemDeviceView>),
     envelope: (
       runId: string,
       expectedTurn: number,

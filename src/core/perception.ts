@@ -1,12 +1,15 @@
 import type { Database } from "bun:sqlite";
 
 import type { MemoryKind, MemoryRecord, WorldEvent } from "../contracts";
+import { indexMemoryForSearch } from "../store/database";
+import { buildFtsMatchQuery } from "../store/tokenize";
 
 export interface MemoryQuery {
   runId: string;
   characterId: string;
   tags: string[];
   locationId: string;
+  queryText?: string;
   limit: number;
 }
 
@@ -21,6 +24,8 @@ interface MemoryRow {
   summary: string;
   importance: number;
   credibility: number;
+  pinned?: number;
+  archived?: number;
 }
 
 function requireText(value: string, code: string): void {
@@ -84,11 +89,22 @@ function eventDetails(event: WorldEvent): { summary: string; tags: string[]; imp
           ? `${event.actorId} messaged ${event.target}: ${event.text}`
           : `${event.actorId} used phone to ${event.action} ${event.target}`;
       break;
+    case "item.device_used":
+      tags.push(event.actorId, event.itemId, event.action, event.target);
+      detail =
+        event.action === "message"
+          ? `${event.actorId} messaged ${event.target} via ${event.itemId}: ${event.text}`
+          : `${event.actorId} used ${event.itemId} to ${event.action} ${event.target}`;
+      break;
     case "character.waited":
       tags.push(event.actorId, event.locationId);
       detail = `${event.actorId} waited at ${event.locationId}`;
       break;
     case "character.moved":
+      tags.push(event.actorId, event.from, event.to);
+      detail = `${event.actorId} moved from ${event.from} to ${event.to}`;
+      break;
+    case "director.relocated":
       tags.push(event.actorId, event.from, event.to);
       detail = `${event.actorId} moved from ${event.from} to ${event.to}`;
       break;
@@ -99,7 +115,8 @@ function eventDetails(event: WorldEvent): { summary: string; tags: string[]; imp
     case "story.event":
       tags.push(event.eventId, event.source, event.locationId, ...event.actorIds);
       detail = `${event.summary}: ${event.narrative.join(" ")}`;
-      importance = 90;
+      importance =
+        event.source === "beat" || event.actorIds.length > 0 ? 90 : 35;
       break;
   }
   return { summary: `${event.type}: ${detail}`, tags: [...new Set(tags)], importance };
@@ -118,7 +135,7 @@ function eventKind(event: WorldEvent, characterId: string): MemoryKind {
     return "experienced";
   }
   if (
-    event.type === "phone.used" &&
+    (event.type === "phone.used" || event.type === "item.device_used") &&
     event.action !== "search" &&
     event.target === characterId
   ) {
@@ -128,7 +145,9 @@ function eventKind(event: WorldEvent, characterId: string): MemoryKind {
 }
 
 function memoryCredibility(kind: MemoryKind): number {
-  return kind === "experienced" ? 100 : kind === "witnessed" ? 90 : 60;
+  if (kind === "canon" || kind === "experienced") return 100;
+  if (kind === "witnessed") return 90;
+  return 60;
 }
 
 export interface PerceptionWitness {
@@ -227,6 +246,13 @@ export function recordPerceptions(
         memory.credibility,
       );
       for (const tag of details.tags) insertTag.run(memory.id, tag);
+      indexMemoryForSearch(db, {
+        memoryId: memory.id,
+        runId,
+        characterId: memory.characterId,
+        summary: details.summary,
+        tags: details.tags,
+      });
     }
   }).immediate();
 }
@@ -290,6 +316,13 @@ export function recordHearsay(
     );
     const insertTag = db.query("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)");
     for (const tag of safeTags) insertTag.run(memoryId, tag);
+    indexMemoryForSearch(db, {
+      memoryId,
+      runId,
+      characterId: listenerId,
+      summary,
+      tags: safeTags,
+    });
   }).immediate();
 }
 
@@ -302,30 +335,136 @@ export function retrieveMemories(db: Database, query: MemoryQuery): MemoryRecord
     throw new Error("INVALID_MEMORY_LIMIT");
   }
 
-  const tagBranch = tags.length > 0 ? `t.tag IN (${tags.map(() => "?").join(",")})` : "0";
-  const relevant = db
-    .query<MemoryRow, (string | number)[]>(`
-      SELECT DISTINCT m.*
-      FROM memories m
-      LEFT JOIN memory_tags t ON t.memory_id = m.id
-      WHERE m.run_id = ? AND m.character_id = ?
-        AND (m.importance >= 80 OR m.location_id = ? OR ${tagBranch})
-      ORDER BY m.importance DESC, m.turn DESC, m.id ASC
-      LIMIT ?
-    `)
-    .all(query.runId, query.characterId, query.locationId, ...tags, query.limit);
+  const rows: MemoryRow[] = [];
+  const seen = new Set<string>();
+  const addRows = (candidates: MemoryRow[], maxAdd: number): void => {
+    let added = 0;
+    for (const row of candidates) {
+      if (rows.length >= query.limit || added >= maxAdd) break;
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      rows.push(row);
+      added += 1;
+    }
+  };
 
-  const rows = [...relevant];
+  // L0: Pinned / canon memories (never evicted by turn chatter)
+  const pinnedBudget = Math.min(4, query.limit);
+  if (pinnedBudget > 0) {
+    addRows(
+      db
+        .query<MemoryRow, [string, string, number]>(`
+          SELECT m.*
+          FROM memories m
+          WHERE m.run_id = ? AND m.character_id = ?
+            AND (m.pinned = 1 OR m.kind = 'canon')
+          ORDER BY m.importance DESC, m.turn DESC, m.id ASC
+          LIMIT ?
+        `)
+        .all(query.runId, query.characterId, pinnedBudget),
+      pinnedBudget,
+    );
+  }
+
+  // L2a: FTS5 natural-language episodic recall (includes archived memories so long-ago clues remain recallable)
+  const matchQuery = query.queryText ? buildFtsMatchQuery(query.queryText) : undefined;
+  const ftsBudget = matchQuery ? Math.min(4, Math.max(0, query.limit - rows.length)) : 0;
+  if (matchQuery && ftsBudget > 0) {
+    try {
+      const ftsRows = db
+        .query<MemoryRow, [string, string, string, number]>(`
+          SELECT m.*
+          FROM memories_fts f
+          JOIN memories m ON m.id = f.memory_id
+          WHERE f.run_id = ? AND f.character_id = ? AND m.run_id = f.run_id AND m.character_id = f.character_id
+            AND m.kind != 'inference'
+            AND memories_fts MATCH ?
+          ORDER BY bm25(memories_fts), m.importance DESC, m.turn DESC, m.id ASC
+          LIMIT ?
+        `)
+        .all(query.runId, query.characterId, matchQuery, ftsBudget + seen.size);
+      addRows(ftsRows, ftsBudget);
+    } catch {
+      // Ignore malformed FTS syntax; structured retrieval still runs deterministically.
+    }
+  }
+
+  // L1: Recent working memory (protected quota so high-importance events never crowd out recent dialogue)
+  const workingBudget =
+    query.limit >= 6
+      ? Math.min(Math.max(2, Math.floor(query.limit / 3)), Math.max(0, query.limit - rows.length))
+      : 0;
+  if (workingBudget > 0) {
+    const recentWorking = db
+      .query<MemoryRow, [string, string, number]>(`
+        SELECT m.*
+        FROM memories m
+        WHERE m.run_id = ? AND m.character_id = ?
+          AND m.archived = 0
+          AND m.kind != 'inference'
+        ORDER BY m.turn DESC, m.importance DESC, m.id ASC
+        LIMIT ?
+      `)
+      .all(query.runId, query.characterId, workingBudget + seen.size);
+    addRows(recentWorking, workingBudget);
+  }
+
+  // L2b: Structured relevance (importance >= 80, current location, or matching tags; non-inference, non-archived)
+  const remainingBeforeInference = Math.max(0, query.limit - rows.length);
+  if (remainingBeforeInference > 0) {
+    const tagBranch = tags.length > 0 ? `t.tag IN (${tags.map(() => "?").join(",")})` : "0";
+    const relevant = db
+      .query<MemoryRow, (string | number)[]>(`
+        SELECT DISTINCT m.*
+        FROM memories m
+        LEFT JOIN memory_tags t ON t.memory_id = m.id
+        WHERE m.run_id = ? AND m.character_id = ?
+          AND m.archived = 0
+          AND m.kind != 'inference'
+          AND (m.importance >= 80 OR m.location_id = ? OR ${tagBranch})
+        ORDER BY m.importance DESC, m.turn DESC, m.id ASC
+        LIMIT ?
+      `)
+      .all(
+        query.runId,
+        query.characterId,
+        query.locationId,
+        ...tags,
+        remainingBeforeInference + seen.size,
+      );
+    addRows(relevant, remainingBeforeInference);
+  }
+
+  // L3: Bounded inferences (capped at 2 so subjective guesses never drown out facts)
+  const inferenceBudget = Math.min(2, Math.max(0, query.limit - rows.length));
+  if (inferenceBudget > 0) {
+    const inferences = db
+      .query<MemoryRow, [string, string, number]>(`
+        SELECT m.*
+        FROM memories m
+        WHERE m.run_id = ? AND m.character_id = ?
+          AND m.archived = 0
+          AND m.kind = 'inference'
+        ORDER BY m.turn DESC, m.importance DESC, m.id ASC
+        LIMIT ?
+      `)
+      .all(query.runId, query.characterId, inferenceBudget + seen.size);
+    addRows(inferences, inferenceBudget);
+  }
+
+  // Backfill remaining slots with recent unarchived non-inference memories
   if (rows.length < query.limit) {
     const excluded = rows.map(({ id }) => id);
     const exclusion =
       excluded.length > 0 ? `AND m.id NOT IN (${excluded.map(() => "?").join(",")})` : "";
-    rows.push(
-      ...db
+    addRows(
+      db
         .query<MemoryRow, (string | number)[]>(`
           SELECT m.*
           FROM memories m
           WHERE m.run_id = ? AND m.character_id = ?
+            AND m.archived = 0
+            AND m.kind != 'inference'
             ${exclusion}
           ORDER BY m.turn DESC, m.importance DESC, m.id ASC
           LIMIT ?
@@ -336,6 +475,7 @@ export function retrieveMemories(db: Database, query: MemoryQuery): MemoryRecord
           ...excluded,
           query.limit - rows.length,
         ),
+      query.limit - rows.length,
     );
   }
 
@@ -371,5 +511,7 @@ export function retrieveMemories(db: Database, query: MemoryQuery): MemoryRecord
     importance: row.importance,
     credibility: row.credibility,
     tags: tagsByMemory.get(row.id) ?? [],
+    ...(row.pinned === 1 ? { pinned: true } : {}),
+    ...(row.archived === 1 ? { archived: true } : {}),
   }));
 }

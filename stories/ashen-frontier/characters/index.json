@@ -1,0 +1,24 @@
+{
+  "characters": [
+    {
+      "id": "su_wan",
+      "file": "characters/su_wan.json",
+      "initialLocationId": "tavern"
+    },
+    {
+      "id": "smith_zhou",
+      "file": "characters/smith_zhou.json",
+      "initialLocationId": "market"
+    },
+    {
+      "id": "lu_yuan",
+      "file": "characters/lu_yuan.json",
+      "initialLocationId": "north_gate"
+    },
+    {
+      "id": "hermit_mo",
+      "file": "characters/hermit_mo.json",
+      "initialLocationId": "altar"
+    }
+  ]
+}

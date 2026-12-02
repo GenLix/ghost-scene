@@ -1,0 +1,10 @@
+{
+  "id": "bell_toll",
+  "summary": "北门旧钟楼在无风中传出一声悠远钟鸣。",
+  "actorIds": [],
+  "conditions": [],
+  "effects": [],
+  "narrative": [
+    "北方天际传来一声低沉悠长的青铜钟鸣，震得路旁枯叶簌簌作响。"
+  ]
+}

@@ -6,9 +6,16 @@ import {
   type KeyboardEvent,
 } from "react";
 
-import type { GameView, PhoneView, PlayerAction } from "../../src/contracts";
+import type {
+  GameView,
+  ItemDeviceView,
+  PhoneView,
+  PlayerAction,
+} from "../../src/contracts";
 import { ApiError, type GameApi, type TurnEnvelope } from "./api";
+import { formatErrorMessage } from "./errors";
 import { InventoryPanel } from "./InventoryPanel";
+import { ItemDevicePanel } from "./ItemDevicePanel";
 import { MapPanel } from "./MapPanel";
 import { NotebookPanel } from "./NotebookPanel";
 import { PhonePanel } from "./PhonePanel";
@@ -63,8 +70,13 @@ export function App({ api }: { api: GameApi }) {
   const [phone, setPhone] = useState<PhoneView>();
   const [phoneLoading, setPhoneLoading] = useState(false);
   const [phoneError, setPhoneError] = useState<string>();
+  const [activeDeviceId, setActiveDeviceId] = useState<string>();
+  const [itemDevice, setItemDevice] = useState<ItemDeviceView>();
+  const [deviceLoading, setDeviceLoading] = useState(false);
+  const [deviceError, setDeviceError] = useState<string>();
   const locked = useRef(false);
   const phoneRequest = useRef(0);
+  const deviceRequest = useRef(0);
   const sceneHeading = useRef<HTMLHeadingElement>(null);
   const previousScene = useRef<string | undefined>(undefined);
   const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
@@ -74,6 +86,35 @@ export function App({ api }: { api: GameApi }) {
     setPhone(undefined);
     setPhoneLoading(false);
     setPhoneError(undefined);
+  }
+
+  function resetItemDevice(): void {
+    deviceRequest.current += 1;
+    setActiveDeviceId(undefined);
+    setItemDevice(undefined);
+    setDeviceLoading(false);
+    setDeviceError(undefined);
+  }
+
+  async function loadItemDevice(runId: string, itemId: string): Promise<void> {
+    const request = ++deviceRequest.current;
+    setActiveDeviceId(itemId);
+    setDeviceLoading(true);
+    setDeviceError(undefined);
+    try {
+      const next = await api.itemDevice(runId, itemId);
+      if (next.runId !== runId) throw new Error("RUN_MISMATCH");
+      if (deviceRequest.current === request) setItemDevice(next);
+    } catch (reason) {
+      if (deviceRequest.current === request) {
+        setItemDevice(undefined);
+        setDeviceError(
+          reason instanceof Error ? reason.message : "REQUEST_FAILED",
+        );
+      }
+    } finally {
+      if (deviceRequest.current === request) setDeviceLoading(false);
+    }
   }
 
   async function loadPhone(runId: string): Promise<void> {
@@ -151,6 +192,19 @@ export function App({ api }: { api: GameApi }) {
       if (!next.phone) resetPhone();
       else if (envelope.action.type.startsWith("phone.")) {
         void loadPhone(next.runId);
+      }
+      const submittedAction = envelope.action;
+      if (
+        activeDeviceId &&
+        !next.inventory.some((item) => item.id === activeDeviceId)
+      ) {
+        resetItemDevice();
+      } else if (
+        (submittedAction.type === "item.search" ||
+          submittedAction.type === "item.communicate") &&
+        next.inventory.some((item) => item.id === submittedAction.itemId)
+      ) {
+        void loadItemDevice(next.runId, submittedAction.itemId);
       }
       setRetry(undefined);
       setDraft("");
@@ -231,6 +285,7 @@ export function App({ api }: { api: GameApi }) {
     clearEveryMap = false,
   ): void {
     resetPhone();
+    resetItemDevice();
     setView(next);
     setActiveTab("scene");
     if (clearEveryMap) {
@@ -254,7 +309,7 @@ export function App({ api }: { api: GameApi }) {
       <main className="loading-shell" aria-busy={busy}>
         {error ? (
           <div role="alert">
-            无法载入游戏：{error}
+            无法载入游戏：{formatErrorMessage(error)}
             <button type="button" onClick={() => location.reload()}>
               重新载入
             </button>
@@ -289,7 +344,9 @@ export function App({ api }: { api: GameApi }) {
   const tabs: Array<{ id: TabId; label: string }> = [
     { id: "scene", label: "场景" },
     { id: "map", label: "地图" },
-    { id: "inventory", label: "背包" },
+    ...(view.inventoryEnabled === false
+      ? []
+      : [{ id: "inventory" as const, label: "背包" }]),
     ...(view.phone ? [{ id: "phone" as const, label: "手机" }] : []),
     { id: "notebook", label: "笔记" },
   ];
@@ -322,7 +379,7 @@ export function App({ api }: { api: GameApi }) {
 
       {error && (
         <div className="notice error" role="alert">
-          行动未提交：{error}
+          行动未提交：{formatErrorMessage(error)}
           {retry && (
             <button
               type="button"
@@ -338,6 +395,13 @@ export function App({ api }: { api: GameApi }) {
         <p className="notice" role="status">
           正在推进故事…
         </p>
+      )}
+      {activeTab !== "scene" && view.narrative.length > 0 && (
+        <div className="notice turn-feedback" aria-live="polite">
+          {view.narrative.map((line, index) => (
+            <p key={`feedback:${view.turn}:${index}`}>{line}</p>
+          ))}
+        </div>
       )}
 
       <div className="tabs" role="tablist" aria-label="游戏面板">
@@ -395,6 +459,25 @@ export function App({ api }: { api: GameApi }) {
               ))}
             </div>
           )}
+          {view.recentHistory &&
+            view.recentHistory.filter((entry) => entry.turn < view.turn).length >
+              0 && (
+              <details className="chronicle">
+                <summary>过往叙事记录</summary>
+                <ol>
+                  {view.recentHistory
+                    .filter((entry) => entry.turn < view.turn)
+                    .map((entry) => (
+                      <li key={`history:${entry.turn}`}>
+                        <span className="chronicle-turn">回合 {entry.turn}</span>
+                        {entry.narrative.map((line, index) => (
+                          <p key={`history:${entry.turn}:${index}`}>{line}</p>
+                        ))}
+                      </li>
+                    ))}
+                </ol>
+              </details>
+            )}
           {view.ending && (
             <div className="ending">
               <p>故事已抵达结局</p>
@@ -498,25 +581,50 @@ export function App({ api }: { api: GameApi }) {
           key={view.runId}
           runId={view.runId}
           confirmed={view.confirmedMap}
+          currentLocationId={view.scene.id}
           active={activeTab === "map"}
           storyTitle={view.story.title}
         />
       </div>
 
-      <div
-        id="panel-inventory"
-        role="tabpanel"
-        aria-labelledby="tab-inventory"
-        hidden={activeTab !== "inventory"}
-        className="workspace-panel"
-      >
-        <InventoryPanel
-          visibleItems={view.visibleItems}
-          inventory={view.inventory}
-          disabled={ordinaryDisabled}
-          onAction={submit}
-        />
-      </div>
+      {view.inventoryEnabled !== false && (
+        <div
+          id="panel-inventory"
+          role="tabpanel"
+          aria-labelledby="tab-inventory"
+          hidden={activeTab !== "inventory"}
+          className="workspace-panel"
+        >
+          <InventoryPanel
+            visibleItems={view.visibleItems}
+            inventory={view.inventory}
+            disabled={ordinaryDisabled}
+            onAction={submit}
+            activeDeviceId={activeDeviceId}
+            onOpenDevice={(itemId) => {
+              if (activeDeviceId === itemId) resetItemDevice();
+              else void loadItemDevice(view.runId, itemId);
+            }}
+          />
+          {activeDeviceId && (
+            <div className="device-drawer">
+              {deviceLoading && <p role="status">正在载入道具功能…</p>}
+              {deviceError && (
+                <div role="alert">
+                  无法载入道具功能：{formatErrorMessage(deviceError)}
+                </div>
+              )}
+              {itemDevice && (
+                <ItemDevicePanel
+                  device={itemDevice}
+                  disabled={ordinaryDisabled || deviceLoading}
+                  onAction={submit}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {view.phone && (
         <div

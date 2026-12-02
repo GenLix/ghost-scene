@@ -102,6 +102,15 @@ const PhoneCapabilitySchema = z.discriminatedUnion("enabled", [
   z.object({ enabled: z.literal(true), index: NonEmptyString }).strict(),
 ]);
 
+export const DirectorCadenceSchema = z
+  .object({
+    onLocationChange: z.boolean().default(false),
+    everyNActions: z.number().int().positive().optional(),
+    onInteraction: z.boolean().default(false),
+    onWait: z.boolean().default(false),
+  })
+  .strict();
+
 export const ManifestSchema = z
   .object({
     id: StoryEntityId,
@@ -115,9 +124,10 @@ export const ManifestSchema = z
       .object({
         map: z.literal(true),
         inventory: z.boolean(),
-        phone: PhoneCapabilitySchema,
+        phone: PhoneCapabilitySchema.optional(),
       })
       .strict(),
+    directorCadence: DirectorCadenceSchema.optional(),
     itemsFile: NonEmptyString,
     initialItemHolders: z
       .array(
@@ -145,6 +155,48 @@ const HolderSchema = z
   })
   .strict();
 
+const ItemContactSchema = z
+  .object({
+    id: StoryEntityId,
+    name: NonEmptyString,
+    callable: z.boolean(),
+    messageable: z.boolean(),
+    callLabel: NonEmptyString.optional(),
+    messageLabel: NonEmptyString.optional(),
+  })
+  .strict();
+
+const ItemArchivePageEntrySchema = z
+  .object({
+    id: StoryEntityId,
+    file: NonEmptyString,
+    title: NonEmptyString,
+    snippet: NonEmptyString,
+    keywords: z.array(NonEmptyString),
+    conditions: z.array(ConditionSchema).default([]),
+  })
+  .strict();
+
+export const ItemCapabilitiesSchema = z
+  .object({
+    communicator: z
+      .object({
+        label: NonEmptyString.optional(),
+        history: z.boolean().default(false),
+        contacts: z.array(ItemContactSchema),
+      })
+      .strict()
+      .optional(),
+    archive: z
+      .object({
+        label: NonEmptyString.optional(),
+        pages: z.array(ItemArchivePageEntrySchema),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
 export const ItemSchema = z
   .object({
     id: StoryEntityId,
@@ -165,6 +217,7 @@ export const ItemSchema = z
           .strict(),
       )
       .default([]),
+    capabilities: ItemCapabilitiesSchema.optional(),
   })
   .strict();
 
@@ -289,6 +342,7 @@ const EventIndexEntrySchema = StoryChunkIndexEntrySchema.extend({
         .object({
           type: z.literal("random"),
           weight: z.number().int().positive(),
+          chance: z.number().int().min(1).max(100).optional(),
         })
         .strict(),
     ])

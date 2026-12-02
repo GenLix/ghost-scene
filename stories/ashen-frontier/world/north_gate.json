@@ -1,0 +1,8 @@
+{
+  "id": "north_gate",
+  "name": "北门哨岗",
+  "description": "粗石垒成的箭垛扼守着北上黑河的咽喉。守卫队长陆远手按剑柄巡视城门，向东可登旧钟楼，向北便是雾气翻涌的断雾石桥。",
+  "exits": ["crossroads", "market", "watchtower", "old_bridge"],
+  "visibleCharacterIds": ["su_wan", "smith_zhou", "lu_yuan", "hermit_mo"],
+  "itemIds": []
+}

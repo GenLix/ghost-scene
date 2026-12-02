@@ -2206,6 +2206,14 @@ test("NPC location input reflects projected characters and item holders", async 
     action: { type: "take", itemId: "rope" },
     model,
   });
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "project-items-interact",
+    action: { type: "talk", characterId: "chief", text: "绳子归我了。" },
+    model,
+  });
   expect(inputs.chief.location.itemIds).toEqual(["evidence"]);
 });
 

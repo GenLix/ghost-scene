@@ -1,0 +1,8 @@
+{
+  "id": "old_bridge",
+  "name": "断雾石桥",
+  "description": "三孔古石桥横跨在漆黑沉静的黑河之上，桥栏石狮已被风沙磨平了面目。过桥往西是坍塌半边的废弃水磨坊，往南则钻入枝叶遮天的低语林地。",
+  "exits": ["north_gate", "mill", "whisper_woods"],
+  "visibleCharacterIds": ["su_wan", "smith_zhou", "lu_yuan", "hermit_mo"],
+  "itemIds": []
+}

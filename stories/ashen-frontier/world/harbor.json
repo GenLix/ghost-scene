@@ -1,0 +1,8 @@
+{
+  "id": "harbor",
+  "name": "灰湖码头",
+  "description": "腐朽的木栈桥伸入平如铅镜的灰湖，几艘空船栓在湿滑石桩上。栈桥尽头的堤岸石壁里嵌着一扇刻有铁锁孔的潮湿暗门，门缝里渗出冷风。",
+  "exits": ["south_trail", "sunken_vault"],
+  "visibleCharacterIds": ["su_wan", "smith_zhou", "lu_yuan", "hermit_mo"],
+  "itemIds": []
+}

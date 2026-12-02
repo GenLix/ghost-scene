@@ -90,6 +90,7 @@ function actionCharacterId(action: PlayerAction): string | undefined {
     case "talk":
     case "phone.call":
     case "phone.message":
+    case "item.communicate":
       return action.characterId;
     default:
       return undefined;
@@ -104,6 +105,10 @@ function actionIds(action: PlayerAction): string[] {
     case "phone.call":
     case "phone.message":
       return [action.characterId];
+    case "item.communicate":
+      return [action.itemId, action.characterId];
+    case "item.search":
+      return [action.itemId];
     case "inspect":
       return [action.targetId];
     case "take":
@@ -138,7 +143,9 @@ export function turnMemoryTags(
 function actionIsLocallyPerceptible(action: PlayerAction): boolean {
   return action.type !== "phone.search" &&
     action.type !== "phone.call" &&
-    action.type !== "phone.message";
+    action.type !== "phone.message" &&
+    action.type !== "item.search" &&
+    action.type !== "item.communicate";
 }
 
 function characterState(db: Database, runId: string, characterId: string): CharacterState {

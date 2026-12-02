@@ -1,0 +1,85 @@
+{
+  "formalMapImage": "assets/frontier-map.svg",
+  "formalMapConditions": [
+    {
+      "type": "item_holder",
+      "itemId": "frontier_map",
+      "holderType": "player",
+      "holderId": "player"
+    }
+  ],
+  "locations": [
+    {
+      "id": "crossroads",
+      "file": "world/crossroads.json",
+      "name": "边陲驿站",
+      "exits": ["tavern", "market", "north_gate", "south_trail"]
+    },
+    {
+      "id": "tavern",
+      "file": "world/tavern.json",
+      "name": "琥珀酒馆",
+      "exits": ["crossroads", "market"]
+    },
+    {
+      "id": "market",
+      "file": "world/market.json",
+      "name": "旧石集市",
+      "exits": ["crossroads", "tavern", "north_gate"]
+    },
+    {
+      "id": "north_gate",
+      "file": "world/north_gate.json",
+      "name": "北门哨岗",
+      "exits": ["crossroads", "market", "watchtower", "old_bridge"]
+    },
+    {
+      "id": "watchtower",
+      "file": "world/watchtower.json",
+      "name": "旧钟楼",
+      "exits": ["north_gate"]
+    },
+    {
+      "id": "old_bridge",
+      "file": "world/old_bridge.json",
+      "name": "断雾石桥",
+      "exits": ["north_gate", "mill", "whisper_woods"]
+    },
+    {
+      "id": "mill",
+      "file": "world/mill.json",
+      "name": "废弃水磨坊",
+      "exits": ["old_bridge"]
+    },
+    {
+      "id": "south_trail",
+      "file": "world/south_trail.json",
+      "name": "南郊林道",
+      "exits": ["crossroads", "whisper_woods", "harbor"]
+    },
+    {
+      "id": "whisper_woods",
+      "file": "world/whisper_woods.json",
+      "name": "低语林地",
+      "exits": ["south_trail", "old_bridge", "altar"]
+    },
+    {
+      "id": "altar",
+      "file": "world/altar.json",
+      "name": "荒野星坛",
+      "exits": ["whisper_woods"]
+    },
+    {
+      "id": "harbor",
+      "file": "world/harbor.json",
+      "name": "灰湖码头",
+      "exits": ["south_trail", "sunken_vault"]
+    },
+    {
+      "id": "sunken_vault",
+      "file": "world/sunken_vault.json",
+      "name": "沉湖地窖",
+      "exits": ["harbor"]
+    }
+  ]
+}

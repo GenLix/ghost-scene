@@ -262,6 +262,53 @@ textarea {
   margin-left: 1rem;
 }
 
+.turn-feedback {
+  border-left: 3px solid #e9ba83;
+}
+
+.turn-feedback p {
+  margin: 0.25rem 0;
+}
+
+.chronicle {
+  margin-top: 1.5rem;
+  border-top: 1px solid #4f4b46;
+  padding-top: 0.75rem;
+  color: #b7afa1;
+}
+
+.chronicle summary {
+  cursor: pointer;
+  color: #e9ba83;
+}
+
+.chronicle ol {
+  margin: 0.75rem 0 0;
+  padding-left: 1.25rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.chronicle-turn {
+  font-size: 0.85rem;
+  color: #a69d8e;
+}
+
+.confirmed-map-graph {
+  width: 100%;
+  max-width: 38rem;
+  background: #1a1917;
+  border: 1px solid #4f4b46;
+  border-radius: 4px;
+  margin: 0.75rem 0;
+}
+
+.device-drawer {
+  margin-top: 1.25rem;
+  border-top: 1px solid #625d55;
+  padding-top: 1rem;
+}
+
 @media (max-width: 760px) {
   .game-shell {
     grid-template-columns: 1fr;

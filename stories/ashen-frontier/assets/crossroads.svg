@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 280" role="img" aria-label="边陲驿站">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1d2229"/>
+      <stop offset="100%" stop-color="#3a3630"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="280" fill="url(#sky)"/>
+  <path d="M0 190 Q160 140 340 175 T640 165 L640 280 L0 280 Z" fill="#23201d"/>
+  <!-- Distant Watchtower -->
+  <rect x="470" y="72" width="32" height="108" fill="#181716"/>
+  <polygon points="464,72 486,42 508,72" fill="#181716"/>
+  <circle cx="486" cy="96" r="6" fill="#e2a55e" opacity="0.8"/>
+  <!-- Crossroads signpost -->
+  <rect x="295" y="130" width="10" height="110" fill="#4f4033"/>
+  <polygon points="245,146 345,146 355,156 345,166 245,166" fill="#6d5642"/>
+  <polygon points="348,174 260,174 250,184 260,194 348,194" fill="#5e4a38"/>
+  <!-- Lantern glow -->
+  <circle cx="240" cy="205" r="46" fill="#d98744" opacity="0.16"/>
+  <circle cx="240" cy="205" r="8" fill="#f2bc79"/>
+</svg>

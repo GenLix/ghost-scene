@@ -1,0 +1,77 @@
+{
+  "phases": [
+    { "id": "explore" },
+    { "id": "descent" }
+  ],
+  "beats": [
+    {
+      "id": "enter_vault",
+      "file": "story/beats/enter_vault.json",
+      "phaseId": "descent",
+      "locationId": "sunken_vault",
+      "requiredFlags": ["vault_unlocked"]
+    },
+    {
+      "id": "dawn_over_ashes",
+      "file": "story/beats/dawn_over_ashes.json",
+      "phaseId": "descent",
+      "locationId": "sunken_vault",
+      "requiredFlags": ["seal_restored"],
+      "requiresBeatIds": ["enter_vault"]
+    }
+  ],
+  "events": [
+    {
+      "id": "bell_toll",
+      "file": "story/events/bell_toll.json",
+      "phaseId": "explore",
+      "requiredFlags": [],
+      "actorIds": [],
+      "forced": false,
+      "blockedGoalTags": [],
+      "trigger": {
+        "type": "random",
+        "weight": 1,
+        "chance": 20
+      },
+      "repeatable": true
+    },
+    {
+      "id": "mist_drift",
+      "file": "story/events/mist_drift.json",
+      "phaseId": "explore",
+      "requiredFlags": [],
+      "actorIds": [],
+      "forced": false,
+      "blockedGoalTags": [],
+      "trigger": {
+        "type": "random",
+        "weight": 1,
+        "chance": 20
+      },
+      "repeatable": true
+    },
+    {
+      "id": "traveler_rumor",
+      "file": "story/events/traveler_rumor.json",
+      "phaseId": "explore",
+      "requiredFlags": [],
+      "actorIds": [],
+      "forced": true,
+      "blockedGoalTags": [],
+      "trigger": {
+        "type": "stagnation",
+        "afterTurns": 5
+      },
+      "repeatable": true
+    }
+  ],
+  "recoveryGoals": [],
+  "endings": [
+    {
+      "id": "dawn_over_ashes",
+      "title": "灰烬微明",
+      "requiresBeatIds": ["enter_vault", "dawn_over_ashes"]
+    }
+  ]
+}

@@ -1,5 +1,7 @@
 import { Database } from "bun:sqlite";
 
+import { tokenizeForSearch } from "./tokenize";
+
 const schema = `
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
@@ -15,7 +17,10 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS run_engine_state (
   run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
   stagnation_count INTEGER NOT NULL DEFAULT 0 CHECK (stagnation_count >= 0),
-  recovery_counts_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(recovery_counts_json))
+  recovery_counts_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(recovery_counts_json)),
+  last_director_log_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_director_log_seq >= 0),
+  actions_since_director INTEGER NOT NULL DEFAULT 0 CHECK (actions_since_director >= 0),
+  director_notes TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS run_random_state (
   run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
@@ -41,12 +46,47 @@ CREATE TABLE IF NOT EXISTS memories (
   location_id TEXT NOT NULL,
   summary TEXT NOT NULL,
   importance INTEGER NOT NULL,
-  credibility INTEGER NOT NULL CHECK (credibility >= 0 AND credibility <= 100)
+  credibility INTEGER NOT NULL CHECK (credibility >= 0 AND credibility <= 100),
+  pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+  archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))
 );
 CREATE TABLE IF NOT EXISTS memory_tags (
   memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
   tag TEXT NOT NULL,
   PRIMARY KEY (memory_id, tag)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+  memory_id UNINDEXED,
+  run_id UNINDEXED,
+  character_id UNINDEXED,
+  tokens
+);
+CREATE TABLE IF NOT EXISTS world_log (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  turn INTEGER NOT NULL CHECK (turn >= 0),
+  action_type TEXT NOT NULL,
+  location_id TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  details_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(details_json))
+);
+CREATE TABLE IF NOT EXISTS character_directions (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  character_id TEXT NOT NULL,
+  objective TEXT NOT NULL,
+  guidance TEXT NOT NULL,
+  issued_turn INTEGER NOT NULL CHECK (issued_turn >= 0),
+  expires_at_turn INTEGER NOT NULL CHECK (expires_at_turn >= issued_turn),
+  PRIMARY KEY (run_id, character_id)
+);
+CREATE TABLE IF NOT EXISTS entity_ledger (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  character_id TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  stance TEXT NOT NULL DEFAULT 'neutral',
+  known_facts_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(known_facts_json)),
+  updated_turn INTEGER NOT NULL CHECK (updated_turn >= 0),
+  PRIMARY KEY (run_id, character_id, entity_id)
 );
 CREATE TABLE IF NOT EXISTS items (
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -68,7 +108,46 @@ CREATE TABLE IF NOT EXISTS discoveries (
   discovery_id TEXT NOT NULL,
   PRIMARY KEY (run_id, kind, discovery_id)
 );
+CREATE INDEX IF NOT EXISTS idx_memories_owner_turn
+  ON memories (run_id, character_id, turn DESC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_memories_owner_importance
+  ON memories (run_id, character_id, importance DESC, turn DESC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_memory_tags_tag
+  ON memory_tags (tag, memory_id);
+CREATE INDEX IF NOT EXISTS idx_world_log_run_seq
+  ON world_log (run_id, seq);
+CREATE INDEX IF NOT EXISTS idx_character_directions_run
+  ON character_directions (run_id, expires_at_turn);
+CREATE INDEX IF NOT EXISTS idx_entity_ledger_owner
+  ON entity_ledger (run_id, character_id);
 `;
+
+function columnNames(db: Database, table: string): Set<string> {
+  return new Set(
+    db
+      .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+      .all()
+      .map(({ name }) => name),
+  );
+}
+
+export function indexMemoryForSearch(
+  db: Database,
+  input: {
+    memoryId: string;
+    runId: string;
+    characterId: string;
+    summary: string;
+    tags: string[];
+  },
+): void {
+  const tokens = tokenizeForSearch(`${input.summary} ${input.tags.join(" ")}`);
+  if (tokens.length === 0) return;
+  db.query("DELETE FROM memories_fts WHERE memory_id = ?").run(input.memoryId);
+  db.query(
+    "INSERT INTO memories_fts (memory_id, run_id, character_id, tokens) VALUES (?, ?, ?, ?)",
+  ).run(input.memoryId, input.runId, input.characterId, tokens);
+}
 
 export function openDatabase(path: string): Database {
   if (path.length === 0) throw new Error("DATABASE_PATH_REQUIRED");
@@ -77,14 +156,50 @@ export function openDatabase(path: string): Database {
     db.run("PRAGMA foreign_keys = ON");
     db.run("PRAGMA journal_mode = WAL");
     db.exec(schema);
-    const memoryColumns = db
-      .query<{ name: string }, []>("PRAGMA table_info(memories)")
-      .all();
-    if (!memoryColumns.some(({ name }) => name === "credibility")) {
+
+    const memoryColumns = columnNames(db, "memories");
+    if (!memoryColumns.has("credibility")) {
       db.exec(
         "ALTER TABLE memories ADD COLUMN credibility INTEGER NOT NULL DEFAULT 50 CHECK (credibility >= 0 AND credibility <= 100)",
       );
     }
+    if (!memoryColumns.has("pinned")) {
+      db.exec(
+        "ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))",
+      );
+    }
+    if (!memoryColumns.has("archived")) {
+      db.exec(
+        "ALTER TABLE memories ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))",
+      );
+    }
+
+    const engineColumns = columnNames(db, "run_engine_state");
+    if (!engineColumns.has("last_director_log_seq")) {
+      db.exec(
+        "ALTER TABLE run_engine_state ADD COLUMN last_director_log_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_director_log_seq >= 0)",
+      );
+    }
+    if (!engineColumns.has("actions_since_director")) {
+      db.exec(
+        "ALTER TABLE run_engine_state ADD COLUMN actions_since_director INTEGER NOT NULL DEFAULT 0 CHECK (actions_since_director >= 0)",
+      );
+    }
+    if (!engineColumns.has("director_notes")) {
+      db.exec(
+        "ALTER TABLE run_engine_state ADD COLUMN director_notes TEXT NOT NULL DEFAULT ''",
+      );
+    }
+
+    // Keep memories_fts cleaned up when runs or memories are deleted
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS trg_memories_fts_delete
+      AFTER DELETE ON memories
+      BEGIN
+        DELETE FROM memories_fts WHERE memory_id = old.id;
+      END;
+    `);
+
     return db;
   } catch (error) {
     db.close();

@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 460" role="img" aria-label="灰烬边陲全境舆图">
+  <defs>
+    <linearGradient id="parchment" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2c261f"/>
+      <stop offset="100%" stop-color="#1d1a16"/>
+    </linearGradient>
+    <radialGradient id="lake" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#293944"/>
+      <stop offset="100%" stop-color="#1a242b"/>
+    </radialGradient>
+  </defs>
+  <rect width="760" height="460" fill="url(#parchment)" stroke="#8b7355" stroke-width="4"/>
+  <rect x="12" y="12" width="736" height="436" fill="none" stroke="#5b4d3c" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <!-- Black River & Ashen Lake -->
+  <path d="M 40 120 C 170 145, 290 85, 420 125 C 520 155, 620 110, 730 130" fill="none" stroke="#2d404c" stroke-width="26" stroke-linecap="round" opacity="0.8"/>
+  <ellipse cx="600" cy="375" rx="125" ry="62" fill="url(#lake)" stroke="#496170" stroke-width="2" opacity="0.9"/>
+  <text x="600" y="422" text-anchor="middle" fill="#7c96a6" font-size="13">灰湖</text>
+  <text x="275" y="102" text-anchor="middle" fill="#7c96a6" font-size="12">黑河</text>
+  <!-- Roads -->
+  <g stroke="#a8906b" stroke-width="2.5" stroke-dasharray="5 3" opacity="0.85">
+    <line x1="360" y1="230" x2="230" y2="220"/>
+    <line x1="360" y1="230" x2="290" y2="165"/>
+    <line x1="230" y1="220" x2="290" y2="165"/>
+    <line x1="360" y1="230" x2="430" y2="155"/>
+    <line x1="290" y1="165" x2="430" y2="155"/>
+    <line x1="430" y1="155" x2="585" y2="115"/>
+    <line x1="430" y1="155" x2="355" y2="95"/>
+    <line x1="355" y1="95" x2="175" y2="85"/>
+    <line x1="355" y1="95" x2="225" y2="300"/>
+    <line x1="360" y1="230" x2="390" y2="320"/>
+    <line x1="390" y1="320" x2="225" y2="300"/>
+    <line x1="390" y1="320" x2="530" y2="355"/>
+  </g>
+  <!-- Hidden paths -->
+  <g stroke="#c97a63" stroke-width="2" stroke-dasharray="3 5" opacity="0.85">
+    <line x1="225" y1="300" x2="105" y2="365"/>
+    <line x1="530" y1="355" x2="645" y2="365"/>
+  </g>
+  <!-- Locations -->
+  <g fill="#2b241d" stroke="#e2bc86" stroke-width="2.2">
+    <circle cx="360" cy="230" r="10"/>
+    <circle cx="230" cy="220" r="8"/>
+    <circle cx="290" cy="165" r="8"/>
+    <circle cx="430" cy="155" r="8"/>
+    <circle cx="585" cy="115" r="8"/>
+    <circle cx="355" cy="95" r="8"/>
+    <circle cx="175" cy="85" r="8"/>
+    <circle cx="390" cy="320" r="8"/>
+    <circle cx="225" cy="300" r="8"/>
+    <circle cx="530" cy="355" r="8"/>
+  </g>
+  <g fill="#42211e" stroke="#e6896d" stroke-width="2" stroke-dasharray="3 2">
+    <circle cx="105" cy="365" r="8"/>
+    <circle cx="645" cy="365" r="8"/>
+  </g>
+  <g fill="#f3e6cf" font-size="13" text-anchor="middle">
+    <text x="360" y="254">边陲驿站</text>
+    <text x="200" y="244">琥珀酒馆</text>
+    <text x="260" y="150">旧石集市</text>
+    <text x="468" y="172">北门哨岗</text>
+    <text x="585" y="96">旧钟楼</text>
+    <text x="378" y="78">断雾石桥</text>
+    <text x="175" y="66">废弃水磨坊</text>
+    <text x="405" y="344">南郊林道</text>
+    <text x="225" y="324">低语林地</text>
+    <text x="520" y="380">灰湖码头</text>
+    <text x="105" y="390" fill="#f0a891">荒野星坛</text>
+    <text x="645" y="390" fill="#f0a891">沉湖地窖</text>
+  </g>
+  <text x="32" y="42" fill="#e2bc86" font-size="18" font-weight="bold">灰烬边陲全境舆图</text>
+  <text x="32" y="62" fill="#b4a48b" font-size="12">实线为旧道，红虚线传言通往秘境</text>
+</svg>

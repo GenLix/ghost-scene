@@ -1,0 +1,8 @@
+{
+  "id": "south_trail",
+  "name": "南郊林道",
+  "description": "蜿蜒向南的泥土小道两侧长满灰桦树，落叶踩上去发出细碎沙响。岔路一头伸入幽暗的低语林地，另一头坡度渐低，传来湖水拍岸的微声。",
+  "exits": ["crossroads", "whisper_woods", "harbor"],
+  "visibleCharacterIds": ["su_wan", "smith_zhou", "lu_yuan", "hermit_mo"],
+  "itemIds": []
+}

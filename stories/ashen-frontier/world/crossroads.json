@@ -1,0 +1,9 @@
+{
+  "id": "crossroads",
+  "name": "边陲驿站",
+  "description": "灰石铺就的十字路口，残旧的路牌指向酒馆、旧石集市、北门哨岗与南郊林道。风里夹着潮湿的松脂与炭火味，远处钟楼的轮廓隐没在低垂的灰云中。",
+  "image": "assets/crossroads.svg",
+  "exits": ["tavern", "market", "north_gate", "south_trail"],
+  "visibleCharacterIds": ["su_wan", "smith_zhou", "lu_yuan", "hermit_mo"],
+  "itemIds": []
+}

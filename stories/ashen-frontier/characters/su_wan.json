@@ -1,0 +1,39 @@
+{
+  "id": "su_wan",
+  "name": "苏晚",
+  "profile": "琥珀酒馆的老板娘，语气温和却心思缜密，对边陲每条小路和风声都了如指掌。",
+  "goals": [
+    "守住酒馆生计并观察外来旅人的真实意图",
+    "若旅人值得信任，便透露低语林地与水磨坊的旧线索"
+  ],
+  "abilities": ["打听风声", "辨人识物"],
+  "relationships": [
+    {
+      "characterId": "player",
+      "description": "初到边陲的旅人，正在调查旧钟楼与灰湖异常。"
+    },
+    {
+      "characterId": "smith_zhou",
+      "description": "集市的老邻里，常来酒馆喝闷酒。"
+    },
+    {
+      "characterId": "lu_yuan",
+      "description": "北门守卫队长，为人固执但守规矩。"
+    }
+  ],
+  "initialLocationId": "tavern",
+  "initialMemories": [
+    {
+      "summary": "余烬提灯的温暖火光能驱散低语林地深处的冷雾，照出通往荒野星坛的小径。",
+      "importance": 95,
+      "credibility": 100,
+      "tags": ["ember_lantern", "whisper_woods", "altar"]
+    },
+    {
+      "summary": "十年前封湖后，老周喝醉时提过一句，码头暗门的铁钥匙被扔进了北岸废弃水磨坊的石磨槽里。",
+      "importance": 90,
+      "credibility": 90,
+      "tags": ["iron_key", "mill", "harbor"]
+    }
+  ]
+}

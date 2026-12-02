@@ -8,9 +8,22 @@ export type PlayerAction =
   | { type: "use"; itemId: string; targetId?: string }
   | { type: "phone.search"; query: string }
   | { type: "phone.call"; characterId: string }
-  | { type: "phone.message"; characterId: string; text: string };
+  | { type: "phone.message"; characterId: string; text: string }
+  | { type: "item.search"; itemId: string; query: string }
+  | {
+      type: "item.communicate";
+      itemId: string;
+      characterId: string;
+      mode: "call" | "message";
+      text?: string;
+    };
 
-export type MemoryKind = "experienced" | "witnessed" | "hearsay";
+export type MemoryKind =
+  | "canon"
+  | "experienced"
+  | "witnessed"
+  | "hearsay"
+  | "inference";
 
 export interface RunSnapshot {
   id: string;
@@ -44,6 +57,34 @@ export interface MemoryRecord {
   importance: number;
   credibility: number;
   tags: string[];
+  pinned?: boolean;
+  archived?: boolean;
+}
+
+export interface WorldLogEntry {
+  seq: number;
+  runId: string;
+  turn: number;
+  actionType: string;
+  locationId: string;
+  summary: string;
+  details?: Record<string, unknown>;
+}
+
+export interface CharacterDirection {
+  characterId: string;
+  objective: string;
+  guidance: string;
+  issuedTurn: number;
+  expiresAtTurn: number;
+}
+
+export interface EntityLedgerEntry {
+  characterId: string;
+  entityId: string;
+  stance: string;
+  knownFacts: string[];
+  updatedTurn: number;
 }
 
 export type WorldEvent =
@@ -69,8 +110,34 @@ export type WorldEvent =
       target: string;
       text: string;
     }
+  | {
+      id: string;
+      type: "item.device_used";
+      actorId: "player";
+      itemId: string;
+      action: "search";
+      target: string;
+    }
+  | {
+      id: string;
+      type: "item.device_used";
+      actorId: "player";
+      itemId: string;
+      action: "call";
+      target: string;
+    }
+  | {
+      id: string;
+      type: "item.device_used";
+      actorId: "player";
+      itemId: string;
+      action: "message";
+      target: string;
+      text: string;
+    }
   | { id: string; type: "character.waited"; actorId: string; locationId: string }
   | { id: string; type: "character.moved"; actorId: string; from: string; to: string }
+  | { id: string; type: "director.relocated"; actorId: string; from: string; to: string }
   | {
       id: string;
       type: "character.spoke";
@@ -128,6 +195,38 @@ export interface PhoneView {
   }>;
 }
 
+export interface ItemDeviceView {
+  runId: string;
+  itemId: string;
+  name: string;
+  communicator?: {
+    label: string;
+    contacts: Array<{
+      id: string;
+      name: string;
+      actions: Array<"call" | "message">;
+      callLabel?: string;
+      messageLabel?: string;
+    }>;
+    history?: Array<{
+      turn: number;
+      contactId: string;
+      action: "call" | "message";
+      text?: string;
+      reply?: string;
+    }>;
+  };
+  archive?: {
+    label: string;
+    discoveredPages: Array<{
+      id: string;
+      title: string;
+      snippet: string;
+      body: string;
+    }>;
+  };
+}
+
 export interface GameView {
   runId: string;
   story: { id: string; title: string };
@@ -140,11 +239,16 @@ export interface GameView {
     name: string;
     actions: Array<"inspect" | "take">;
   }>;
+  inventoryEnabled?: boolean;
   inventory: Array<{
     id: string;
     name: string;
     actions: Array<"inspect" | "drop" | "use">;
     useTargets?: Array<{ id: string; name: string }>;
+    deviceCapabilities?: {
+      communicator?: string;
+      archive?: string;
+    };
   }>;
   confirmedMap: {
     nodes: Array<{ id: string; name: string }>;
@@ -155,4 +259,5 @@ export interface GameView {
   phone?: true;
   ending?: { id: string; title: string };
   narrative: string[];
+  recentHistory?: Array<{ turn: number; narrative: string[] }>;
 }

@@ -7,11 +7,15 @@ export function InventoryPanel({
   inventory,
   disabled,
   onAction,
+  onOpenDevice,
+  activeDeviceId,
 }: {
   visibleItems: GameView["visibleItems"];
   inventory: GameView["inventory"];
   disabled: boolean;
   onAction: (action: PlayerAction) => void;
+  onOpenDevice?: (itemId: string) => void;
+  activeDeviceId?: string;
 }) {
   return (
     <div className="inventory-panels">
@@ -58,6 +62,18 @@ export function InventoryPanel({
           inventory.map((item) => (
             <div className="item" key={item.id}>
               <h3>{item.name}</h3>
+              {item.deviceCapabilities && onOpenDevice && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onOpenDevice(item.id)}
+                >
+                  {activeDeviceId === item.id ? "收起" : "打开"}
+                  {item.deviceCapabilities.communicator ??
+                    item.deviceCapabilities.archive ??
+                    item.name}
+                </button>
+              )}
               {item.actions.includes("inspect") && (
                 <button
                   type="button"

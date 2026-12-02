@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { JsonModel, ModelRequest } from "../ai/call-json";
+import type { CharacterDirection, WorldLogEntry } from "../contracts";
 import {
   ProtagonistSchema,
   StoryEntityIdSchema,
@@ -26,6 +27,16 @@ const uniqueIds = (max: number) =>
     .refine((ids) => new Set(ids).size === ids.length);
 const EventActorIds = uniqueIds(MAX_EVENT_ACTOR_IDS);
 
+const WorldLogBriefSchema = z
+  .object({
+    seq: z.number().int().nonnegative(),
+    turn: z.number().int().nonnegative(),
+    actionType: z.string().min(1).max(64),
+    locationId: Id,
+    summary: z.string().min(1).max(400),
+  })
+  .strict();
+
 const DirectorInputSchema = z
   .object({
     protagonist: ProtagonistSchema,
@@ -44,6 +55,16 @@ const DirectorInputSchema = z
       )
       .max(MAX_DIRECTOR_CANDIDATE_EVENTS),
     alternateEventId: Id.optional(),
+    worldContext: z
+      .object({
+        turn: z.number().int().nonnegative(),
+        phaseId: Id,
+        currentLocationId: Id,
+        recentWorldLog: z.array(WorldLogBriefSchema).max(50),
+        directorNotes: z.string().max(2_000),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .superRefine((input, context) => {
@@ -105,6 +126,172 @@ export interface DirectorInput {
     actorIds: string[];
   }>;
   alternateEventId?: string;
+  worldContext?: {
+    turn: number;
+    phaseId: string;
+    currentLocationId: string;
+    recentWorldLog: Array<
+      Pick<WorldLogEntry, "seq" | "turn" | "actionType" | "locationId" | "summary">
+    >;
+    directorNotes: string;
+  };
+}
+
+export type CadenceReason =
+  | "location_change"
+  | "action_interval"
+  | "interaction"
+  | "wait";
+
+export interface DirectorCadenceInput {
+  protagonist: ProtagonistDefinition;
+  cadenceReason: CadenceReason;
+  worldState: {
+    turn: number;
+    phaseId: string;
+    currentLocationId: string;
+    flags: Record<string, boolean>;
+    completedBeatIds: string[];
+    confirmedLocationIds: string[];
+    playerInventoryIds: string[];
+    characterLocations: Record<string, string>;
+    characters: Array<{
+      id: string;
+      name: string;
+      homeLocationId: string;
+      currentLocationId: string;
+    }>;
+    blockedCharacterIds: string[];
+    validLocations: Array<{ id: string; name: string }>;
+  };
+  recentWorldLog: Array<
+    Pick<WorldLogEntry, "seq" | "turn" | "actionType" | "locationId" | "summary">
+  >;
+  activeDirections: CharacterDirection[];
+  directorNotes: string;
+  eligibleEvents: Array<{
+    id: string;
+    summary: string;
+    actorIds: string[];
+  }>;
+}
+
+export interface DirectorCadenceDirective {
+  eventIds: string[];
+  awakenCharacterIds: string[];
+  relocations: Array<{
+    characterId: string;
+    toLocationId: string;
+  }>;
+  characterDirections: Array<{
+    characterId: string;
+    objective: string;
+    guidance: string;
+    ttlTurns: number;
+  }>;
+  directorNotes: string;
+}
+
+function uniqueEnumArray(values: string[], max: number) {
+  if (values.length === 0) {
+    return z.array(Id).max(0).default([]);
+  }
+  const enumSchema = z.enum(values as [string, ...string[]]);
+  return z
+    .array(enumSchema)
+    .max(Math.min(max, values.length))
+    .refine((ids) => new Set(ids).size === ids.length)
+    .default([]);
+}
+
+function buildDirectorCadenceSchema(
+  input: DirectorCadenceInput,
+): z.ZodType<DirectorCadenceDirective> {
+  const eligibleEventIds = [...new Set(input.eligibleEvents.map(({ id }) => id))];
+  const validCharacterIds = Object.keys(input.worldState.characterLocations);
+  const blockedCharacterIds = new Set(input.worldState.blockedCharacterIds);
+  const relocatableCharacterIds = validCharacterIds.filter(
+    (id) => !blockedCharacterIds.has(id),
+  );
+  const validLocationIds = [
+    ...new Set(input.worldState.validLocations.map(({ id }) => id)),
+  ];
+
+  const relocations =
+    relocatableCharacterIds.length === 0 || validLocationIds.length === 0
+      ? z
+          .array(
+            z
+              .object({
+                characterId: Id,
+                toLocationId: Id,
+              })
+              .strict(),
+          )
+          .max(0)
+          .default([])
+      : z
+          .array(
+            z
+              .object({
+                characterId: z.enum(
+                  relocatableCharacterIds as [string, ...string[]],
+                ),
+                toLocationId: z.enum(validLocationIds as [string, ...string[]]),
+              })
+              .strict(),
+          )
+          .max(Math.min(8, relocatableCharacterIds.length))
+          .refine(
+            (items) =>
+              new Set(items.map((item) => item.characterId)).size ===
+              items.length,
+          )
+          .default([]);
+
+  const characterDirections =
+    validCharacterIds.length === 0
+      ? z
+          .array(
+            z
+              .object({
+                characterId: Id,
+                objective: z.string().min(1).max(300),
+                guidance: z.string().min(1).max(500),
+                ttlTurns: z.number().int().min(1).max(20),
+              })
+              .strict(),
+          )
+          .max(0)
+          .default([])
+      : z
+          .array(
+            z
+              .object({
+                characterId: z.enum(validCharacterIds as [string, ...string[]]),
+                objective: z.string().min(1).max(300),
+                guidance: z.string().min(1).max(500),
+                ttlTurns: z.number().int().min(1).max(20),
+              })
+              .strict(),
+          )
+          .max(Math.min(8, validCharacterIds.length))
+          .refine(
+            (items) =>
+              new Set(items.map((item) => item.characterId)).size ===
+              items.length,
+          )
+          .default([]);
+
+  return z
+    .object({
+      eventIds: uniqueEnumArray(eligibleEventIds, MAX_DIRECTOR_CANDIDATE_EVENTS),
+      awakenCharacterIds: uniqueEnumArray(validCharacterIds, 16),
+      relocations,
+      characterDirections,
+      directorNotes: z.string().max(2_000).default(""),
+    })
+    .strict();
 }
 
 const DIRECTOR_SYSTEM = [
@@ -112,6 +299,19 @@ const DIRECTOR_SYSTEM = [
   "Select only supplied authored event IDs and associated actor IDs.",
   "Do not invent facts, effects, IDs, state changes, or reasoning.",
   "Return only the requested structured plan.",
+].join(" ");
+
+const HYBRID_DIRECTOR_SYSTEM = [
+  "You are a bounded hybrid story director overseeing pacing, plot progression, and actor staging.",
+  "Review recentWorldLog and worldState (including completedBeatIds, playerInventoryIds, confirmedLocationIds, and characters with exact names and homeLocationId) to keep the story coherent and gently guide off-track players without railroading.",
+  "CLOSED-WORLD CANON: Only validLocations, worldState, and authored characters/items exist. If the player mentions an unauthored place, faction, or item (e.g., an invented shop or rumor), NEVER confirm it as a real rumor or invent its location; instruct NPCs to honestly deny knowledge in character.",
+  "NO STALKING RELOCATIONS: NPCs belong to their homeLocationId and daily posts. Do NOT relocate an NPC merely to follow or chase a moving player or keep an old greeting active. Only relocate an NPC when there is a compelling in-world story reason. During normal exploration, prefer returning empty relocations: [], characterDirections: [], and awakenCharacterIds: [].",
+  "RESPECT CHARACTER DUTIES: Never forbid a key NPC from sharing the core plot guidance they legitimately hold once the player reaches or asks them.",
+  "eventIds MUST only contain IDs from eligibleEvents; when eligibleEvents is empty, eventIds MUST be [] (NEVER copy world_log seq numbers into eventIds).",
+  "Do not awaken NPCs unnecessarily on passive movement unless a genuinely notable moment warrants an unprompted remark.",
+  "Keep each characterDirection concise and focused (only issue/update for NPCs whose staging truly needs to change), use exact character names from worldState.characters, never write dialogue directly, and never leak one character's secrets to another.",
+  "Use directorNotes (concise macro pacing notes, up to ~500 chars) only for pacing intent and unresolved threads; hard world facts are already tracked deterministically in worldState.",
+  "Return only the requested structured JSON directive.",
 ].join(" ");
 
 export async function planDirectorTurn(
@@ -170,4 +370,55 @@ export async function planDirectorTurn(
     throw new Error("MODEL_OUTPUT_INVALID");
   }
   return plan;
+}
+
+export async function planDirectorCadence(
+  input: DirectorCadenceInput,
+  model: JsonModel,
+): Promise<DirectorCadenceDirective> {
+  const schema = buildDirectorCadenceSchema(input);
+  const request: ModelRequest<DirectorCadenceDirective> = {
+    purpose: "director",
+    system: HYBRID_DIRECTOR_SYSTEM,
+    input,
+    schema,
+  };
+  const parsed = schema.safeParse(await model(request));
+  if (!parsed.success) throw new Error("MODEL_OUTPUT_INVALID");
+  const directive = parsed.data;
+
+  const eligibleEventIds = new Set(input.eligibleEvents.map(({ id }) => id));
+  if (directive.eventIds.some((id) => !eligibleEventIds.has(id))) {
+    throw new Error("MODEL_OUTPUT_INVALID");
+  }
+  const validCharacterIds = new Set(Object.keys(input.worldState.characterLocations));
+  const blockedCharacterIds = new Set(input.worldState.blockedCharacterIds);
+  const validLocationIds = new Set(input.worldState.validLocations.map(({ id }) => id));
+
+  if (directive.awakenCharacterIds.some((id) => !validCharacterIds.has(id))) {
+    throw new Error("MODEL_OUTPUT_INVALID");
+  }
+  const relocatedIds = new Set<string>();
+  for (const relocation of directive.relocations) {
+    if (
+      !validCharacterIds.has(relocation.characterId) ||
+      blockedCharacterIds.has(relocation.characterId) ||
+      !validLocationIds.has(relocation.toLocationId) ||
+      relocatedIds.has(relocation.characterId)
+    ) {
+      throw new Error("MODEL_OUTPUT_INVALID");
+    }
+    relocatedIds.add(relocation.characterId);
+  }
+  const directedIds = new Set<string>();
+  for (const direction of directive.characterDirections) {
+    if (
+      !validCharacterIds.has(direction.characterId) ||
+      directedIds.has(direction.characterId)
+    ) {
+      throw new Error("MODEL_OUTPUT_INVALID");
+    }
+    directedIds.add(direction.characterId);
+  }
+  return directive;
 }

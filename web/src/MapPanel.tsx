@@ -48,11 +48,13 @@ function readMap(runId: string): GuessMap {
 export function MapPanel({
   runId,
   confirmed,
+  currentLocationId,
   active,
   storyTitle,
 }: {
   runId: string;
   confirmed: GameView["confirmedMap"];
+  currentLocationId: string;
   active: boolean;
   storyTitle: string;
 }) {
@@ -132,11 +134,110 @@ export function MapPanel({
     if (to === id) setTo("");
   }
 
+  const nodeCoords = new Map<string, { x: number; y: number }>();
+  const count = confirmed.nodes.length;
+  const isLarge = count > 4;
+  const svgWidth = isLarge ? 600 : 360;
+  const svgHeight = isLarge ? 360 : 180;
+  const centerX = svgWidth / 2;
+  const centerY = svgHeight / 2;
+
+  confirmed.nodes.forEach((node, index) => {
+    if (count === 1) {
+      nodeCoords.set(node.id, { x: centerX, y: centerY });
+    } else if (count === 2) {
+      nodeCoords.set(node.id, { x: index === 0 ? 95 : 265, y: centerY });
+    } else {
+      const rx = isLarge ? 225 : 110;
+      const ry = isLarge ? 132 : 58;
+      const angle = (index / count) * Math.PI * 2 - Math.PI / 2;
+      nodeCoords.set(node.id, {
+        x: Math.round(centerX + Math.cos(angle) * rx),
+        y: Math.round(centerY + Math.sin(angle) * ry),
+      });
+    }
+  });
+
+  const adjacentIds = new Set<string>();
+  for (const [left, right] of confirmed.edges) {
+    if (left === currentLocationId) adjacentIds.add(right);
+    if (right === currentLocationId) adjacentIds.add(left);
+  }
+
   return (
     <div className="map-panels">
       <section aria-labelledby="confirmed-map-title">
         <h2 id="confirmed-map-title">确认地图</h2>
-        <p>服务器确认，只读</p>
+        <p>服务器确认，只读（已探索 {confirmed.nodes.length} 处地点）</p>
+        {confirmed.nodes.length > 0 && (
+          <svg
+            className="confirmed-map-graph"
+            viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+            role="img"
+            aria-label={`${storyTitle}拓扑地图`}
+          >
+            {confirmed.edges.map(([left, right]) => {
+              const fromCoord = nodeCoords.get(left);
+              const toCoord = nodeCoords.get(right);
+              if (!fromCoord || !toCoord) return null;
+              const touchesCurrent =
+                left === currentLocationId || right === currentLocationId;
+              return (
+                <line
+                  key={`svg:${left}:${right}`}
+                  x1={fromCoord.x}
+                  y1={fromCoord.y}
+                  x2={toCoord.x}
+                  y2={toCoord.y}
+                  stroke={touchesCurrent ? "#e9ba83" : "#6c6356"}
+                  strokeWidth={touchesCurrent ? "2.5" : "1.5"}
+                  opacity={touchesCurrent ? "0.95" : "0.65"}
+                />
+              );
+            })}
+            {confirmed.nodes.map((node) => {
+              const coord = nodeCoords.get(node.id);
+              if (!coord) return null;
+              const isCurrent = node.id === currentLocationId;
+              const isAdjacent = adjacentIds.has(node.id);
+              return (
+                <g key={`svg:${node.id}`}>
+                  <circle
+                    cx={coord.x}
+                    cy={coord.y}
+                    r={isCurrent ? 14 : isAdjacent ? 11 : 9}
+                    fill={
+                      isCurrent
+                        ? "#a65349"
+                        : isAdjacent
+                          ? "#46392d"
+                          : "#24221f"
+                    }
+                    stroke={
+                      isCurrent
+                        ? "#e9ba83"
+                        : isAdjacent
+                          ? "#c9a476"
+                          : "#7a7267"
+                    }
+                    strokeWidth={isCurrent ? 3 : 2}
+                  />
+                  <text
+                    x={coord.x}
+                    y={coord.y + 26}
+                    textAnchor="middle"
+                    fill={isCurrent ? "#ffe9c8" : "#e5dfd3"}
+                    fontSize={isLarge ? "12" : "12"}
+                    fontWeight={isCurrent ? "bold" : "normal"}
+                  >
+                    {node.name}
+                    {isCurrent ? "（当前）" : ""}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        )}
         {active && confirmed.image && (
           <img
             src={confirmed.image}
@@ -146,7 +247,10 @@ export function MapPanel({
         )}
         <ul>
           {confirmed.nodes.map((node) => (
-            <li key={node.id}>{node.name}</li>
+            <li key={node.id}>
+              {node.name}
+              {node.id === currentLocationId ? "（当前位置）" : ""}
+            </li>
           ))}
         </ul>
         <ul aria-label="确认路线">

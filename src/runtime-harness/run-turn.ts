@@ -3,6 +3,8 @@ import { isDeepStrictEqual } from "node:util";
 
 import type { JsonModel, ModelRequest } from "../ai/call-json";
 import type {
+  CharacterDirection,
+  EntityLedgerEntry,
   MemoryRecord,
   PlayerAction,
   RunSnapshot,
@@ -39,7 +41,14 @@ import {
   previewCharacterInitialization,
   type TurnCommitProjection,
 } from "../store/runs";
-import { planDirectorTurn, type DirectorInput } from "./director";
+import { createSqliteStore } from "../store/sqlite-store";
+import {
+  planDirectorCadence,
+  planDirectorTurn,
+  type CadenceReason,
+  type DirectorCadenceInput,
+  type DirectorInput,
+} from "./director";
 import type { TurnMetrics, TurnMetricsSink } from "./metrics";
 import { decideNpc } from "./npc";
 import type { NpcInput } from "./npc";
@@ -68,6 +77,10 @@ interface ProjectedWorld {
   discoveredPageIds: Set<string>;
   stagnationCount: number;
   recoveryCounts: Record<string, number>;
+  lastDirectorLogSeq: number;
+  actionsSinceDirector: number;
+  directorNotes: string;
+  stagedDirections: CharacterDirection[];
   randomState: { seed: number; cursor: number };
 }
 
@@ -122,6 +135,30 @@ async function planDirectorWithMetrics(
   let responded = false;
   try {
     return await planDirectorTurn(
+      input,
+      measuredModel(model, metrics, undefined, () => {
+        responded = true;
+      }),
+    );
+  } catch (error) {
+    if (responded) {
+      metrics.rejectedProposals.push({
+        source: "director",
+        code: errorCode(error),
+      });
+    }
+    throw error;
+  }
+}
+
+async function planDirectorCadenceWithMetrics(
+  input: DirectorCadenceInput,
+  model: JsonModel,
+  metrics: TurnMetrics,
+) {
+  let responded = false;
+  try {
+    return await planDirectorCadence(
       input,
       measuredModel(model, metrics, undefined, () => {
         responded = true;
@@ -268,6 +305,10 @@ function projectWorld(db: Database, run: RunSnapshot): ProjectedWorld {
     discoveredPageIds: discoveries(db, run.id, "page"),
     stagnationCount: engine.stagnationCount,
     recoveryCounts: { ...engine.recoveryCounts },
+    lastDirectorLogSeq: engine.lastDirectorLogSeq,
+    actionsSinceDirector: engine.actionsSinceDirector,
+    directorNotes: engine.directorNotes,
+    stagedDirections: [],
     randomState: { ...loadRunRandomState(db, run.id) },
   };
 }
@@ -294,6 +335,8 @@ async function ruleContext(
     action.type === "take" ||
     action.type === "drop" ||
     action.type === "use" ||
+    action.type === "item.search" ||
+    action.type === "item.communicate" ||
     (action.type === "inspect" &&
       (inventoryItemIds.has(action.targetId) ||
         visibleItemIds.has(action.targetId)));
@@ -313,15 +356,17 @@ async function ruleContext(
       .map(([characterId]) => characterId),
   );
   const confirmedLocationIds = discoveries(db, run.id, "location");
+  const inventoryEnabled = story.manifest.capabilities.inventory;
   if (
     !action.type.startsWith("phone.") ||
-    !story.manifest.capabilities.phone.enabled
+    !story.manifest.capabilities.phone?.enabled
   ) {
     return {
       run,
       currentLocation,
       confirmedLocationIds,
       presentCharacterIds,
+      inventoryEnabled,
       inventoryItemIds,
       visibleItemIds,
       itemDefinitions,
@@ -333,6 +378,7 @@ async function ruleContext(
     currentLocation,
     confirmedLocationIds,
     presentCharacterIds,
+    inventoryEnabled,
     inventoryItemIds,
     visibleItemIds,
     itemDefinitions,
@@ -579,29 +625,56 @@ function normalizeSearchQuery(query: string): string {
 }
 
 function canonicalAction(action: PlayerAction): PlayerAction {
-  return action.type === "phone.search"
-    ? { type: "phone.search", query: normalizeSearchQuery(action.query) }
-    : action;
+  if (action.type === "phone.search") {
+    return { type: "phone.search", query: normalizeSearchQuery(action.query) };
+  }
+  if (action.type === "item.search") {
+    return {
+      type: "item.search",
+      itemId: action.itemId,
+      query: normalizeSearchQuery(action.query),
+    };
+  }
+  return action;
 }
 
 async function resolvePhoneSearch(
   story: StoryRepository,
   world: ProjectedWorld,
   action: PlayerAction,
+  context: RuleContext,
 ): Promise<void> {
-  if (action.type !== "phone.search") return;
-  const query = action.query;
-  const index = await story.loadPhoneIndex();
-  for (const page of index.pages) {
-    if (!conditionsMatch(world.run, page.conditions)) continue;
-    const matches = page.keywords.some((keyword) => {
-      const normalizedKeyword = keyword
-        .normalize("NFKC")
-        .trim()
-        .toLocaleLowerCase("zh-CN");
-      return normalizedKeyword.length > 0 && query.includes(normalizedKeyword);
-    });
-    if (matches) world.discoveredPageIds.add(page.id);
+  if (action.type === "phone.search") {
+    const query = action.query;
+    const index = await story.loadPhoneIndex();
+    for (const page of index.pages) {
+      if (!conditionsMatch(world.run, page.conditions)) continue;
+      const matches = page.keywords.some((keyword) => {
+        const normalizedKeyword = keyword
+          .normalize("NFKC")
+          .trim()
+          .toLocaleLowerCase("zh-CN");
+        return normalizedKeyword.length > 0 && query.includes(normalizedKeyword);
+      });
+      if (matches) world.discoveredPageIds.add(page.id);
+    }
+    return;
+  }
+  if (action.type === "item.search") {
+    const query = action.query;
+    const item = context.itemDefinitions.get(action.itemId);
+    const pages = item?.capabilities?.archive?.pages ?? [];
+    for (const page of pages) {
+      if (!conditionsMatch(world.run, page.conditions)) continue;
+      const matches = page.keywords.some((keyword) => {
+        const normalizedKeyword = keyword
+          .normalize("NFKC")
+          .trim()
+          .toLocaleLowerCase("zh-CN");
+        return normalizedKeyword.length > 0 && query.includes(normalizedKeyword);
+      });
+      if (matches) world.discoveredPageIds.add(page.id);
+    }
   }
 }
 
@@ -643,6 +716,18 @@ function nextRandomUint32(world: ProjectedWorld): number {
   return draw;
 }
 
+function randomChanceGate(
+  seed: number,
+  nextTurn: number,
+  chancePercent: number,
+): boolean {
+  if (chancePercent >= 100) return true;
+  const mixed =
+    (Math.imul(seed ^ Math.imul(nextTurn, 0x9e37_79b1), 0x85eb_ca6b) >>> 0) %
+    100;
+  return mixed < chancePercent;
+}
+
 async function planRandomEvent(
   story: StoryRepository,
   world: ProjectedWorld,
@@ -650,6 +735,7 @@ async function planRandomEvent(
   const eligible: Array<{
     definition: EventDefinition;
     weight: number;
+    chance: number;
   }> = [];
   for (const entry of story.storyIndex.events) {
     const trigger = entry.trigger;
@@ -662,10 +748,19 @@ async function planRandomEvent(
     }
     const definition = await story.loadEvent(entry.id);
     if (conditionsMatch(world.run, definition.conditions)) {
-      eligible.push({ definition, weight: trigger.weight });
+      eligible.push({
+        definition,
+        weight: trigger.weight,
+        chance: trigger.chance ?? 100,
+      });
     }
   }
   if (eligible.length === 0) return undefined;
+
+  const maxChance = eligible.reduce((max, item) => Math.max(max, item.chance), 0);
+  if (!randomChanceGate(world.randomState.seed, world.run.turn + 1, maxChance)) {
+    return undefined;
+  }
 
   const totalWeight = eligible.reduce(
     (total, { weight }) => total + BigInt(weight),
@@ -876,7 +971,7 @@ async function eventWitnesses(
   movementCharacterIds: string[] = [],
 ): Promise<PerceptionWitness[]> {
   const run = afterRun;
-  if (event.type === "phone.used") {
+  if (event.type === "phone.used" || event.type === "item.device_used") {
     return event.action === "search"
       ? []
       : Object.hasOwn(run.characterLocations, event.target)
@@ -937,7 +1032,7 @@ async function eventWitnesses(
     }
     return [...witnessed.values()];
   }
-  if (event.type === "character.moved") {
+  if (event.type === "character.moved" || event.type === "director.relocated") {
     return [
       ...(await visibleWitnesses(story, run, event.from)),
       ...(await visibleWitnesses(story, run, event.to)),
@@ -983,6 +1078,143 @@ function characterState(
   };
 }
 
+function isDeterministicExplorationAction(action: PlayerAction): boolean {
+  return (
+    action.type === "move" ||
+    action.type === "inspect" ||
+    action.type === "take" ||
+    action.type === "drop" ||
+    action.type === "phone.search" ||
+    action.type === "item.search"
+  );
+}
+
+function actionQueryText(action: PlayerAction): string | undefined {
+  if (action.type === "talk" || action.type === "phone.message") {
+    return action.text;
+  }
+  if (action.type === "item.communicate" && action.mode === "message") {
+    return action.text;
+  }
+  if (action.type === "phone.search" || action.type === "item.search") {
+    return action.query;
+  }
+  return undefined;
+}
+
+function summarizeWorldLogAction(
+  action: PlayerAction,
+  locationId: string,
+  narrative: string[],
+): {
+  actionType: string;
+  locationId: string;
+  summary: string;
+  details?: Record<string, unknown>;
+} {
+  let summary: string;
+  switch (action.type) {
+    case "move":
+      summary = `player moved to ${action.to}`;
+      break;
+    case "wait":
+      summary = `player waited at ${locationId}`;
+      break;
+    case "talk":
+      summary = `player talked to ${action.characterId}: ${action.text.slice(0, 160)}`;
+      break;
+    case "inspect":
+      summary = `player inspected ${action.targetId}`;
+      break;
+    case "take":
+      summary = `player took ${action.itemId}`;
+      break;
+    case "drop":
+      summary = `player dropped ${action.itemId}`;
+      break;
+    case "use":
+      summary = `player used ${action.itemId}${action.targetId ? ` on ${action.targetId}` : ""}`;
+      break;
+    case "phone.search":
+      summary = `player searched archive for "${action.query.slice(0, 64)}"`;
+      break;
+    case "phone.call":
+      summary = `player called ${action.characterId}`;
+      break;
+    case "phone.message":
+      summary = `player messaged ${action.characterId}: ${action.text.slice(0, 160)}`;
+      break;
+    case "item.search":
+      summary = `player searched ${action.itemId} for "${action.query.slice(0, 64)}"`;
+      break;
+    case "item.communicate":
+      summary =
+        action.mode === "message"
+          ? `player messaged ${action.characterId} via ${action.itemId}: ${(action.text ?? "").slice(0, 160)}`
+          : `player contacted ${action.characterId} via ${action.itemId}`;
+      break;
+  }
+  return {
+    actionType: action.type,
+    locationId,
+    summary,
+    ...(narrative.length > 0 ? { details: { narrativeCount: narrative.length } } : {}),
+  };
+}
+
+function isDirectInteractionAction(action: PlayerAction): boolean {
+  return (
+    action.type === "talk" ||
+    action.type === "phone.call" ||
+    action.type === "phone.message" ||
+    action.type === "item.communicate"
+  );
+}
+
+function detectCadenceReason(
+  story: StoryRepository,
+  action: PlayerAction,
+  oldLocationId: string,
+  newLocationId: string,
+  nextActionsSinceDirector: number,
+): CadenceReason | undefined {
+  const cadence = story.manifest.directorCadence;
+  if (!cadence) return undefined;
+  if (cadence.onLocationChange && newLocationId !== oldLocationId) {
+    return "location_change";
+  }
+  const directInteraction = isDirectInteractionAction(action);
+  if (cadence.onInteraction && directInteraction) {
+    return "interaction";
+  }
+  if (cadence.onWait && action.type === "wait") {
+    return "wait";
+  }
+  if (
+    !directInteraction &&
+    cadence.everyNActions !== undefined &&
+    nextActionsSinceDirector >= cadence.everyNActions
+  ) {
+    return "action_interval";
+  }
+  return undefined;
+}
+
+function blockedCharacterIds(
+  story: StoryRepository,
+  run: RunSnapshot,
+): string[] {
+  return [
+    ...new Set(
+      story.storyIndex.recoveryGoals.flatMap((goal) =>
+        run.flags[goal.blockedWhenFlag] === true
+          ? goal.blockedCharacterIds
+          : [],
+      ),
+    ),
+  ].sort(compareIds);
+}
+
 async function loadNpc(
   db: Database,
   story: StoryRepository,
@@ -990,6 +1222,7 @@ async function loadNpc(
   characterId: string,
   stagedPerceptions: MemoryRecord[],
   memoryTags: string[],
+  queryText: string | undefined,
   sliceCharacter?: WorldSlice["characters"][number],
 ): Promise<{
   definition: CharacterDefinition;
@@ -1034,6 +1267,7 @@ async function loadNpc(
       characterId,
       tags: memoryTags,
       locationId,
+      ...(queryText ? { queryText } : {}),
       limit: 20,
     }),
     ...(sliceCharacter?.memories ?? []),
@@ -1146,12 +1380,23 @@ async function executeTurnCore(
     action,
   });
   const world = projectWorld(input.db, run);
+  const store = createSqliteStore(input.db);
+  const oldLocationId = run.currentLocationId;
   const progressBefore = progressState(world);
   const oldPhaseId = run.phaseId;
   const narrative: string[] = [];
   if (action.type === "inspect") {
-    const item = context.itemDefinitions.get(action.targetId);
-    if (item) narrative.push(item.description);
+    if (action.targetId === context.currentLocation.id) {
+      narrative.push(context.currentLocation.description);
+    } else if (context.presentCharacterIds.has(action.targetId)) {
+      const inspectedCharacter =
+        slice.characters.find((entry) => entry.definition.id === action.targetId)
+          ?.definition ?? (await input.story.loadCharacter(action.targetId));
+      narrative.push(`${inspectedCharacter.name}：${inspectedCharacter.profile}`);
+    } else {
+      const item = context.itemDefinitions.get(action.targetId);
+      if (item) narrative.push(item.description);
+    }
   }
   const events = applyAction(context, action);
   projectPlayerAction(world, action);
@@ -1177,7 +1422,7 @@ async function executeTurnCore(
     events,
     stagedPerceptions,
   );
-  await resolvePhoneSearch(input.story, world, action);
+  await resolvePhoneSearch(input.story, world, action, context);
   world.stagnationCount = isDeepStrictEqual(
     progressBefore,
     progressState(world),
@@ -1196,6 +1441,159 @@ async function executeTurnCore(
     ...(randomDefinition ? [randomDefinition] : []),
     ...director.definitions,
   ];
+  const cadenceAwakenIds = new Set<string>(director.awakenCharacterIds);
+  const relocationEventIds = new Set<string>();
+  const worldLogEntry = summarizeWorldLogAction(
+    action,
+    world.run.currentLocationId,
+    narrative,
+  );
+  const nextActionsSinceDirector = world.actionsSinceDirector + 1;
+  const cadenceReason = detectCadenceReason(
+    input.story,
+    action,
+    oldLocationId,
+    world.run.currentLocationId,
+    nextActionsSinceDirector,
+  );
+  const hasActiveBlockedGoal = input.story.storyIndex.recoveryGoals.some(
+    ({ blockedWhenFlag, alternateEventId }) =>
+      world.run.flags[blockedWhenFlag] === true &&
+      !world.discoveredEventIds.has(alternateEventId),
+  );
+  if (cadenceReason && !hasActiveBlockedGoal) {
+    const existingLog = store.listWorldLogSince(run.id, world.lastDirectorLogSeq);
+    const latestSeq = store.latestWorldLogSeq(run.id);
+    const recentWorldLog = [
+      ...existingLog.map(({ seq, turn, actionType, locationId, summary }) => ({
+        seq,
+        turn,
+        actionType,
+        locationId,
+        summary,
+      })),
+      {
+        seq: latestSeq + 1,
+        turn: run.turn + 1,
+        actionType: worldLogEntry.actionType,
+        locationId: worldLogEntry.locationId,
+        summary: worldLogEntry.summary,
+      },
+    ];
+    const recoveryIds = new Set(
+      input.story.storyIndex.recoveryGoals.flatMap((goal) => [
+        ...goal.recoveryEventIds,
+        goal.alternateEventId,
+      ]),
+    );
+    const alreadySelected = new Set(storyDefinitions.map(({ id }) => id));
+    const cadenceCandidateEntries = input.story.storyIndex.events.filter(
+      (entry) =>
+        !recoveryIds.has(entry.id) &&
+        !entry.forced &&
+        entry.trigger?.type !== "random" &&
+        !alreadySelected.has(entry.id),
+    );
+    const cadenceChoices = await eligibleEventDefinitions(
+      input.story,
+      world,
+      cadenceCandidateEntries,
+    );
+    const characterRoster = await Promise.all(
+      input.story.characterIndex.characters.map(async (entry) => {
+        const def = await input.story.loadCharacter(entry.id);
+        return {
+          id: entry.id,
+          name: def.name,
+          homeLocationId: entry.initialLocationId,
+          currentLocationId:
+            world.run.characterLocations[entry.id] ?? entry.initialLocationId,
+        };
+      }),
+    );
+    const cadenceInput: DirectorCadenceInput = {
+      protagonist: input.story.manifest.protagonist,
+      cadenceReason,
+      worldState: {
+        turn: run.turn + 1,
+        phaseId: world.run.phaseId,
+        currentLocationId: world.run.currentLocationId,
+        flags: { ...world.run.flags },
+        completedBeatIds: [...world.completedBeatIds].sort(compareIds),
+        confirmedLocationIds: [...world.confirmedLocationIds].sort(compareIds),
+        playerInventoryIds: Object.entries(world.run.itemHolders)
+          .filter(([, holder]) => holder.type === "player")
+          .map(([id]) => id)
+          .sort(compareIds),
+        characterLocations: { ...world.run.characterLocations },
+        characters: characterRoster,
+        blockedCharacterIds: blockedCharacterIds(input.story, world.run),
+        validLocations: input.story.worldIndex.locations.map(({ id, name }) => ({
+          id,
+          name,
+        })),
+      },
+      recentWorldLog,
+      activeDirections: store.listActiveCharacterDirections(run.id, run.turn + 1),
+      directorNotes: world.directorNotes,
+      eligibleEvents: cadenceChoices.map(({ definition }) => ({
+        id: definition.id,
+        summary: definition.summary,
+        actorIds: definition.actorIds,
+      })),
+    };
+    const directive = metrics
+      ? await planDirectorCadenceWithMetrics(cadenceInput, input.model, metrics)
+      : await planDirectorCadence(cadenceInput, input.model);
+    for (const eventId of directive.eventIds) {
+      const choice = cadenceChoices.find(
+        ({ definition }) => definition.id === eventId,
+      );
+      if (!choice) throw new Error("DIRECTOR_SELECTED_INELIGIBLE_EVENT");
+      storyDefinitions.push(choice.definition);
+    }
+    directive.awakenCharacterIds.forEach((id) => cadenceAwakenIds.add(id));
+    for (const relocation of directive.relocations) {
+      const from = world.run.characterLocations[relocation.characterId];
+      if (!from) throw new Error("CHARACTER_NOT_FOUND");
+      if (from === relocation.toLocationId) continue;
+      const beforeRun = cloneRun(world.run);
+      await input.story.loadLocation(from);
+      await input.story.loadLocation(relocation.toLocationId);
+      world.run.characterLocations[relocation.characterId] =
+        relocation.toLocationId;
+      const event: WorldEvent = {
+        id: `${run.id}:${run.turn + 1}:relocate:${relocation.characterId}`,
+        type: "director.relocated",
+        actorId: relocation.characterId,
+        from,
+        to: relocation.toLocationId,
+      };
+      events.push(event);
+      relocationEventIds.add(event.id);
+      stagedPerceptions.push(
+        ...stagePerceptions(
+          run.turn + 1,
+          event,
+          await eventWitnesses(input.story, beforeRun, event, world.run),
+        ),
+      );
+    }
+    for (const direction of directive.characterDirections) {
+      world.stagedDirections.push({
+        characterId: direction.characterId,
+        objective: direction.objective,
+        guidance: direction.guidance,
+        issuedTurn: run.turn + 1,
+        expiresAtTurn: run.turn + 1 + direction.ttlTurns,
+      });
+    }
+    world.directorNotes = directive.directorNotes;
+    world.lastDirectorLogSeq = latestSeq + 1;
+    world.actionsSinceDirector = 0;
+  } else {
+    world.actionsSinceDirector = nextActionsSinceDirector;
+  }
   for (const definition of storyDefinitions) {
     const entry = input.story.storyIndex.events.find(
       ({ id }) => id === definition.id,
@@ -1250,17 +1648,49 @@ async function executeTurnCore(
       ),
     );
   }
+  const rootEventId = events[0]!.id;
+  const deterministicExploration = isDeterministicExplorationAction(action);
   const perceivedCharacterIds = new Set(
     stagedPerceptions.map(({ characterId }) => characterId),
   );
-  const affectedCharacterIds = new Set([
-    ...slice.affectedCharacterIds.filter((id) =>
-      perceivedCharacterIds.has(id),
-    ),
-    ...director.awakenCharacterIds,
-    ...storyDefinitions.flatMap(({ actorIds }) => actorIds),
-    ...stagedPerceptions.map(({ characterId }) => characterId),
-  ]);
+  const actorInvolvingEventIds = new Set(
+    events
+      .filter(
+        (event) =>
+          event.id !== rootEventId &&
+          !relocationEventIds.has(event.id) &&
+          (event.type !== "story.event" || event.actorIds.length > 0),
+      )
+      .map(({ id }) => id),
+  );
+  const nonRootPerceivedCharacterIds = new Set(
+    stagedPerceptions
+      .filter(({ eventId }) => actorInvolvingEventIds.has(eventId))
+      .map(({ characterId }) => characterId),
+  );
+  const affectedCharacterIds = deterministicExploration
+    ? new Set([
+        ...cadenceAwakenIds,
+        ...storyDefinitions.flatMap(({ actorIds }) => actorIds),
+        ...nonRootPerceivedCharacterIds,
+      ])
+    : action.type === "item.communicate"
+      ? new Set([
+          action.characterId,
+          ...cadenceAwakenIds,
+          ...storyDefinitions.flatMap(({ actorIds }) => actorIds),
+          ...nonRootPerceivedCharacterIds,
+        ])
+      : new Set([
+          ...slice.affectedCharacterIds.filter((id) =>
+            perceivedCharacterIds.has(id),
+          ),
+          ...cadenceAwakenIds,
+          ...storyDefinitions.flatMap(({ actorIds }) => actorIds),
+          ...stagedPerceptions
+            .filter(({ eventId }) => !relocationEventIds.has(eventId))
+            .map(({ characterId }) => characterId),
+        ]);
   if (metrics) {
     metrics.affectedCharacterIds = [...affectedCharacterIds].sort(compareIds);
   }
@@ -1276,6 +1706,7 @@ async function executeTurnCore(
       ]),
     ],
   );
+  const queryText = actionQueryText(action);
   const sliceByCharacterId = new Map(
     slice.characters.map((character) => [character.definition.id, character]),
   );
@@ -1290,25 +1721,57 @@ async function executeTurnCore(
           characterId,
           stagedPerceptions,
           memoryTags,
+          queryText,
           sliceByCharacterId.get(characterId),
         ),
       ),
   );
-  const npcInput = (npc: (typeof npcs)[number]): NpcInput => ({
-    protagonist: input.story.manifest.protagonist,
-    character: npc.definition,
-    state: npc.state,
-    memories: npc.memories,
-    location: npc.location,
-    ...(stagedPerceptions.some(
-      (memory) =>
-        memory.characterId === npc.definition.id &&
-        memory.eventId === events[0]!.id,
-    )
-      ? { playerAction: action }
-      : {}),
-    allowedActions: npc.allowedActions,
-  });
+  const npcInput = (npc: (typeof npcs)[number]): NpcInput => {
+    const stageDirection =
+      world.stagedDirections.find(
+        (entry) => entry.characterId === npc.definition.id,
+      ) ??
+      store.getActiveCharacterDirection(
+        run.id,
+        npc.definition.id,
+        run.turn + 1,
+      );
+    const entityLedger = store.listEntityLedger(run.id, npc.definition.id);
+    const knownEntities = [
+      ...new Set([
+        "player",
+        ...npc.definition.relationships.map(({ characterId }) => characterId),
+        ...npc.location.visibleCharacterIds,
+        ...npc.location.itemIds,
+        npc.location.id,
+        ...entityLedger.map(({ entityId }) => entityId),
+      ]),
+    ].sort(compareIds);
+    return {
+      protagonist: input.story.manifest.protagonist,
+      character: npc.definition,
+      state: npc.state,
+      memories: npc.memories,
+      location: npc.location,
+      groundTruth: {
+        turn: run.turn + 1,
+        locationId: npc.location.id,
+        presentCharacterIds: npc.location.visibleCharacterIds,
+        visibleItemIds: npc.location.itemIds,
+      },
+      ...(stageDirection ? { stageDirection } : {}),
+      ...(entityLedger.length > 0 ? { entityLedger } : {}),
+      knownEntities,
+      ...(stagedPerceptions.some(
+        (memory) =>
+          memory.characterId === npc.definition.id &&
+          memory.eventId === events[0]!.id,
+      )
+        ? { playerAction: action }
+        : {}),
+      allowedActions: npc.allowedActions,
+    };
+  };
   let decisions: Array<Awaited<ReturnType<typeof decideNpc>>>;
   if (metrics) {
     const decisionResults = await Promise.allSettled(
@@ -1377,16 +1840,22 @@ async function executeTurnCore(
         ).map(({ characterId }) => characterId)
       : [],
   );
+  const entityLedgerUpdates: EntityLedgerEntry[] = [];
   for (const [index, decision] of decisions.entries()) {
     if (decision.speech) {
       const isPhoneTarget =
         (action.type === "phone.call" ||
-          action.type === "phone.message") &&
+          action.type === "phone.message" ||
+          action.type === "item.communicate") &&
         decision.characterId === action.characterId;
       const channel =
-        isPhoneTarget && action.type === "phone.call"
+        isPhoneTarget &&
+        (action.type === "phone.call" ||
+          (action.type === "item.communicate" && action.mode === "call"))
           ? "phone.call"
-          : isPhoneTarget && action.type === "phone.message"
+          : isPhoneTarget &&
+              (action.type === "phone.message" ||
+                (action.type === "item.communicate" && action.mode === "message"))
             ? "phone.message"
             : "local";
       const event: WorldEvent = {
@@ -1425,13 +1894,26 @@ async function executeTurnCore(
         id: `${run.id}:${run.turn + 1}:belief:${decision.characterId}`,
         characterId: decision.characterId,
         eventId: cause.eventId,
-        kind: "experienced",
+        kind: "inference",
         turn: run.turn + 1,
         locationId: world.run.characterLocations[decision.characterId]!,
         summary: decision.belief.summary,
         importance: 60,
         credibility: 60,
         tags: [...new Set(decision.belief.tags)],
+      });
+      const existingPlayerLedger = store
+        .listEntityLedger(run.id, decision.characterId)
+        .find(({ entityId }) => entityId === "player");
+      entityLedgerUpdates.push({
+        characterId: decision.characterId,
+        entityId: "player",
+        stance: existingPlayerLedger?.stance ?? "observing",
+        knownFacts: [
+          ...(existingPlayerLedger?.knownFacts ?? []),
+          decision.belief.summary.slice(0, 200),
+        ].slice(-8),
+        updatedTurn: run.turn + 1,
       });
     }
   }
@@ -1461,6 +1943,9 @@ async function executeTurnCore(
       flags: world.run.flags,
       stagnationCount: world.stagnationCount,
       recoveryCounts: world.recoveryCounts,
+      lastDirectorLogSeq: world.lastDirectorLogSeq,
+      actionsSinceDirector: world.actionsSinceDirector,
+      directorNotes: world.directorNotes,
       randomState: world.randomState,
       characters: allCharacterProjection(input.db, world, initializedIds),
       items: allItemProjection(input.db, world),
@@ -1483,9 +1968,21 @@ async function executeTurnCore(
         })),
       ],
       memories: stagedMemories,
+      worldLogEntry,
+      ...(world.stagedDirections.length > 0
+        ? { characterDirections: world.stagedDirections }
+        : {}),
+      ...(entityLedgerUpdates.length > 0 ? { entityLedgerUpdates } : {}),
     },
     input.story,
   );
+  const compactedCharacters = new Set([
+    ...npcs.map(({ definition }) => definition.id),
+    ...stagedMemories.map(({ characterId }) => characterId),
+  ]);
+  for (const characterId of compactedCharacters) {
+    store.compactCharacterMemories(run.id, characterId, run.turn + 1);
+  }
   if (metrics) {
     const memoryIdsByCharacter: Record<string, string[]> = {};
     for (const memory of stagedMemories) {

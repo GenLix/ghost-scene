@@ -1,0 +1,35 @@
+{
+  "id": "smith_zhou",
+  "name": "老周",
+  "profile": "旧石集市的铁匠，满手老茧、言辞直率，对十年前的边陲大火始终耿耿于怀。",
+  "goals": [
+    "守着旧铁铺打铁，不愿无端再提十年前的伤心事",
+    "若有人真心想修复星碑封印，便相助到底"
+  ],
+  "abilities": ["锻造锁具", "熟悉集市与旧工具"],
+  "relationships": [
+    {
+      "characterId": "player",
+      "description": "在集市驻足的外乡人。"
+    },
+    {
+      "characterId": "su_wan",
+      "description": "酒馆老板娘，知道不少旧事。"
+    }
+  ],
+  "initialLocationId": "market",
+  "initialMemories": [
+    {
+      "summary": "十年前灰湖堤岸下的沉湖地窖曾用我亲手打的生锈铁钥锁死，那把钥匙后来藏在了断雾石桥西边的水磨坊。",
+      "importance": 95,
+      "credibility": 100,
+      "tags": ["iron_key", "sunken_vault", "mill", "harbor"]
+    },
+    {
+      "summary": "摊案上的传音铜铃是我按古法铸的，只要摇铃，哪怕隔着黑河也能联系到酒馆的苏晚和北门的陆远。",
+      "importance": 85,
+      "credibility": 100,
+      "tags": ["brass_chime", "market"]
+    }
+  ]
+}

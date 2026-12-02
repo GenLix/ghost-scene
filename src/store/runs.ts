@@ -3,7 +3,9 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
 import type {
+  CharacterDirection,
   CharacterState,
+  EntityLedgerEntry,
   MemoryRecord,
   RunSnapshot,
   TurnResult,
@@ -16,6 +18,7 @@ import {
 import { conditionsMatch } from "../core/rules";
 import type { StoryRepository } from "../story/repository";
 import type { CharacterDefinition, Effect } from "../story/schema";
+import { indexMemoryForSearch } from "./database";
 
 interface RunRow {
   id: string;
@@ -55,6 +58,40 @@ const PhoneUsedEventSchema = z.discriminatedUnion("action", [
       id: z.string(),
       type: z.literal("phone.used"),
       actorId: z.literal("player"),
+      action: z.literal("message"),
+      target: z.string(),
+      text: z.string(),
+    })
+    .strict(),
+]);
+
+const ItemDeviceUsedEventSchema = z.discriminatedUnion("action", [
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("item.device_used"),
+      actorId: z.literal("player"),
+      itemId: z.string(),
+      action: z.literal("search"),
+      target: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("item.device_used"),
+      actorId: z.literal("player"),
+      itemId: z.string(),
+      action: z.literal("call"),
+      target: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("item.device_used"),
+      actorId: z.literal("player"),
+      itemId: z.string(),
       action: z.literal("message"),
       target: z.string(),
       text: z.string(),
@@ -108,6 +145,7 @@ const WorldEventSchema = z.union([
     })
     .strict(),
   ...PhoneUsedEventSchema.options,
+  ...ItemDeviceUsedEventSchema.options,
   z
     .object({
       id: z.string(),
@@ -120,6 +158,15 @@ const WorldEventSchema = z.union([
     .object({
       id: z.string(),
       type: z.literal("character.moved"),
+      actorId: z.string(),
+      from: z.string(),
+      to: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
+      type: z.literal("director.relocated"),
       actorId: z.string(),
       from: z.string(),
       to: z.string(),
@@ -169,6 +216,9 @@ const TurnCommitProjectionSchema = z
     flags: z.record(z.string(), z.boolean()),
     stagnationCount: z.number().int().nonnegative(),
     recoveryCounts: z.record(z.string(), z.number().int().nonnegative()),
+    lastDirectorLogSeq: z.number().int().nonnegative().optional(),
+    actionsSinceDirector: z.number().int().nonnegative().optional(),
+    directorNotes: z.string().max(2_000).optional(),
     randomState: z
       .object({
         seed: z.number().int().min(0).max(UINT32_MAX),
@@ -213,7 +263,7 @@ const TurnCommitProjectionSchema = z
           id: z.string().min(1),
           characterId: z.string().min(1),
           eventId: z.string().min(1),
-          kind: z.enum(["experienced", "witnessed", "hearsay"]),
+          kind: z.enum(["canon", "experienced", "witnessed", "hearsay", "inference"]),
           sourceCharacterId: z.string().min(1).optional(),
           turn: z.number().int().nonnegative(),
           locationId: z.string().min(1),
@@ -221,9 +271,46 @@ const TurnCommitProjectionSchema = z
           importance: z.number().int().min(0).max(100),
           credibility: z.number().int().min(0).max(100),
           tags: z.array(z.string().min(1)),
+          pinned: z.boolean().optional(),
+          archived: z.boolean().optional(),
         })
         .strict(),
     ),
+    worldLogEntry: z
+      .object({
+        actionType: z.string().min(1),
+        locationId: z.string().min(1),
+        summary: z.string().min(1),
+        details: z.record(z.string(), z.unknown()).optional(),
+      })
+      .strict()
+      .optional(),
+    characterDirections: z
+      .array(
+        z
+          .object({
+            characterId: z.string().min(1),
+            objective: z.string().min(1).max(300),
+            guidance: z.string().min(1).max(500),
+            issuedTurn: z.number().int().nonnegative(),
+            expiresAtTurn: z.number().int().nonnegative(),
+          })
+          .strict(),
+      )
+      .optional(),
+    entityLedgerUpdates: z
+      .array(
+        z
+          .object({
+            characterId: z.string().min(1),
+            entityId: z.string().min(1),
+            stance: z.string().min(1).max(64),
+            knownFacts: z.array(z.string().min(1).max(300)).max(12),
+            updatedTurn: z.number().int().nonnegative(),
+          })
+          .strict(),
+      )
+      .optional(),
   })
   .strict();
 
@@ -309,23 +396,43 @@ function snapshot(db: Database, row: RunRow): RunSnapshot {
   };
 }
 
+export interface RunEngineState {
+  stagnationCount: number;
+  recoveryCounts: Record<string, number>;
+  lastDirectorLogSeq: number;
+  actionsSinceDirector: number;
+  directorNotes: string;
+}
+
 export function loadRunEngineState(
   db: Database,
   runId: string,
-): { stagnationCount: number; recoveryCounts: Record<string, number> } {
+): RunEngineState {
   const row = db
     .query<
-      { stagnation_count: number; recovery_counts_json: string },
+      {
+        stagnation_count: number;
+        recovery_counts_json: string;
+        last_director_log_seq: number;
+        actions_since_director: number;
+        director_notes: string;
+      },
       [string]
     >(
-      "SELECT stagnation_count, recovery_counts_json FROM run_engine_state WHERE run_id = ?",
+      "SELECT stagnation_count, recovery_counts_json, last_director_log_seq, actions_since_director, director_notes FROM run_engine_state WHERE run_id = ?",
     )
     .get(runId);
   if (!row) {
     if (!db.query("SELECT 1 FROM runs WHERE id = ?").get(runId)) {
       throw new Error("RUN_NOT_FOUND");
     }
-    return { stagnationCount: 0, recoveryCounts: {} };
+    return {
+      stagnationCount: 0,
+      recoveryCounts: {},
+      lastDirectorLogSeq: 0,
+      actionsSinceDirector: 0,
+      directorNotes: "",
+    };
   }
   if (
     !Number.isInteger(row.stagnation_count) ||
@@ -337,6 +444,9 @@ export function loadRunEngineState(
   return {
     stagnationCount: row.stagnation_count,
     recoveryCounts: parseCountRecord(row.recovery_counts_json),
+    lastDirectorLogSeq: row.last_director_log_seq ?? 0,
+    actionsSinceDirector: row.actions_since_director ?? 0,
+    directorNotes: row.director_notes ?? "",
   };
 }
 
@@ -635,7 +745,15 @@ export async function ensureCharacterInitialized(
         memory.importance,
         memory.credibility,
       );
-      for (const tag of new Set(memory.tags)) insertTag.run(memoryId, tag);
+      const uniqueTags = [...new Set(memory.tags)];
+      for (const tag of uniqueTags) insertTag.run(memoryId, tag);
+      indexMemoryForSearch(db, {
+        memoryId,
+        runId,
+        characterId,
+        summary: memory.summary,
+        tags: uniqueTags,
+      });
     }
     db.query(
       "UPDATE characters SET initialized = 1 WHERE run_id = ? AND character_id = ? AND initialized = 0",
@@ -778,12 +896,44 @@ export function commitTurn(
       );
     if (update.changes !== 1) throw new Error("TURN_CONFLICT");
     if (safeProjection) {
+      const prevEngine = loadRunEngineState(db, runId);
+      const nextLogSeq = safeProjection.worldLogEntry
+        ? Number(
+            db
+              .query(
+                "INSERT INTO world_log (run_id, turn, action_type, location_id, summary, details_json) VALUES (?, ?, ?, ?, ?, ?)",
+              )
+              .run(
+                runId,
+                parsedResult.turn,
+                safeProjection.worldLogEntry.actionType,
+                safeProjection.worldLogEntry.locationId,
+                safeProjection.worldLogEntry.summary,
+                JSON.stringify(safeProjection.worldLogEntry.details ?? {}),
+              ).lastInsertRowid,
+          )
+        : prevEngine.lastDirectorLogSeq;
+      const lastDirectorLogSeq =
+        safeProjection.lastDirectorLogSeq === undefined
+          ? prevEngine.lastDirectorLogSeq
+          : Math.max(safeProjection.lastDirectorLogSeq, nextLogSeq > 0 && safeProjection.lastDirectorLogSeq > 0 ? nextLogSeq : safeProjection.lastDirectorLogSeq);
       db.query(
-        "INSERT INTO run_engine_state (run_id, stagnation_count, recovery_counts_json) VALUES (?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET stagnation_count = excluded.stagnation_count, recovery_counts_json = excluded.recovery_counts_json",
+        `INSERT INTO run_engine_state
+          (run_id, stagnation_count, recovery_counts_json, last_director_log_seq, actions_since_director, director_notes)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(run_id) DO UPDATE SET
+           stagnation_count = excluded.stagnation_count,
+           recovery_counts_json = excluded.recovery_counts_json,
+           last_director_log_seq = excluded.last_director_log_seq,
+           actions_since_director = excluded.actions_since_director,
+           director_notes = excluded.director_notes`,
       ).run(
         runId,
         safeProjection.stagnationCount,
         JSON.stringify(safeProjection.recoveryCounts),
+        lastDirectorLogSeq,
+        safeProjection.actionsSinceDirector ?? prevEngine.actionsSinceDirector,
+        safeProjection.directorNotes ?? prevEngine.directorNotes,
       );
       db.query(
         "INSERT INTO run_random_state (run_id, seed, cursor) VALUES (?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET cursor = excluded.cursor",
@@ -951,7 +1101,7 @@ function canonicalEventWitnesses(
   movementIds: string[],
 ): PerceptionWitness[] {
   const run = afterRun;
-  if (event.type === "phone.used") {
+  if (event.type === "phone.used" || event.type === "item.device_used") {
     return event.action === "search"
       ? []
       : Object.hasOwn(run.characterLocations, event.target)
@@ -1014,7 +1164,7 @@ function canonicalEventWitnesses(
     }
     return [...witnessed.values()];
   }
-  if (event.type === "character.moved") {
+  if (event.type === "character.moved" || event.type === "director.relocated") {
     return [
       ...loadedVisibleWitnesses(story, run, event.from),
       ...loadedVisibleWitnesses(story, run, event.to),
@@ -1084,6 +1234,11 @@ function reconstructPerceptions(
         event.from !== run.characterLocations[event.actorId] ||
         !story.loadedLocation(event.from)?.exits.includes(event.to)
       ) {
+        throw new Error("INVALID_PERCEPTION_MEMORY");
+      }
+      run.characterLocations[event.actorId] = event.to;
+    } else if (event.type === "director.relocated") {
+      if (event.from !== run.characterLocations[event.actorId]) {
         throw new Error("INVALID_PERCEPTION_MEMORY");
       }
       run.characterLocations[event.actorId] = event.to;
@@ -1225,7 +1380,7 @@ function validateProjectionMemories(
     if (memory.id === beliefId) {
       const projected = projectionByCharacter.get(memory.characterId)!;
       if (
-        memory.kind !== "experienced" ||
+        (memory.kind !== "experienced" && memory.kind !== "inference") ||
         memory.sourceCharacterId ||
         memory.locationId !== projected.locationId
       ) {
@@ -1406,9 +1561,10 @@ function validateProjectionAuthority(
       .all(runId)
       .map(({ discovery_id }) => discovery_id),
   );
-  const loadedPageIds = new Set(
-    story.loadedPhoneIndex()?.pages.map(({ id }) => id) ?? [],
-  );
+  const loadedPageIds = new Set([
+    ...(story.loadedPhoneIndex()?.pages.map(({ id }) => id) ?? []),
+    ...story.loadedItemArchivePageIds(),
+  ]);
   for (const discovery of projection.discoveries) {
     const known =
       discovery.kind === "location"
@@ -1454,10 +1610,18 @@ function validateProjectionAuthority(
       ) {
         throw new Error("CHARACTER_NOT_FOUND");
       }
+    } else if (event.type === "item.device_used") {
+      if (!items.has(event.itemId)) throw new Error("ITEM_NOT_FOUND");
+      if (
+        event.action !== "search" &&
+        !characters.has(event.target)
+      ) {
+        throw new Error("CHARACTER_NOT_FOUND");
+      }
     } else if (event.type === "character.waited") {
       if (!characters.has(event.actorId)) throw new Error("CHARACTER_NOT_FOUND");
       if (!locationIds.has(event.locationId)) throw new Error("UNKNOWN_LOCATION");
-    } else if (event.type === "character.moved") {
+    } else if (event.type === "character.moved" || event.type === "director.relocated") {
       if (!characters.has(event.actorId)) throw new Error("CHARACTER_NOT_FOUND");
       if (!locationIds.has(event.from) || !locationIds.has(event.to)) {
         throw new Error("UNKNOWN_LOCATION");
@@ -1519,6 +1683,9 @@ export interface TurnCommitProjection {
   flags: Record<string, boolean>;
   stagnationCount: number;
   recoveryCounts: Record<string, number>;
+  lastDirectorLogSeq?: number;
+  actionsSinceDirector?: number;
+  directorNotes?: string;
   randomState: RunRandomState;
   characters: Array<CharacterState & { initialized: boolean }>;
   items: Array<{
@@ -1528,6 +1695,14 @@ export interface TurnCommitProjection {
   }>;
   discoveries: Array<{ kind: "location" | "beat" | "event" | "page"; id: string }>;
   memories: MemoryRecord[];
+  worldLogEntry?: {
+    actionType: string;
+    locationId: string;
+    summary: string;
+    details?: Record<string, unknown>;
+  };
+  characterDirections?: CharacterDirection[];
+  entityLedgerUpdates?: EntityLedgerEntry[];
 }
 
 function commitProjection(
@@ -1585,7 +1760,7 @@ function commitProjection(
     "SELECT 1 FROM characters WHERE run_id = ? AND character_id = ?",
   );
   const insertMemory = db.query(
-    "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility, pinned, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
   const insertTag = db.query(
     "INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)",
@@ -1606,7 +1781,68 @@ function commitProjection(
       memory.summary,
       memory.importance,
       memory.credibility,
+      memory.pinned ? 1 : 0,
+      memory.archived ? 1 : 0,
     );
-    for (const tag of new Set(memory.tags)) insertTag.run(memory.id, tag);
+    const uniqueTags = [...new Set(memory.tags)];
+    for (const tag of uniqueTags) insertTag.run(memory.id, tag);
+    indexMemoryForSearch(db, {
+      memoryId: memory.id,
+      runId,
+      characterId: memory.characterId,
+      summary: memory.summary,
+      tags: uniqueTags,
+    });
+  }
+
+  if (projection.characterDirections && projection.characterDirections.length > 0) {
+    const upsertDirection = db.query(
+      `INSERT INTO character_directions
+        (run_id, character_id, objective, guidance, issued_turn, expires_at_turn)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(run_id, character_id) DO UPDATE SET
+         objective = excluded.objective,
+         guidance = excluded.guidance,
+         issued_turn = excluded.issued_turn,
+         expires_at_turn = excluded.expires_at_turn`,
+    );
+    for (const direction of projection.characterDirections) {
+      if (!findCharacter.get(runId, direction.characterId)) {
+        throw new Error("CHARACTER_NOT_FOUND");
+      }
+      upsertDirection.run(
+        runId,
+        direction.characterId,
+        direction.objective,
+        direction.guidance,
+        direction.issuedTurn,
+        direction.expiresAtTurn,
+      );
+    }
+  }
+
+  if (projection.entityLedgerUpdates && projection.entityLedgerUpdates.length > 0) {
+    const upsertLedger = db.query(
+      `INSERT INTO entity_ledger
+        (run_id, character_id, entity_id, stance, known_facts_json, updated_turn)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(run_id, character_id, entity_id) DO UPDATE SET
+         stance = excluded.stance,
+         known_facts_json = excluded.known_facts_json,
+         updated_turn = excluded.updated_turn`,
+    );
+    for (const entry of projection.entityLedgerUpdates) {
+      if (!findCharacter.get(runId, entry.characterId)) {
+        throw new Error("CHARACTER_NOT_FOUND");
+      }
+      upsertLedger.run(
+        runId,
+        entry.characterId,
+        entry.entityId,
+        entry.stance,
+        JSON.stringify([...new Set(entry.knownFacts)].slice(-8)),
+        entry.updatedTurn,
+      );
+    }
   }
 }

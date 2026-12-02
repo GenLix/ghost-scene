@@ -1,0 +1,8 @@
+{
+  "id": "altar",
+  "name": "荒野星坛",
+  "description": "拨开林地深处的浓雾，一座环形青石祭坛静卧在空地中央。石台上刻着与旧钟楼同源的星图纹路，一枚冰凉的星辉印章正嵌在坛心凹槽之中。",
+  "exits": ["whisper_woods"],
+  "visibleCharacterIds": ["su_wan", "smith_zhou", "lu_yuan", "hermit_mo"],
+  "itemIds": ["star_seal"]
+}

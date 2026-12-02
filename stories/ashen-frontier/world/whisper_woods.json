@@ -1,0 +1,8 @@
+{
+  "id": "whisper_woods",
+  "name": "低语林地",
+  "description": "林间常年飘着乳白冷雾，枯枝交错如门。雾障深处隐约透出几道石柱剪影，若没有温暖火光引路，很容易在林中绕回原地。",
+  "exits": ["south_trail", "old_bridge", "altar"],
+  "visibleCharacterIds": ["su_wan", "smith_zhou", "lu_yuan", "hermit_mo"],
+  "itemIds": []
+}

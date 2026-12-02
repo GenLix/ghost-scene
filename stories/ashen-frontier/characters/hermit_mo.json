@@ -1,0 +1,25 @@
+{
+  "id": "hermit_mo",
+  "name": "墨老",
+  "profile": "身披灰麻斗篷的荒野星坛隐者，双目如古井，只在迷雾深处等待有缘的旅人。",
+  "goals": [
+    "看守星辉印章，直到有人敢独自进入沉湖地窖重续封印",
+    "向抵达星坛的旅人道明钟声与星碑的真正渊源"
+  ],
+  "abilities": ["星象古学", "林间辨雾"],
+  "relationships": [
+    {
+      "characterId": "player",
+      "description": "提着灯穿过冷雾找到星坛的旅人。"
+    }
+  ],
+  "initialLocationId": "altar",
+  "initialMemories": [
+    {
+      "summary": "星辉印章必须带入灰湖码头石壁后的沉湖地窖，按在焦黑星碑上才能平息旧钟楼的异响。",
+      "importance": 100,
+      "credibility": 100,
+      "tags": ["star_seal", "sunken_vault", "altar", "harbor"]
+    }
+  ]
+}

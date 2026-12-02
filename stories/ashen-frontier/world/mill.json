@@ -1,0 +1,8 @@
+{
+  "id": "mill",
+  "name": "废弃水磨坊",
+  "description": "木制水车早已卡死在黑河浅滩里，屋梁悬着蛛网。停转的石磨凹槽里压着一把沉甸甸的生锈铁钥，墙上还留着十年前潦草的炭笔记号。",
+  "exits": ["old_bridge"],
+  "visibleCharacterIds": ["su_wan", "smith_zhou", "lu_yuan", "hermit_mo"],
+  "itemIds": ["iron_key"]
+}

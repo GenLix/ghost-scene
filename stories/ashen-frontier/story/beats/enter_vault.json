@@ -1,0 +1,20 @@
+{
+  "id": "enter_vault",
+  "image": "assets/sunken-vault.svg",
+  "conditions": [
+    {
+      "type": "location",
+      "characterId": "player",
+      "locationId": "sunken_vault"
+    },
+    {
+      "type": "flag",
+      "id": "vault_unlocked",
+      "equals": true
+    }
+  ],
+  "effects": [],
+  "narrative": [
+    "你拾级而下踏入沉湖地窖，湖水在厚重石穹之外发出低沉回响。焦黑星碑正中央有一处八角形凹槽，仿佛正等待一枚失落的印章归位。"
+  ]
+}

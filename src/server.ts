@@ -1,10 +1,10 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { z } from "zod";
 
 import type { JsonModel, ModelRequest } from "./ai/call-json";
-import { toGameView, toPhoneView } from "./api/view";
+import { toGameView, toItemDeviceView, toPhoneView } from "./api/view";
 import type { PlayerAction, RunSnapshot } from "./contracts";
 import type {
   TurnMetrics,
@@ -12,12 +12,9 @@ import type {
 } from "./runtime-harness/metrics";
 import { runTurn } from "./runtime-harness/run-turn";
 import { openDatabase, type Database } from "./store/database";
-import {
-  getOrCreateRun,
-  loadRun,
-  RestartRequestSchema,
-  restartRun,
-} from "./store/runs";
+import { RestartRequestSchema } from "./store/runs";
+import { createSqliteStore } from "./store/sqlite-store";
+import type { GameStore } from "./store/store";
 import { StoryRepository } from "./story/repository";
 import { StoryEntityIdSchema } from "./story/schema";
 
@@ -55,6 +52,22 @@ const PlayerActionSchema: z.ZodType<PlayerAction> = z.discriminatedUnion(
         text: Text,
       })
       .strict(),
+    z
+      .object({
+        type: z.literal("item.search"),
+        itemId: Id,
+        query: Text,
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("item.communicate"),
+        itemId: Id,
+        characterId: Id,
+        mode: z.enum(["call", "message"]),
+        text: Text.optional(),
+      })
+      .strict(),
   ],
 );
 const TurnRequestSchema = z
@@ -86,6 +99,7 @@ const ruleErrors = new Set([
   "UNKNOWN_OR_UNREACHABLE_LOCATION",
   "CHARACTER_NOT_PRESENT",
   "TARGET_NOT_ACCESSIBLE",
+  "INVENTORY_UNAVAILABLE",
   "ITEM_NOT_VISIBLE",
   "ITEM_NOT_TAKEABLE",
   "ITEM_NOT_IN_INVENTORY",
@@ -95,6 +109,9 @@ const ruleErrors = new Set([
   "USE_TARGET_NOT_ACCESSIBLE",
   "PHONE_UNAVAILABLE",
   "PHONE_BROWSER_UNAVAILABLE",
+  "ITEM_ARCHIVE_UNAVAILABLE",
+  "ITEM_COMMUNICATOR_UNAVAILABLE",
+  "EMPTY_MESSAGE_TEXT",
   "EMPTY_SEARCH_QUERY",
   "SEARCH_QUERY_TOO_LONG",
   "CHARACTER_NOT_CALLABLE",
@@ -169,6 +186,22 @@ function requestedRunId(url: URL): string {
     throw new Error("INVALID_REQUEST");
   }
   return entries[0]![1];
+}
+
+function requestedItemParams(url: URL): { runId: string; itemId: string } {
+  const entries = [...url.searchParams.entries()];
+  const runId = url.searchParams.get("runId");
+  const itemId = url.searchParams.get("itemId");
+  if (
+    entries.length !== 2 ||
+    !runId ||
+    !itemId ||
+    !InstallationIdSchema.safeParse(runId).success ||
+    !Id.safeParse(itemId).success
+  ) {
+    throw new Error("INVALID_REQUEST");
+  }
+  return { runId, itemId };
 }
 
 async function readBody(request: Request): Promise<Uint8Array> {
@@ -279,44 +312,12 @@ function parseServerLimits(value: unknown): ServerLimits {
   return parsed.data;
 }
 
-function currentRun(
-  db: Database,
-  installation: string,
-): {
-  id: string;
-  turn: number;
-  storyId: string;
-  storyVersion: string;
-} | undefined {
-  const row = db
-    .query<
-      {
-        id: string;
-        turn: number;
-        story_id: string;
-        story_version: string;
-      },
-      [string]
-    >(
-      "SELECT id, turn, story_id, story_version FROM runs WHERE installation_id = ?",
-    )
-    .get(installation);
-  return row
-    ? {
-        id: row.id,
-        turn: row.turn,
-        storyId: row.story_id,
-        storyVersion: row.story_version,
-      }
-    : undefined;
-}
-
 function isCurrentRun(
-  db: Database,
+  store: GameStore,
   installation: string,
   run: RunSnapshot,
 ): boolean {
-  const current = currentRun(db, installation);
+  const current = store.getCurrentRunMeta(installation);
   return (
     current?.id === run.id &&
     current.turn === run.turn &&
@@ -326,20 +327,20 @@ function isCurrentRun(
 }
 
 async function gameResponse(
-  db: Database,
+  store: GameStore,
   story: StoryRepository,
   installation: string,
   run: RunSnapshot,
   assetUrl: (path: string) => string,
 ): Promise<Response> {
   try {
-    const view = await toGameView({ db, story, run, assetUrl });
-    if (!isCurrentRun(db, installation, run)) {
+    const view = await toGameView({ store, story, run, assetUrl });
+    if (!isCurrentRun(store, installation, run)) {
       throw new Error("RUN_MISMATCH");
     }
     return Response.json(view);
   } catch (error) {
-    if (!isCurrentRun(db, installation, run)) {
+    if (!isCurrentRun(store, installation, run)) {
       throw new Error("RUN_MISMATCH");
     }
     throw error;
@@ -347,19 +348,40 @@ async function gameResponse(
 }
 
 async function phoneResponse(
-  db: Database,
+  store: GameStore,
   story: StoryRepository,
   installation: string,
   run: RunSnapshot,
 ): Promise<Response> {
   try {
-    const view = await toPhoneView({ db, story, run });
-    if (!isCurrentRun(db, installation, run)) {
+    const view = await toPhoneView({ store, story, run });
+    if (!isCurrentRun(store, installation, run)) {
       throw new Error("RUN_MISMATCH");
     }
     return Response.json(view);
   } catch (error) {
-    if (!isCurrentRun(db, installation, run)) {
+    if (!isCurrentRun(store, installation, run)) {
+      throw new Error("RUN_MISMATCH");
+    }
+    throw error;
+  }
+}
+
+async function itemDeviceResponse(
+  store: GameStore,
+  story: StoryRepository,
+  installation: string,
+  run: RunSnapshot,
+  itemId: string,
+): Promise<Response> {
+  try {
+    const view = await toItemDeviceView({ store, story, run, itemId });
+    if (!isCurrentRun(store, installation, run)) {
+      throw new Error("RUN_MISMATCH");
+    }
+    return Response.json(view);
+  } catch (error) {
+    if (!isCurrentRun(store, installation, run)) {
       throw new Error("RUN_MISMATCH");
     }
     throw error;
@@ -378,25 +400,32 @@ export function writeTurnMetrics(metrics: TurnMetrics): void {
 
 export function createHandler({
   db,
+  store: providedStore,
   story,
   model,
   staticRoot = "dist/web",
   limits = DEFAULT_SERVER_LIMITS,
   now = Date.now,
   metricsSink,
+  assetSigningSecret,
 }: {
   db: Database;
+  store?: GameStore;
   story: StoryRepository;
   model: JsonModel;
   staticRoot?: string;
   limits?: ServerLimits;
   now?: () => number;
   metricsSink?: TurnMetricsSink;
+  assetSigningSecret?: string;
 }): (request: Request) => Promise<Response> {
+  const store = providedStore ?? createSqliteStore(db);
   const safeLimits = parseServerLimits(limits);
   const acceptedTurns: number[] = [];
   const acceptedRuns: number[] = [];
-  const assetSecret = randomBytes(32);
+  const assetSecret = assetSigningSecret
+    ? createHash("sha256").update(assetSigningSecret).digest()
+    : randomBytes(32);
   let activeTurns = 0;
 
   function assetPayload(
@@ -464,24 +493,12 @@ export function createHandler({
     }
     const issuedTurn = Number(turnText);
     if (!Number.isSafeInteger(issuedTurn)) return false;
-    const run = db
-      .query<
-        {
-          id: string;
-          turn: number;
-          story_id: string;
-          story_version: string;
-        },
-        [string]
-      >(
-        "SELECT id, turn, story_id, story_version FROM runs WHERE id = ?",
-      )
-      .get(runId);
+    const run = store.getRunMetaById(runId);
     if (
       !run ||
       run.id !== runId ||
-      run.story_id !== storyId ||
-      run.story_version !== storyVersion ||
+      run.storyId !== storyId ||
+      run.storyVersion !== storyVersion ||
       run.turn < issuedTurn
     ) {
       return false;
@@ -580,58 +597,68 @@ export function createHandler({
     const gameRoute =
       path === "/api/game" ||
       path === "/api/game/phone" ||
+      path === "/api/game/item" ||
       path === "/api/game/turn" ||
       path === "/api/game/restart";
     if (!gameRoute) return errorResponse("NOT_FOUND", 404);
     const allowed =
-      path === "/api/game" || path === "/api/game/phone" ? "GET" : "POST";
+      path === "/api/game" ||
+      path === "/api/game/phone" ||
+      path === "/api/game/item"
+        ? "GET"
+        : "POST";
     if (request.method !== allowed) return methodNotAllowed(allowed);
 
     try {
       const installation = installationId(request);
       if (path === "/api/game") {
-        if (!currentRun(db, installation)) admitNewRun();
-        const run = await getOrCreateRun(db, installation, story);
-        return await gameResponse(db, story, installation, run, (path) =>
+        if (!store.getCurrentRunMeta(installation)) admitNewRun();
+        const run = await store.getOrCreateRun(installation, story);
+        return await gameResponse(store, story, installation, run, (path) =>
           signAsset(run, path),
         );
       }
       if (path === "/api/game/phone") {
         const runId = requestedRunId(url);
-        const current = db
-          .query<{ id: string }, [string]>(
-            "SELECT id FROM runs WHERE installation_id = ?",
-          )
-          .get(installation);
+        const current = store.getCurrentRunMeta(installation);
         if (!current || current.id !== runId) throw new Error("RUN_MISMATCH");
-        const run = loadRun(db, runId);
+        const run = store.loadRun(runId);
         if (
           run.storyId !== story.manifest.id ||
           run.storyVersion !== story.manifest.version
         ) {
           throw new Error("STORY_MISMATCH");
         }
-        return await phoneResponse(db, story, installation, run);
+        return await phoneResponse(store, story, installation, run);
+      }
+      if (path === "/api/game/item") {
+        const { runId, itemId } = requestedItemParams(url);
+        const current = store.getCurrentRunMeta(installation);
+        if (!current || current.id !== runId) throw new Error("RUN_MISMATCH");
+        const run = store.loadRun(runId);
+        if (
+          run.storyId !== story.manifest.id ||
+          run.storyVersion !== story.manifest.version
+        ) {
+          throw new Error("STORY_MISMATCH");
+        }
+        return await itemDeviceResponse(store, story, installation, run, itemId);
       }
       if (path === "/api/game/restart") {
         const body = await jsonRequest(request, RestartRequestSchema);
         admitNewRun();
-        const run = await restartRun(db, installation, story, body);
-        return await gameResponse(db, story, installation, run, (path) =>
+        const run = await store.restartRun(installation, story, body);
+        return await gameResponse(store, story, installation, run, (path) =>
           signAsset(run, path),
         );
       }
 
       const body = await turnRequest(request);
-      const current = db
-        .query<{ id: string }, [string]>(
-          "SELECT id FROM runs WHERE installation_id = ?",
-        )
-        .get(installation);
+      const current = store.getCurrentRunMeta(installation);
       if (!current || body.runId !== current.id) {
         throw new Error("RUN_MISMATCH");
       }
-      const run = loadRun(db, current.id);
+      const run = store.loadRun(current.id);
       let releaseTurn: (() => void) | undefined;
       const inFlightModelCalls: Promise<unknown>[] = [];
       const guardedModel: JsonModel = async <T>(
@@ -657,9 +684,9 @@ export function createHandler({
         await Promise.allSettled(inFlightModelCalls);
         releaseTurn?.();
       }
-      const committed = loadRun(db, run.id);
+      const committed = store.loadRun(run.id);
       return await gameResponse(
-        db,
+        store,
         story,
         installation,
         committed,
@@ -700,6 +727,7 @@ if (import.meta.main) {
       model: callJson,
       limits,
       metricsSink: writeTurnMetrics,
+      assetSigningSecret: process.env.ASSET_SIGNING_SECRET,
     }),
   });
 }

@@ -17,6 +17,7 @@ export interface RuleContext {
   currentLocation: LocationDefinition;
   confirmedLocationIds: Set<string>;
   presentCharacterIds: Set<string>;
+  inventoryEnabled?: boolean;
   inventoryItemIds: Set<string>;
   visibleItemIds: Set<string>;
   itemDefinitions: Map<string, ItemDefinition>;
@@ -59,12 +60,14 @@ export function validateAction(context: RuleContext, action: PlayerAction): Vali
         ? valid
         : invalid("TARGET_NOT_ACCESSIBLE");
     case "take": {
+      if (context.inventoryEnabled === false) return invalid("INVENTORY_UNAVAILABLE");
       if (!context.visibleItemIds.has(action.itemId)) return invalid("ITEM_NOT_VISIBLE");
       return context.itemDefinitions.get(action.itemId)?.actions.includes("take")
         ? valid
         : invalid("ITEM_NOT_TAKEABLE");
     }
     case "drop": {
+      if (context.inventoryEnabled === false) return invalid("INVENTORY_UNAVAILABLE");
       if (!context.inventoryItemIds.has(action.itemId)) {
         return invalid("ITEM_NOT_IN_INVENTORY");
       }
@@ -73,6 +76,7 @@ export function validateAction(context: RuleContext, action: PlayerAction): Vali
         : invalid("ITEM_NOT_DROPPABLE");
     }
     case "use": {
+      if (context.inventoryEnabled === false) return invalid("INVENTORY_UNAVAILABLE");
       if (!context.inventoryItemIds.has(action.itemId)) {
         return invalid("ITEM_NOT_IN_INVENTORY");
       }
@@ -110,6 +114,30 @@ export function validateAction(context: RuleContext, action: PlayerAction): Vali
       return context.phone.messageableCharacterIds.has(action.characterId)
         ? valid
         : invalid("CHARACTER_NOT_MESSAGEABLE");
+    case "item.search": {
+      if (!context.inventoryItemIds.has(action.itemId)) {
+        return invalid("ITEM_NOT_IN_INVENTORY");
+      }
+      const item = context.itemDefinitions.get(action.itemId);
+      if (!item?.capabilities?.archive) return invalid("ITEM_ARCHIVE_UNAVAILABLE");
+      return action.query.trim().length > 0 ? valid : invalid("EMPTY_SEARCH_QUERY");
+    }
+    case "item.communicate": {
+      if (!context.inventoryItemIds.has(action.itemId)) {
+        return invalid("ITEM_NOT_IN_INVENTORY");
+      }
+      const item = context.itemDefinitions.get(action.itemId);
+      const communicator = item?.capabilities?.communicator;
+      if (!communicator) return invalid("ITEM_COMMUNICATOR_UNAVAILABLE");
+      const contact = communicator.contacts.find(({ id }) => id === action.characterId);
+      if (action.mode === "call") {
+        return contact?.callable ? valid : invalid("CHARACTER_NOT_CALLABLE");
+      }
+      if (!contact?.messageable) return invalid("CHARACTER_NOT_MESSAGEABLE");
+      return typeof action.text === "string" && action.text.trim().length > 0
+        ? valid
+        : invalid("EMPTY_MESSAGE_TEXT");
+    }
     default:
       return invalid("UNKNOWN_ACTION_TYPE");
   }
@@ -205,6 +233,40 @@ export function applyAction(context: RuleContext, action: PlayerAction): WorldEv
           text: action.text,
         },
       ];
+    case "item.search":
+      return [
+        {
+          id,
+          type: "item.device_used",
+          actorId: "player",
+          itemId: action.itemId,
+          action: "search",
+          target: action.query,
+        },
+      ];
+    case "item.communicate":
+      return action.mode === "call"
+        ? [
+            {
+              id,
+              type: "item.device_used",
+              actorId: "player",
+              itemId: action.itemId,
+              action: "call",
+              target: action.characterId,
+            },
+          ]
+        : [
+            {
+              id,
+              type: "item.device_used",
+              actorId: "player",
+              itemId: action.itemId,
+              action: "message",
+              target: action.characterId,
+              text: action.text ?? "",
+            },
+          ];
   }
 }
 

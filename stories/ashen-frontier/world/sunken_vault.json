@@ -1,0 +1,9 @@
+{
+  "id": "sunken_vault",
+  "name": "沉湖地窖",
+  "description": "沿着湿滑石阶深入灰湖水线之下，穹顶石壁竟干爽如初。正中石台竖着半块焦黑星碑，周围散落着十年前边陲封印仪式的残卷与青铜锁链。",
+  "image": "assets/sunken-vault.svg",
+  "exits": ["harbor"],
+  "visibleCharacterIds": ["su_wan", "smith_zhou", "lu_yuan", "hermit_mo"],
+  "itemIds": []
+}

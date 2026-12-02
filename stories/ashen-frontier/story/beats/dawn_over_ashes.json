@@ -1,0 +1,26 @@
+{
+  "id": "dawn_over_ashes",
+  "image": "assets/sunken-vault.svg",
+  "conditions": [
+    {
+      "type": "location",
+      "characterId": "player",
+      "locationId": "sunken_vault"
+    },
+    {
+      "type": "flag",
+      "id": "seal_restored",
+      "equals": true
+    }
+  ],
+  "effects": [
+    {
+      "type": "reach_ending",
+      "endingId": "dawn_over_ashes"
+    }
+  ],
+  "narrative": [
+    "星辉沿着地窖石壁蔓延至灰湖水面，远方旧钟楼发出最后一声清越长鸣后归于沉寂。",
+    "盘踞边陲十年的冷雾缓缓散去，灰烬边陲迎来了久违的微明晨光。"
+  ]
+}

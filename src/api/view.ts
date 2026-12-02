@@ -2,55 +2,42 @@ import type { Database } from "bun:sqlite";
 
 import type {
   GameView,
+  ItemDeviceView,
   PhoneView,
   RunSnapshot,
-  TurnResult,
 } from "../contracts";
 import { conditionsMatch } from "../core/rules";
-import { loadCommittedRequest, loadCommittedTurns } from "../store/runs";
+import { createSqliteStore } from "../store/sqlite-store";
+import type { GameStore } from "../store/store";
 import type { StoryRepository } from "../story/repository";
 
 function compareIds(left: { id: string }, right: { id: string }): number {
   return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
 }
 
-function latestTurnResult(
-  db: Database,
-  run: RunSnapshot,
-): TurnResult | undefined {
-  if (run.turn === 0) return undefined;
-  const row = db
-    .query<{ request_id: string }, [string]>(
-      "SELECT request_id FROM turn_requests WHERE run_id = ? ORDER BY rowid DESC LIMIT 1",
-    )
-    .get(run.id);
-  if (!row) throw new Error("TURN_RESULT_NOT_FOUND");
-  const result = loadCommittedRequest(db, run.id, row.request_id);
-  if (!result || result.turn !== run.turn) throw new Error("INVALID_TURN_RESULT");
-  return result;
+function resolveStore(input: { db?: Database; store?: GameStore }): GameStore {
+  if (input.store) return input.store;
+  if (input.db) return createSqliteStore(input.db);
+  throw new Error("STORE_REQUIRED");
 }
 
 export async function toGameView({
   db,
+  store: providedStore,
   story,
   run,
   assetUrl,
 }: {
-  db: Database;
+  db?: Database;
+  store?: GameStore;
   story: StoryRepository;
   run: RunSnapshot;
   assetUrl: (path: string) => string;
 }): Promise<GameView> {
-  const latest = latestTurnResult(db, run);
+  const store = resolveStore({ db, store: providedStore });
+  const latest = store.loadLatestTurnResult(run.id, run.turn);
   const location = await story.loadLocation(run.currentLocationId);
-  const confirmed = new Set(
-    db
-      .query<{ discovery_id: string }, [string]>(
-        "SELECT discovery_id FROM discoveries WHERE run_id = ? AND kind = 'location'",
-      )
-      .all(run.id)
-      .map(({ discovery_id }) => discovery_id),
-  );
+  const confirmed = store.loadDiscoveries(run.id, "location");
   const presentIds = Object.entries(run.characterLocations)
     .filter(
       ([id, locationId]) =>
@@ -92,6 +79,7 @@ export async function toGameView({
       ? []
       : await story.loadItems();
   const itemById = new Map(definitions.map((item) => [item.id, item]));
+  const inventoryEnabled = story.manifest.capabilities.inventory;
   const visibleItems = visibleIds.flatMap((id) => {
     const item = itemById.get(id);
     return item
@@ -99,8 +87,10 @@ export async function toGameView({
           {
             id,
             name: item.name,
-            actions: (["inspect", "take"] as const).filter((action) =>
-              item.actions.includes(action),
+            actions: (["inspect", "take"] as const).filter(
+              (action) =>
+                item.actions.includes(action) &&
+                (inventoryEnabled || action !== "take"),
             ),
           },
         ]
@@ -139,6 +129,17 @@ export async function toGameView({
           useTargets === undefined ||
           useTargets.length > 0),
     );
+    const deviceCapabilities =
+      item.capabilities?.communicator || item.capabilities?.archive
+        ? {
+            ...(item.capabilities.communicator
+              ? { communicator: item.capabilities.communicator.label ?? item.name }
+              : {}),
+            ...(item.capabilities.archive
+              ? { archive: item.capabilities.archive.label ?? item.name }
+              : {}),
+          }
+        : undefined;
     return {
       id: item.id,
       name: item.name,
@@ -146,6 +147,7 @@ export async function toGameView({
       ...(actions.includes("use") && useTargets !== undefined
         ? { useTargets }
         : {}),
+      ...(deviceCapabilities ? { deviceCapabilities } : {}),
     };
   });
 
@@ -173,6 +175,17 @@ export async function toGameView({
       ? [{ image: assetUrl(event.image), alt: event.summary }]
       : [],
   );
+  const recentHistory =
+    run.turn > 0
+      ? store
+          .loadCommittedTurns(run.id)
+          .filter((entry) => entry.narrative.length > 0)
+          .slice(-10)
+          .map((entry) => ({
+            turn: entry.turn,
+            narrative: entry.narrative,
+          }))
+      : [];
   return {
     runId: run.id,
     story: {
@@ -194,7 +207,8 @@ export async function toGameView({
       .sort(compareIds),
     presentCharacters,
     visibleItems,
-    inventory,
+    ...(inventoryEnabled ? {} : { inventoryEnabled: false }),
+    inventory: inventoryEnabled ? inventory : [],
     confirmedMap: {
       nodes,
       edges,
@@ -204,33 +218,142 @@ export async function toGameView({
         : {}),
     },
     ...(storyImages && storyImages.length > 0 ? { storyImages } : {}),
-    ...(story.manifest.capabilities.phone.enabled ? { phone: true as const } : {}),
+    ...(story.manifest.capabilities.phone?.enabled ? { phone: true as const } : {}),
     ...(ending ? { ending: { id: ending.id, title: ending.title } } : {}),
     narrative: latest?.narrative ?? [],
+    ...(recentHistory.length > 0 ? { recentHistory } : {}),
+  };
+}
+
+export async function toItemDeviceView({
+  db,
+  store: providedStore,
+  story,
+  run,
+  itemId,
+}: {
+  db?: Database;
+  store?: GameStore;
+  story: StoryRepository;
+  run: RunSnapshot;
+  itemId: string;
+}): Promise<ItemDeviceView> {
+  const store = resolveStore({ db, store: providedStore });
+  const holder = run.itemHolders[itemId];
+  if (!holder || holder.type !== "player") {
+    throw new Error("ITEM_NOT_IN_INVENTORY");
+  }
+  const items = await story.loadItems();
+  const item = items.find(({ id }) => id === itemId);
+  if (!item) throw new Error("ITEM_NOT_IN_INVENTORY");
+  const capabilities = item.capabilities;
+  if (!capabilities?.communicator && !capabilities?.archive) {
+    throw new Error("ITEM_COMMUNICATOR_UNAVAILABLE");
+  }
+
+  let communicator: ItemDeviceView["communicator"];
+  if (capabilities.communicator) {
+    const comm = capabilities.communicator;
+    const history = comm.history
+      ? store.loadCommittedTurns(run.id).flatMap((result) =>
+          result.events.flatMap((event, eventIndex) => {
+            if (
+              event.type !== "item.device_used" ||
+              event.itemId !== itemId ||
+              event.action === "search" ||
+              !comm.contacts.some(({ id }) => id === event.target)
+            ) {
+              return [];
+            }
+            const nextActionIndex = result.events.findIndex(
+              (candidate, candidateIndex) =>
+                candidateIndex > eventIndex &&
+                candidate.type === "item.device_used",
+            );
+            const reply = result.events.find(
+              (candidate, candidateIndex) =>
+                candidateIndex > eventIndex &&
+                (nextActionIndex === -1 || candidateIndex < nextActionIndex) &&
+                candidate.type === "character.spoke" &&
+                candidate.actorId === event.target &&
+                candidate.channel === `phone.${event.action}`,
+            );
+            return [
+              {
+                turn: result.turn,
+                contactId: event.target,
+                action: event.action,
+                ...(event.action === "message" ? { text: event.text } : {}),
+                ...(reply?.type === "character.spoke"
+                  ? { reply: reply.text }
+                  : {}),
+              },
+            ];
+          }),
+        )
+      : undefined;
+    communicator = {
+      label: comm.label ?? item.name,
+      contacts: comm.contacts
+        .map(({ id, name, callable, messageable, callLabel, messageLabel }) => ({
+          id,
+          name,
+          actions: [
+            ...(callable ? (["call"] as const) : []),
+            ...(messageable ? (["message"] as const) : []),
+          ],
+          ...(callLabel ? { callLabel } : {}),
+          ...(messageLabel ? { messageLabel } : {}),
+        }))
+        .sort(compareIds),
+      ...(history ? { history } : {}),
+    };
+  }
+
+  let archive: ItemDeviceView["archive"];
+  if (capabilities.archive) {
+    const discoveredIds = store.loadDiscoveries(run.id, "page");
+    const discoveredPages = await Promise.all(
+      capabilities.archive.pages
+        .filter(({ id }) => discoveredIds.has(id))
+        .sort(compareIds)
+        .map(async ({ id, title, snippet }) => {
+          const page = await story.loadItemArchivePage(itemId, id);
+          return { id, title, snippet, body: page.body };
+        }),
+    );
+    archive = {
+      label: capabilities.archive.label ?? item.name,
+      discoveredPages,
+    };
+  }
+
+  return {
+    runId: run.id,
+    itemId: item.id,
+    name: item.name,
+    ...(communicator ? { communicator } : {}),
+    ...(archive ? { archive } : {}),
   };
 }
 
 export async function toPhoneView({
   db,
+  store: providedStore,
   story,
   run,
 }: {
-  db: Database;
+  db?: Database;
+  store?: GameStore;
   story: StoryRepository;
   run: RunSnapshot;
 }): Promise<PhoneView> {
-  if (!story.manifest.capabilities.phone.enabled) {
+  const store = resolveStore({ db, store: providedStore });
+  if (!story.manifest.capabilities.phone?.enabled) {
     throw new Error("PHONE_UNAVAILABLE");
   }
   const index = await story.loadPhoneIndex();
-  const discoveredIds = new Set(
-    db
-      .query<{ discovery_id: string }, [string]>(
-        "SELECT discovery_id FROM discoveries WHERE run_id = ? AND kind = 'page'",
-      )
-      .all(run.id)
-      .map(({ discovery_id }) => discovery_id),
-  );
+  const discoveredIds = store.loadDiscoveries(run.id, "page");
   const discoveredPages = await Promise.all(
     index.pages
       .filter(({ id }) => discoveredIds.has(id))
@@ -242,7 +365,7 @@ export async function toPhoneView({
   );
   // ponytail: scans committed turns on demand; add an indexed history table only when long campaigns measure a problem.
   const history = index.history
-    ? loadCommittedTurns(db, run.id).flatMap((result) =>
+    ? store.loadCommittedTurns(run.id).flatMap((result) =>
         result.events.flatMap((event, eventIndex) => {
           if (
             event.type !== "phone.used" ||

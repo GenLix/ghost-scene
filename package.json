@@ -4,11 +4,15 @@
   "private": true,
   "scripts": {
     "dev": "bun --watch src/server.ts",
+    "play:adventure": "bun scripts/demo-adventure.ts",
     "build": "bun build src/server.ts --outdir dist/server --target bun && bunx vite build --config web/vite.config.ts",
     "test": "bun test --path-ignore-patterns='tests/e2e/**'",
     "story:check": "bun scripts/check-story.ts stories/fixture",
+    "story:check:adventure": "bun scripts/check-story.ts stories/ashen-frontier",
     "story:check:release": "bun scripts/check-story.ts",
     "smoke:model": "bun scripts/smoke-model.ts",
+    "observe:adventure": "bun scripts/observe-playthrough.ts",
+    "observe:adventure:offline": "bun scripts/observe-playthrough.ts --offline",
     "check": "./scripts/check.sh"
   },
   "devDependencies": {

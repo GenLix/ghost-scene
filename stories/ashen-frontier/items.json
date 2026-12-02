@@ -1,0 +1,201 @@
+[
+  {
+    "id": "frontier_chronicle",
+    "name": "边陲志残卷",
+    "description": "一本边角焦黄的手抄地方志，记述了灰烬边陲的钟楼、黑河与灰湖旧事。",
+    "initialHolder": {
+      "type": "player",
+      "id": "player"
+    },
+    "actions": ["inspect"],
+    "useOutcomes": [],
+    "capabilities": {
+      "archive": {
+        "label": "翻阅边陲志",
+        "pages": [
+          {
+            "id": "bell_chronicle",
+            "file": "archives/bell_chronicle.json",
+            "title": "星纹巨钟考",
+            "snippet": "记载北门旧钟楼与荒野星坛共鸣的旧闻。",
+            "keywords": ["钟楼", "钟声", "星坛", "星印"],
+            "conditions": []
+          },
+          {
+            "id": "black_river_note",
+            "file": "archives/black_river_note.json",
+            "title": "黑河水磨坊记",
+            "snippet": "关于断雾石桥北岸旧水磨坊的零星记载。",
+            "keywords": ["黑河", "石桥", "磨坊", "钥匙"],
+            "conditions": []
+          },
+          {
+            "id": "sunken_vault_lore",
+            "file": "archives/sunken_vault_lore.json",
+            "title": "灰湖沉窖封记",
+            "snippet": "十年前封锁灰湖码头水下暗门的残缺记录。",
+            "keywords": ["灰湖", "码头", "地窖", "封印"],
+            "conditions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "brass_chime",
+    "name": "传音铜铃",
+    "description": "铁匠老周按古法铸造的青铜小铃，摇响后可借风传音，与边陲熟人遥相联络。",
+    "initialHolder": {
+      "type": "location",
+      "id": "market"
+    },
+    "actions": ["inspect", "take", "drop"],
+    "useOutcomes": [],
+    "capabilities": {
+      "communicator": {
+        "label": "传音铜铃",
+        "history": true,
+        "contacts": [
+          {
+            "id": "su_wan",
+            "name": "苏晚",
+            "callable": true,
+            "messageable": true,
+            "callLabel": "摇铃传音给苏晚",
+            "messageLabel": "刻符传讯给苏晚"
+          },
+          {
+            "id": "lu_yuan",
+            "name": "陆远",
+            "callable": true,
+            "messageable": true,
+            "callLabel": "摇铃传音给陆远",
+            "messageLabel": "刻符传讯给陆远"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "frontier_map",
+    "name": "羊皮舆图",
+    "description": "绘有灰烬边陲全境山川、桥梁、酒馆、林地与灰湖码头的泛黄羊皮手绘图。随身携带后可在地图面板展开完整舆图。",
+    "initialHolder": {
+      "type": "location",
+      "id": "market"
+    },
+    "actions": ["inspect", "take", "drop"],
+    "useOutcomes": []
+  },
+  {
+    "id": "ember_lantern",
+    "name": "余烬提灯",
+    "description": "提灯里燃着一团经久不熄的暗红炭火，能驱散荒野林间刺骨的迷雾。",
+    "initialHolder": {
+      "type": "location",
+      "id": "tavern"
+    },
+    "actions": ["inspect", "take", "drop", "use"],
+    "useTargets": ["whisper_woods"],
+    "useOutcomes": [
+      {
+        "targetId": "whisper_woods",
+        "conditions": [
+          {
+            "type": "flag",
+            "id": "altar_path_open",
+            "equals": false
+          }
+        ],
+        "effects": [
+          {
+            "type": "set_flag",
+            "id": "altar_path_open",
+            "value": true
+          },
+          {
+            "type": "reveal_location",
+            "locationId": "altar"
+          }
+        ],
+        "narrative": [
+          "你高举余烬提灯，暖红火光逼退了低语林地深处的浓雾，一条通往荒野星坛的青石古径显露出来。"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "iron_key",
+    "name": "生锈铁钥",
+    "description": "沉甸甸的粗铁旧钥匙，齿口刻着灰湖水纹，明显用于开启某扇厚重暗门。",
+    "initialHolder": {
+      "type": "location",
+      "id": "mill"
+    },
+    "actions": ["inspect", "take", "drop", "use"],
+    "useTargets": ["harbor"],
+    "useOutcomes": [
+      {
+        "targetId": "harbor",
+        "conditions": [
+          {
+            "type": "flag",
+            "id": "vault_unlocked",
+            "equals": false
+          }
+        ],
+        "effects": [
+          {
+            "type": "set_flag",
+            "id": "vault_unlocked",
+            "value": true
+          },
+          {
+            "type": "reveal_location",
+            "locationId": "sunken_vault"
+          },
+          {
+            "type": "advance_phase",
+            "phaseId": "descent"
+          }
+        ],
+        "narrative": [
+          "生锈铁钥在锁孔中发出沉闷的咔哒声，灰湖堤岸的石壁缓缓错开，露出通往沉湖地窖的潮湿阶梯。"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "star_seal",
+    "name": "星辉印章",
+    "description": "一面冰凉的八角青石印章，背刻星轨，与沉湖地窖中的星碑凹槽严丝合缝。",
+    "initialHolder": {
+      "type": "location",
+      "id": "altar"
+    },
+    "actions": ["inspect", "take", "drop", "use"],
+    "useTargets": ["sunken_vault"],
+    "useOutcomes": [
+      {
+        "targetId": "sunken_vault",
+        "conditions": [
+          {
+            "type": "flag",
+            "id": "seal_restored",
+            "equals": false
+          }
+        ],
+        "effects": [
+          {
+            "type": "set_flag",
+            "id": "seal_restored",
+            "value": true
+          }
+        ],
+        "narrative": [
+          "你将星辉印章按入焦黑星碑的凹槽，柔和银光沿石纹奔涌，整座地窖的低鸣刹那平息。"
+        ]
+      }
+    ]
+  }
+]

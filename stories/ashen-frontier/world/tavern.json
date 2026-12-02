@@ -1,0 +1,8 @@
+{
+  "id": "tavern",
+  "name": "琥珀酒馆",
+  "description": "木梁熏得发黑的边陲酒馆，壁炉里炭火哔剥作响。吧台一角挂着一盏散发微温的余烬提灯，老板娘苏晚正擦拭玻璃杯，不动声色地打量着推门而入的旅人。",
+  "exits": ["crossroads", "market"],
+  "visibleCharacterIds": ["su_wan", "smith_zhou", "lu_yuan", "hermit_mo"],
+  "itemIds": ["ember_lantern"]
+}
