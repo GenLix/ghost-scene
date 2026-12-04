@@ -3,22 +3,50 @@
     {
       "id": "su_wan",
       "file": "characters/su_wan.json",
-      "initialLocationId": "tavern"
+      "initialLocationId": "tavern",
+      "mode": "ai",
+      "schedule": [
+        { "period": "晨", "locationId": "tavern", "activity": "开炉温酒、清点昨晚留下的风声" },
+        { "period": "午", "locationId": "market", "activity": "在旧石集市采买干粮与松木炭" },
+        { "period": "暮", "locationId": "tavern", "activity": "点亮吧台琥珀灯迎候归客" },
+        { "period": "夜", "locationId": "tavern", "activity": "守炉记账、倾听远处钟声" }
+      ]
     },
     {
       "id": "smith_zhou",
       "file": "characters/smith_zhou.json",
-      "initialLocationId": "market"
+      "initialLocationId": "market",
+      "mode": "ai",
+      "schedule": [
+        { "period": "晨", "locationId": "market", "activity": "起火打铁、修补农具与铁锁" },
+        { "period": "午", "locationId": "market", "activity": "擦拭铁砧、抽旱烟守铺" },
+        { "period": "暮", "locationId": "tavern", "activity": "收工后去琥珀酒馆喝两杯温酒" },
+        { "period": "夜", "locationId": "market", "activity": "封炉熄炭、看守铁铺" }
+      ]
     },
     {
       "id": "lu_yuan",
       "file": "characters/lu_yuan.json",
-      "initialLocationId": "north_gate"
+      "initialLocationId": "north_gate",
+      "mode": "ai",
+      "schedule": [
+        { "period": "晨", "locationId": "north_gate", "activity": "点卯巡城、盘查过桥脚印" },
+        { "period": "午", "locationId": "north_gate", "activity": "整理哨岗值守日志" },
+        { "period": "暮", "locationId": "watchtower", "activity": "登上旧钟楼检查巨钟裂痕" },
+        { "period": "夜", "locationId": "north_gate", "activity": "持剑守卫北门、提防黑河异动" }
+      ]
     },
     {
       "id": "hermit_mo",
       "file": "characters/hermit_mo.json",
-      "initialLocationId": "altar"
+      "initialLocationId": "altar",
+      "mode": "ai"
+    },
+    {
+      "id": "merchant_chen",
+      "file": "characters/merchant_chen.json",
+      "initialLocationId": "market",
+      "mode": "scripted"
     }
   ]
 }

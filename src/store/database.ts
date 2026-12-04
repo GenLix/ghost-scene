@@ -84,6 +84,8 @@ CREATE TABLE IF NOT EXISTS entity_ledger (
   character_id TEXT NOT NULL,
   entity_id TEXT NOT NULL,
   stance TEXT NOT NULL DEFAULT 'neutral',
+  trust INTEGER NOT NULL DEFAULT 0 CHECK (trust >= -10 AND trust <= 10),
+  suspicion INTEGER NOT NULL DEFAULT 0 CHECK (suspicion >= 0 AND suspicion <= 10),
   known_facts_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(known_facts_json)),
   updated_turn INTEGER NOT NULL CHECK (updated_turn >= 0),
   PRIMARY KEY (run_id, character_id, entity_id)
@@ -188,6 +190,18 @@ export function openDatabase(path: string): Database {
     if (!engineColumns.has("director_notes")) {
       db.exec(
         "ALTER TABLE run_engine_state ADD COLUMN director_notes TEXT NOT NULL DEFAULT ''",
+      );
+    }
+
+    const ledgerColumns = columnNames(db, "entity_ledger");
+    if (!ledgerColumns.has("trust")) {
+      db.exec(
+        "ALTER TABLE entity_ledger ADD COLUMN trust INTEGER NOT NULL DEFAULT 0 CHECK (trust >= -10 AND trust <= 10)",
+      );
+    }
+    if (!ledgerColumns.has("suspicion")) {
+      db.exec(
+        "ALTER TABLE entity_ledger ADD COLUMN suspicion INTEGER NOT NULL DEFAULT 0 CHECK (suspicion >= 0 AND suspicion <= 10)",
       );
     }
 

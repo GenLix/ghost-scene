@@ -4,105 +4,110 @@
 
 > **Author the canon. Let AI inhabit it.**
 
-An AI-native interactive fiction engine for autonomous NPCs, private memory, and director-guided stories.
+A **pure single-player** AI-native interactive RPG narrative engine featuring isolated NPC memory, functional vs. AI-driven characters, deterministic world rules, and a cadence-controlled hybrid AI Director.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-![Status](https://img.shields.io/badge/status-early_alpha-8b5cf6)
+![Status](https://img.shields.io/badge/status-v3_alpha-8b5cf6)
 
-![Ghost Scene running the Mist Village fixture](docs/assets/ghost-scene-ui.png)
+![Ghost Scene UI](docs/assets/ghost-scene-ui.png)
 
-Ghost Scene is a server-authoritative Bun/TypeScript framework: authors own the canonical facts, while AI inhabits bounded NPC and Director roles.
+## Positioning & Architecture Philosophy
 
-## Why Ghost Scene?
+- **Pure Single-Player Only**: Ghost Scene is deliberately built for single-player narrative games — no multiplayer sync or multi-tenant server complexity.
+- **Embeddable or Standalone Backend Service**: Designed to run either as a local/standalone backend service or embedded inside another game engine/platform.
+- **Language-Agnostic Protocol Core**: The reference runtime is implemented in Bun + TypeScript + SQLite, while the core architecture centers on **declarative JSON story packs** and a **strict HTTP + JSON turn protocol**. Once the narrative loop is proven, the runtime can be ported or embedded in any host language.
 
-- **Private NPC memory:** each NPC receives only its own profile, state, perceptions, and memories. Characters do not share an all-knowing conversation history.
-- **Bounded AI Director:** the Director chooses among authored possibilities, but cannot invent legal events or rewrite world rules.
-- **Authoritative atomic turns:** the server validates structured actions and model output, then commits an entire turn or rolls it back.
-- **Declarative story packs:** authors define the world, characters, items, beats, events, recovery routes, and endings in replaceable, lazily loaded content packs.
+## Core Capabilities (V3)
+
+- **Zero-AI Deterministic Exploration**: Moving, inspecting, taking/dropping items, using scene-fixed mechanisms, and searching in-game archives execute deterministically with **0 LLM calls**, while co-located AI NPCs record silent `witnessed` memories.
+- **Functional (`scripted`) vs. AI-Driven (`ai`) NPCs**: Merchants, shopkeepers, and utility NPCs run deterministic keyword/condition scripts (including `transfer_item` shop transactions) with **zero LLM calls and zero SQLite memory overhead**.
+- **Public Impression vs. Private Secrets**: Characters separate `publicDescription` (visible on `inspect`) from `profile` and `secrets` (strictly private to that NPC's own context).
+- **4-Tier Memory + L0 Pinned Protection + Reflection Consolidation**:
+  - **L0 Pinned Anchors**: Core canonical/pinned memories (`pinned = 1`) survive 200+ turns and are never evicted by archival compaction.
+  - **L1 Working Memory** + **L2 CJK/Latin FTS5 Episodic Recall** + **L3 Entity Ledger (Trust/Suspicion) & Reflection Digests** keep prompt size bounded across 200+ turns.
+- **Anti-Hallucination & Spatial Reality Guardrails**:
+  - Explicit `interactionChannel: "local" | "remote"` & `playerInSameLocation` ground truth prevents spatial illusions during remote communication (never leaking player location).
+  - Strict distinction between **scene-fixed objects** (`placement: "scene"`, usable directly in the scene, non-takeable) and **portable hand items** (`placement: "portable"`, usable in player inventory).
+  - Conversation-turn NPC anchoring (`allowedActions: [{ type: "wait" }]`) prevents NPCs from walking away mid-conversation.
+  - Finite retry handling for transient HTTP errors, schema repair, and `MODEL_TIMEOUT`.
+- **Hybrid Cadence Director & Living World**:
+  - Passive-exploration zero-interrupt guarantee (`awakenCharacterIds` locked to `maxItems: 0` during pure exploration).
+  - Structured progress awareness (`remainingBeats`, `endings`, `stagnationCount`, `timeOfDay`).
+  - Deterministic `timeCycle` schedules (`schedule.relocated`, 0 LLM cost) and controlled non-secret co-located gossip diffusion.
+- **Generic Item Capabilities**: Phones are no longer privileged framework features — any item can declare `communicator` (chimes, radios, phones) or `archive` (chronicles, notebooks, offline browsers) capabilities.
 
 ## Quick Start
 
-Requires [Bun](https://bun.sh/) and a compatible Chat Completions endpoint.
+Requires [Bun](https://bun.sh/) and an OpenAI-compatible Chat Completions endpoint (for real LLM play; offline tests & observer require no API key).
 
 ```bash
 bun install
 bunx playwright install chromium
 cp .env.example .env
-# Set LLM_BASE_URL, LLM_API_KEY, and LLM_MODEL.
+# Set LLM_BASE_URL, LLM_API_KEY, LLM_MODEL (and optional LLM_MAX_RETRIES=1)
+
+# Play the 12-zone text adventure demo ("Ashen Frontier" / 《灰烬边陲》)
+bun run play:adventure
+
+# Or run the default fixture server on http://localhost:8787
 bun run dev
 ```
 
-The development server listens on `http://localhost:8787` by default.
+## 200+ Turn Long-Horizon Observation Harness
+
+Run the non-asserting 200+ turn diagnostic playthrough against 《灰烬边陲》 (`stories/ashen-frontier`) to inspect L0 memory retention, reflection compaction, anti-hallucination probes, scripted merchant zero-memory checks, deterministic schedules, and ending convergence:
+
+```bash
+# Offline scripted model (0 API cost, ~0.3s)
+bun run observe:adventure:offline
+
+# Real LLM configured in .env
+bun run observe:adventure
+```
+
+Reports are written to `data/observations/latest.md` (human-readable) and `data/observations/latest.jsonl` (structured trace).
 
 ## How It Works
 
 ```mermaid
 flowchart LR
-  UI[Browser Client] --> Engine[Game Engine]
-  Engine --> Rules[World Rules]
+  Client[Host Game / Web UI] --> Engine[Authoritative Single-Player Engine]
+  Engine --> Rules[Deterministic World Rules & Schedules]
+  Engine --> Store[SQLite + FTS5 GameStore]
   Engine --> Harness[Runtime Harness]
-  Harness --> Director[AI Director]
-  Harness --> NPCs[Isolated NPC Contexts]
-  Engine --> Pack[Declarative Story Pack]
+  Harness --> Director[Cadence Hybrid AI Director]
+  Harness --> AI_NPC[Isolated AI NPCs]
+  Engine --> Scripted_NPC[Zero-Cost Scripted NPCs]
+  Engine --> Pack[Declarative JSON Story Pack]
 ```
 
-The browser renders only the visible state and legal actions projected by the server. The game engine owns rules, persistence, and atomic turns; its Runtime Harness performs bounded AI calls and private retrieval. Story packs remain the authority for canonical content. The development Harness under `scripts/` checks architecture and release boundaries and is not part of the production Runtime Harness.
+Production Runtime Harness code lives exclusively in `src/runtime-harness/`. Development Harness checks and observation scripts live in `scripts/` and are never imported by production code.
 
 ## Story Packs
 
-Each replaceable pack follows the same declarative shape:
-
 ```text
-stories/my-story/
-├── manifest.json
-├── world/
-├── characters/
-├── items.json
-├── story/
-├── phone/        # optional
-└── assets/
+stories/ashen-frontier/
+├── manifest.json          # protagonist, timeCycle, directorCadence, initialItemHolders
+├── world/                 # map index & lazy location chunks
+├── characters/            # AI & scripted NPCs (publicDescription, profile, secrets, schedule)
+├── items.json             # scene-fixed & portable items + communicator/archive capabilities
+├── archives/              # lazy read-only lore pages
+├── story/                 # beats, events, endings
+└── assets/                # allowlisted visual assets
 ```
 
-Indexes and the current turn determine which story chunks are loaded. Before releasing a replacement pack, validate its schema and fixed solution replays:
+Validate any story pack before release:
 
 ```bash
+bun run story:check:adventure
 STORY_ROOT=stories/my-story bun run story:check:release
 ```
 
-## Player Experience
-
-- Explore a server-projected map and move only through confirmed adjacent locations.
-- Inspect, take, drop, and use visible items through authored legal actions.
-- Talk locally or by phone when the story enables those channels.
-- Search an optional fixed, read-only in-game browser; it never accesses the real internet.
-- Keep map deductions and a persistent notebook in local browser storage. Notes do not enter authoritative story state and survive a game restart.
-
-## Safety and Memory Isolation
-
-- **Prompt injection:** player text stays opaque data. It cannot directly become an instruction to the engine, NPCs, or Director.
-- **Private memory:** each NPC call receives only that character's bounded context; private memories are owner-scoped in SQLite.
-- **Model output:** strict structured responses are schema-validated and checked against authored candidates before they can affect the world. Invalid output fails the turn without a partial commit.
-- **Persistence:** authoritative run state and memories live in SQLite. Browser notes are deliberately local and never enter the server's story state.
-- **Deployment:** anonymous installation IDs are not authentication. Public hosting requires an external identity, rate-limiting, and cost-control gateway.
-
 ## Verification
 
-`./scripts/check.sh` is the sole full project gate. It checks the development Harness, TypeScript, story validation, server and client builds, unit tests, browser tests, and whitespace.
+`./scripts/check.sh` is the full verification gate (import boundary harness, TypeScript, story validation, server & client builds, Bun unit/integration tests, Playwright E2E tests, and whitespace check).
 
-Fresh full-gate result: **321 Bun tests + 32 Playwright tests = 353 automated tests**. The default suite uses scripted fake models and makes no paid calls.
-
-## Current Scope
-
-Ghost Scene is an **Early Alpha framework**, not a production-ready hosted service or a completed commercial horror game. The included **Mist Village** story is a compact end-to-end validation fixture.
-
-- Real NPC and Director responses require a compatible Chat Completions endpoint and may incur provider cost; the default tests use scripted fake models and make no paid calls.
-- The server currently runs as one Bun process backed by SQLite.
-- Anonymous installation IDs are not authentication, so public hosting needs an external identity and rate-limiting gateway.
-- Multiplayer, combat, real-time chases, Godot, real internet browsing, cloud sync, multiple save slots, and the AI authoring assistant are outside this release.
-
-## Contributing
-
-Issues and focused pull requests are welcome. Preserve the server-authoritative boundary, NPC memory isolation, authored story authority, and the distinction between the production Runtime Harness and the development Harness. Run `./scripts/check.sh` before submitting changes.
+Latest full-gate result: **352 Bun tests + 32 Playwright tests = 384 automated tests** (including the 210-turn offline stress playthrough). All default tests use deterministic fake models and make zero paid API calls.
 
 ## License
 

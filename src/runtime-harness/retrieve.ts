@@ -257,11 +257,19 @@ async function retrieveWorldSliceWithoutTrace(
   const location = await input.story.loadLocation(run.currentLocationId);
   if (location.id !== run.currentLocationId) throw new Error("LOCATION_STORY_MISMATCH");
 
+  const scriptedIds = new Set(
+    input.story.characterIndex.characters
+      .filter((entry) => entry.mode === "scripted")
+      .map(({ id }) => id),
+  );
   const affectedIds = new Set<string>();
-  if (explicitCharacterId !== undefined) affectedIds.add(explicitCharacterId);
+  if (explicitCharacterId !== undefined && !scriptedIds.has(explicitCharacterId)) {
+    affectedIds.add(explicitCharacterId);
+  }
   for (const id of location.visibleCharacterIds) {
     requireKnownCharacter(id);
     if (
+      !scriptedIds.has(id) &&
       actionIsLocallyPerceptible(input.action) &&
       run.characterLocations[id] === run.currentLocationId
     ) {
@@ -270,7 +278,9 @@ async function retrieveWorldSliceWithoutTrace(
   }
   for (const event of candidateEvents) {
     if (event.forced) {
-      for (const actorId of event.actorIds) affectedIds.add(actorId);
+      for (const actorId of event.actorIds) {
+        if (!scriptedIds.has(actorId)) affectedIds.add(actorId);
+      }
     }
   }
   const affectedCharacterIds = uniqueIds(affectedIds);

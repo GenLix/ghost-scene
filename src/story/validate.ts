@@ -552,6 +552,15 @@ function validateReferences(input: {
       `characters/index.json#characters/${index}/initialLocationId`,
       add,
     );
+    for (const [schedIndex, slot] of (entry.schedule ?? []).entries()) {
+      reference(
+        locationIds,
+        slot.locationId,
+        "UNKNOWN_LOCATION",
+        `characters/index.json#characters/${index}/schedule/${schedIndex}/locationId`,
+        add,
+      );
+    }
   }
   for (const { entry, value } of characters) {
     if (value.initialLocationId !== entry.initialLocationId) {
@@ -559,6 +568,43 @@ function validateReferences(input: {
         "CHARACTER_INDEX_MISMATCH",
         `${entry.file}#initialLocationId`,
         `character ${entry.id} initial location must match its index`,
+      );
+    }
+    if ((value.mode ?? "ai") !== (entry.mode ?? "ai")) {
+      add(
+        "CHARACTER_INDEX_MISMATCH",
+        `${entry.file}#mode`,
+        `character ${entry.id} mode must match its index`,
+      );
+    }
+    for (const [schedIndex, slot] of (value.schedule ?? []).entries()) {
+      reference(
+        locationIds,
+        slot.locationId,
+        "UNKNOWN_LOCATION",
+        `${entry.file}#schedule/${schedIndex}/locationId`,
+        add,
+      );
+    }
+    for (const [ruleIndex, rule] of (value.scripted?.rules ?? []).entries()) {
+      const rulePath = `${entry.file}#scripted/rules/${ruleIndex}`;
+      validateConditions(
+        rule.conditions,
+        rulePath,
+        locationIds,
+        characterIds,
+        itemIds,
+        add,
+      );
+      validateEffects(
+        rule.effects,
+        rulePath,
+        locationIds,
+        characterIds,
+        phaseIds,
+        endingIds,
+        itemIds,
+        add,
       );
     }
     reference(
@@ -633,6 +679,7 @@ function validateReferences(input: {
         characterIds,
         phaseIds,
         endingIds,
+        itemIds,
         add,
       );
     }
@@ -657,7 +704,7 @@ function validateReferences(input: {
   for (const { entry, value } of beats) {
     validateAsset(value.image, `${entry.file}#image`);
     validateConditions(value.conditions, entry.file, locationIds, characterIds, itemIds, add);
-    validateEffects(value.effects, entry.file, locationIds, characterIds, phaseIds, endingIds, add);
+    validateEffects(value.effects, entry.file, locationIds, characterIds, phaseIds, endingIds, itemIds, add);
     value.blockedActors.forEach((blocked, index) => {
       const path = `${entry.file}#blockedActors/${index}`;
       reference(characterIds, blocked.characterId, "UNKNOWN_CHARACTER", `${path}/characterId`, add);
@@ -743,7 +790,7 @@ function validateReferences(input: {
       reference(characterIds, id, "UNKNOWN_CHARACTER", `${entry.file}#actorIds/${index}`, add),
     );
     validateConditions(value.conditions, entry.file, locationIds, characterIds, itemIds, add);
-    validateEffects(value.effects, entry.file, locationIds, characterIds, phaseIds, endingIds, add);
+    validateEffects(value.effects, entry.file, locationIds, characterIds, phaseIds, endingIds, itemIds, add);
   }
 
   for (const [goalIndex, goal] of (storyIndex?.recoveryGoals ?? []).entries()) {
@@ -1179,6 +1226,8 @@ function validateConditions(
           "player-held items must use holder id player",
         );
       }
+    } else if (condition.type === "relationship") {
+      reference(characterIds, condition.characterId, "UNKNOWN_CHARACTER", conditionPath, add);
     }
   });
 }
@@ -1190,6 +1239,7 @@ function validateEffects(
   characterIds: Set<string>,
   phaseIds: Set<string>,
   endingIds: Set<string>,
+  itemIds: Set<string>,
   add: AddDiagnostic,
 ): void {
   effects.forEach((effect, index) => {
@@ -1197,6 +1247,19 @@ function validateEffects(
     if (effect.type === "move_character") {
       reference(characterIds, effect.characterId, "UNKNOWN_CHARACTER", effectPath, add);
       reference(locationIds, effect.locationId, "UNKNOWN_LOCATION", effectPath, add);
+    } else if (effect.type === "transfer_item") {
+      reference(itemIds, effect.itemId, "UNKNOWN_ITEM", effectPath, add);
+      if (effect.to.type === "location") {
+        reference(locationIds, effect.to.id, "UNKNOWN_LOCATION", effectPath, add);
+      } else if (effect.to.type === "character") {
+        reference(characterIds, effect.to.id, "UNKNOWN_CHARACTER", effectPath, add);
+      } else if (effect.to.id !== "player") {
+        add(
+          "INVALID_ITEM_HOLDER",
+          effectPath,
+          "player-held items must use holder id player",
+        );
+      }
     } else if (effect.type === "reveal_location") {
       reference(locationIds, effect.locationId, "UNKNOWN_LOCATION", effectPath, add);
     } else if (effect.type === "advance_phase") {

@@ -1,0 +1,86 @@
+{
+  "id": "merchant_chen",
+  "name": "陈掌柜",
+  "mode": "scripted",
+  "publicDescription": "系着灰布围裙的杂货铺掌柜，柜台后整齐码放着驱雾灰膏、火石与行旅干粮，手里拨弄着一把磨得发亮的木算盘。",
+  "profile": "旧石集市功能型杂货铺掌柜，只按明码货单做买卖与补给交付。",
+  "goals": ["接待往来旅人并按货单交付行旅补给"],
+  "abilities": ["杂货买卖", "明码计价"],
+  "relationships": [
+    {
+      "characterId": "smith_zhou",
+      "description": "集市隔壁铁匠铺的老邻里。"
+    }
+  ],
+  "initialLocationId": "market",
+  "initialMemories": [],
+  "scripted": {
+    "greeting": "客官请看！本店备有【驱雾灰膏】和【边陲火石】，买哪样直接报货名就行，老少无欺。",
+    "fallbackReply": "小店只做行旅杂货生意，不打听江湖旧事。想看货单请说“价目”，要买请直接说“买驱雾灰膏”或“买火石”。",
+    "rules": [
+      {
+        "id": "list_goods",
+        "keywords": ["价目", "货单", "卖什么", "商店", "商品", "买什么"],
+        "conditions": [],
+        "reply": "今日货单：1. 驱雾灰膏（涂抹后可抵御低语林地寒气，说“买驱雾灰膏”取货）；2. 边陲火石（潮湿天气也能引火，说“买火石”取货）。",
+        "effects": []
+      },
+      {
+        "id": "buy_ash_salve",
+        "keywords": ["灰膏", "驱雾灰膏", "买药", "药膏"],
+        "conditions": [
+          {
+            "type": "item_holder",
+            "itemId": "ash_salve",
+            "holderType": "character",
+            "holderId": "merchant_chen"
+          }
+        ],
+        "reply": "好嘞！这罐驱雾灰膏封得严实，您收好，进林子或下湖岸都能挡一层湿冷。",
+        "effects": [
+          {
+            "type": "transfer_item",
+            "itemId": "ash_salve",
+            "to": { "type": "player", "id": "player" }
+          },
+          { "type": "set_flag", "id": "bought_ash_salve", "value": true }
+        ]
+      },
+      {
+        "id": "sold_out_ash_salve",
+        "keywords": ["灰膏", "驱雾灰膏", "买药", "药膏"],
+        "conditions": [{ "type": "flag", "id": "bought_ash_salve", "equals": true }],
+        "reply": "最后一罐驱雾灰膏刚才您已经收走了，下批新货得等商队过桥呢。",
+        "effects": []
+      },
+      {
+        "id": "buy_tinder_flint",
+        "keywords": ["火石", "边陲火石", "打火石"],
+        "conditions": [
+          {
+            "type": "item_holder",
+            "itemId": "tinder_flint",
+            "holderType": "character",
+            "holderId": "merchant_chen"
+          }
+        ],
+        "reply": "拿稳了客官，这块边陲火石耐潮耐风，夜里点灯最顺手！",
+        "effects": [
+          {
+            "type": "transfer_item",
+            "itemId": "tinder_flint",
+            "to": { "type": "player", "id": "player" }
+          },
+          { "type": "set_flag", "id": "bought_tinder_flint", "value": true }
+        ]
+      },
+      {
+        "id": "sold_out_tinder_flint",
+        "keywords": ["火石", "边陲火石", "打火石"],
+        "conditions": [{ "type": "flag", "id": "bought_tinder_flint", "equals": true }],
+        "reply": "火石刚刚已经全交给您啦，祝您一路顺风。",
+        "effects": []
+      }
+    ]
+  }
+}

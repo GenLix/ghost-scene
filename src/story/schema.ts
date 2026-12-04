@@ -29,6 +29,13 @@ export const ProtagonistSchema = z
   })
   .strict();
 
+export const HolderSchema = z
+  .object({
+    type: z.enum(["player", "location", "character"]),
+    id: StoryEntityId,
+  })
+  .strict();
+
 export const ConditionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("flag"), id: StoryEntityId, equals: z.boolean() }).strict(),
   z
@@ -46,6 +53,15 @@ export const ConditionSchema = z.discriminatedUnion("type", [
       holderId: StoryEntityId,
     })
     .strict(),
+  z
+    .object({
+      type: z.literal("relationship"),
+      characterId: StoryEntityId,
+      metric: z.enum(["trust", "suspicion"]),
+      min: z.number().int().min(-10).max(10).optional(),
+      max: z.number().int().min(-10).max(10).optional(),
+    })
+    .strict(),
 ]);
 
 export const EffectSchema = z.discriminatedUnion("type", [
@@ -55,6 +71,13 @@ export const EffectSchema = z.discriminatedUnion("type", [
       type: z.literal("move_character"),
       characterId: StoryEntityId,
       locationId: StoryEntityId,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("transfer_item"),
+      itemId: StoryEntityId,
+      to: HolderSchema,
     })
     .strict(),
   z.object({ type: z.literal("reveal_location"), locationId: StoryEntityId }).strict(),
@@ -80,6 +103,33 @@ const InitialMemorySchema = z
     importance: z.number().int().min(0).max(100),
     credibility: z.number().int().min(0).max(100),
     tags: z.array(NonEmptyString),
+    pinned: z.boolean().optional(),
+  })
+  .strict();
+
+export const CharacterScheduleEntrySchema = z
+  .object({
+    period: NonEmptyString,
+    locationId: StoryEntityId,
+    activity: NonEmptyString.optional(),
+  })
+  .strict();
+
+export const ScriptedRuleSchema = z
+  .object({
+    id: StoryEntityId,
+    keywords: z.array(NonEmptyString).default([]),
+    conditions: z.array(ConditionSchema).default([]),
+    reply: NonEmptyString,
+    effects: z.array(EffectSchema).default([]),
+  })
+  .strict();
+
+export const ScriptedNpcConfigSchema = z
+  .object({
+    greeting: NonEmptyString,
+    fallbackReply: NonEmptyString,
+    rules: z.array(ScriptedRuleSchema).default([]),
   })
   .strict();
 
@@ -87,13 +137,18 @@ export const CharacterSchema = z
   .object({
     id: StoryEntityId,
     name: NonEmptyString,
+    mode: z.enum(["ai", "scripted"]).optional(),
     image: NonEmptyString.optional(),
+    publicDescription: NonEmptyString.optional(),
     profile: NonEmptyString,
+    secrets: z.array(NonEmptyString).optional(),
     goals: z.array(NonEmptyString).min(1),
     abilities: z.array(NonEmptyString),
     relationships: z.array(RelationshipSchema),
     initialLocationId: StoryEntityId,
     initialMemories: z.array(InitialMemorySchema),
+    schedule: z.array(CharacterScheduleEntrySchema).optional(),
+    scripted: ScriptedNpcConfigSchema.optional(),
   })
   .strict();
 
@@ -108,6 +163,13 @@ export const DirectorCadenceSchema = z
     everyNActions: z.number().int().positive().optional(),
     onInteraction: z.boolean().default(false),
     onWait: z.boolean().default(false),
+  })
+  .strict();
+
+export const TimeCycleSchema = z
+  .object({
+    periods: z.array(NonEmptyString).min(1),
+    turnsPerPeriod: z.number().int().positive(),
   })
   .strict();
 
@@ -128,6 +190,7 @@ export const ManifestSchema = z
       })
       .strict(),
     directorCadence: DirectorCadenceSchema.optional(),
+    timeCycle: TimeCycleSchema.optional(),
     itemsFile: NonEmptyString,
     initialItemHolders: z
       .array(
@@ -145,13 +208,6 @@ export const ManifestSchema = z
       )
       .default([]),
     assets: z.array(NonEmptyString),
-  })
-  .strict();
-
-const HolderSchema = z
-  .object({
-    type: z.enum(["player", "location", "character"]),
-    id: StoryEntityId,
   })
   .strict();
 
@@ -202,6 +258,7 @@ export const ItemSchema = z
     id: StoryEntityId,
     name: NonEmptyString,
     description: NonEmptyString,
+    placement: z.enum(["portable", "scene"]).optional(),
     initialHolder: HolderSchema,
     actions: z.array(z.enum(["inspect", "take", "drop", "use"])),
     useTargets: z.array(StoryEntityId).min(1).optional(),
@@ -293,6 +350,8 @@ const CharacterIndexEntrySchema = z
     id: StoryEntityId,
     file: NonEmptyString,
     initialLocationId: StoryEntityId,
+    mode: z.enum(["ai", "scripted"]).optional(),
+    schedule: z.array(CharacterScheduleEntrySchema).optional(),
   })
   .strict();
 

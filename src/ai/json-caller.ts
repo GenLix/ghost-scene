@@ -169,7 +169,10 @@ export function createJsonCaller(config: JsonCallerConfig): JsonModel {
           signal: AbortSignal.timeout(parsedConfig.data.timeoutMs),
         });
       } catch (error) {
-        if (isTimeout(error)) throw new Error("MODEL_TIMEOUT");
+        if (isTimeout(error)) {
+          if (attempt < maxAttempts) continue;
+          throw new Error("MODEL_TIMEOUT");
+        }
         if (attempt < maxAttempts) continue;
         throw new Error("MODEL_REQUEST_FAILED");
       }
@@ -186,11 +189,14 @@ export function createJsonCaller(config: JsonCallerConfig): JsonModel {
       try {
         envelope = JSON.parse(await readResponse(response));
       } catch (error) {
+        if (error instanceof Error && error.message === "MODEL_TIMEOUT") {
+          if (attempt < maxAttempts) continue;
+          throw error;
+        }
         if (
           error instanceof Error &&
           (error.message === "LLM_RESPONSE_TOO_LARGE" ||
-            error.message === "MODEL_RESPONSE_INVALID" ||
-            error.message === "MODEL_TIMEOUT")
+            error.message === "MODEL_RESPONSE_INVALID")
         ) {
           throw error;
         }

@@ -5,5 +5,5 @@
   "image": "assets/crossroads.svg",
   "exits": ["tavern", "market", "north_gate", "south_trail"],
   "visibleCharacterIds": ["su_wan", "smith_zhou", "lu_yuan", "hermit_mo"],
-  "itemIds": []
+  "itemIds": ["waystone_stele"]
 }

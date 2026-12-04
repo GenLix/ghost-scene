@@ -62,7 +62,9 @@ export function validateAction(context: RuleContext, action: PlayerAction): Vali
     case "take": {
       if (context.inventoryEnabled === false) return invalid("INVENTORY_UNAVAILABLE");
       if (!context.visibleItemIds.has(action.itemId)) return invalid("ITEM_NOT_VISIBLE");
-      return context.itemDefinitions.get(action.itemId)?.actions.includes("take")
+      const item = context.itemDefinitions.get(action.itemId);
+      if (item?.placement === "scene") return invalid("ITEM_NOT_TAKEABLE");
+      return item?.actions.includes("take")
         ? valid
         : invalid("ITEM_NOT_TAKEABLE");
     }
@@ -76,11 +78,15 @@ export function validateAction(context: RuleContext, action: PlayerAction): Vali
         : invalid("ITEM_NOT_DROPPABLE");
     }
     case "use": {
-      if (context.inventoryEnabled === false) return invalid("INVENTORY_UNAVAILABLE");
-      if (!context.inventoryItemIds.has(action.itemId)) {
-        return invalid("ITEM_NOT_IN_INVENTORY");
-      }
       const item = context.itemDefinitions.get(action.itemId);
+      const isSceneUse =
+        item?.placement === "scene" && context.visibleItemIds.has(action.itemId);
+      if (!isSceneUse) {
+        if (context.inventoryEnabled === false) return invalid("INVENTORY_UNAVAILABLE");
+        if (!context.inventoryItemIds.has(action.itemId)) {
+          return invalid("ITEM_NOT_IN_INVENTORY");
+        }
+      }
       if (!item?.actions.includes("use")) return invalid("ITEM_NOT_USABLE");
       if (item.useTargets === undefined) {
         return action.targetId === undefined
@@ -310,7 +316,11 @@ export function applyNpcAction(
   throw new Error("NPC_ACTION_NOT_ALLOWED");
 }
 
-export function conditionsMatch(snapshot: RunSnapshot, conditions: Condition[]): boolean {
+export function conditionsMatch(
+  snapshot: RunSnapshot,
+  conditions: Condition[],
+  relationships?: Record<string, { trust: number; suspicion: number }>,
+): boolean {
   return conditions.every((condition) => {
     switch (condition.type) {
       case "flag":
@@ -324,6 +334,16 @@ export function conditionsMatch(snapshot: RunSnapshot, conditions: Condition[]):
       case "item_holder": {
         const holder = snapshot.itemHolders[condition.itemId];
         return holder?.type === condition.holderType && holder.id === condition.holderId;
+      }
+      case "relationship": {
+        const rel = relationships?.[condition.characterId] ?? {
+          trust: 0,
+          suspicion: 0,
+        };
+        const value = rel[condition.metric];
+        if (condition.min !== undefined && value < condition.min) return false;
+        if (condition.max !== undefined && value > condition.max) return false;
+        return true;
       }
       default:
         return false;
@@ -343,6 +363,13 @@ export function applyEffects(_snapshot: RunSnapshot, effects: Effect[]): StateMu
           type: "move_character",
           characterId: effect.characterId,
           locationId: effect.locationId,
+        });
+        break;
+      case "transfer_item":
+        mutations.push({
+          type: "transfer_item",
+          itemId: effect.itemId,
+          to: effect.to,
         });
         break;
       case "reveal_location":

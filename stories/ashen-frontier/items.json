@@ -3,6 +3,7 @@
     "id": "frontier_chronicle",
     "name": "边陲志残卷",
     "description": "一本边角焦黄的手抄地方志，记述了灰烬边陲的钟楼、黑河与灰湖旧事。",
+    "placement": "portable",
     "initialHolder": {
       "type": "player",
       "id": "player"
@@ -42,9 +43,100 @@
     }
   },
   {
+    "id": "waystone_stele",
+    "name": "边陲残碑",
+    "description": "深深嵌在驿站十字路口青石地基中的风化路碑，碑面刻着北钟楼、西水磨、南灰湖与林中星坛的古老方位铭文。",
+    "placement": "scene",
+    "initialHolder": {
+      "type": "location",
+      "id": "crossroads"
+    },
+    "actions": ["inspect", "use"],
+    "useOutcomes": [
+      {
+        "conditions": [
+          {
+            "type": "flag",
+            "id": "stele_examined",
+            "equals": false
+          }
+        ],
+        "effects": [
+          {
+            "type": "set_flag",
+            "id": "stele_examined",
+            "value": true
+          }
+        ],
+        "narrative": [
+          "你拂去边陲残碑凹槽中的青苔，碑底露出一行小字：“钟鸣起于北，星印隐于林，铁钥沉于磨，灰湖锁旧音。”"
+        ]
+      },
+      {
+        "conditions": [
+          {
+            "type": "flag",
+            "id": "stele_examined",
+            "equals": true
+          }
+        ],
+        "effects": [],
+        "narrative": [
+          "碑底的刻字清晰可辨：“钟鸣起于北，星印隐于林，铁钥沉于磨，灰湖锁旧音。”"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "bell_mechanism",
+    "name": "星纹巨钟共鸣轴",
+    "description": "固定在旧钟楼顶梁上的青铜共鸣机关，轻敲可试探星纹巨钟的余韵走向。",
+    "placement": "scene",
+    "initialHolder": {
+      "type": "location",
+      "id": "watchtower"
+    },
+    "actions": ["inspect", "use"],
+    "useOutcomes": [
+      {
+        "conditions": [
+          {
+            "type": "flag",
+            "id": "bell_tested",
+            "equals": false
+          }
+        ],
+        "effects": [
+          {
+            "type": "set_flag",
+            "id": "bell_tested",
+            "value": true
+          }
+        ],
+        "narrative": [
+          "你轻叩星纹巨钟共鸣轴，低沉嗡鸣沿青铜裂纹扩散，余波笔直朝正南的灰湖码头涌去。"
+        ]
+      },
+      {
+        "conditions": [
+          {
+            "type": "flag",
+            "id": "bell_tested",
+            "equals": true
+          }
+        ],
+        "effects": [],
+        "narrative": [
+          "共鸣轴再次发出短促低鸣，南向灰湖的回响依然没有平息。"
+        ]
+      }
+    ]
+  },
+  {
     "id": "brass_chime",
     "name": "传音铜铃",
     "description": "铁匠老周按古法铸造的青铜小铃，摇响后可借风传音，与边陲熟人遥相联络。",
+    "placement": "portable",
     "initialHolder": {
       "type": "location",
       "id": "market"
@@ -80,6 +172,7 @@
     "id": "frontier_map",
     "name": "羊皮舆图",
     "description": "绘有灰烬边陲全境山川、桥梁、酒馆、林地与灰湖码头的泛黄羊皮手绘图。随身携带后可在地图面板展开完整舆图。",
+    "placement": "portable",
     "initialHolder": {
       "type": "location",
       "id": "market"
@@ -91,6 +184,7 @@
     "id": "ember_lantern",
     "name": "余烬提灯",
     "description": "提灯里燃着一团经久不熄的暗红炭火，能驱散荒野林间刺骨的迷雾。",
+    "placement": "portable",
     "initialHolder": {
       "type": "location",
       "id": "tavern"
@@ -128,6 +222,7 @@
     "id": "iron_key",
     "name": "生锈铁钥",
     "description": "沉甸甸的粗铁旧钥匙，齿口刻着灰湖水纹，明显用于开启某扇厚重暗门。",
+    "placement": "portable",
     "initialHolder": {
       "type": "location",
       "id": "mill"
@@ -169,6 +264,7 @@
     "id": "star_seal",
     "name": "星辉印章",
     "description": "一面冰凉的八角青石印章，背刻星轨，与沉湖地窖中的星碑凹槽严丝合缝。",
+    "placement": "portable",
     "initialHolder": {
       "type": "location",
       "id": "altar"
@@ -194,6 +290,71 @@
         ],
         "narrative": [
           "你将星辉印章按入焦黑星碑的凹槽，柔和银光沿石纹奔涌，整座地窖的低鸣刹那平息。"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "ash_salve",
+    "name": "驱雾灰膏",
+    "description": "陈掌柜用松脂与草木灰配制的瓷罐药膏，涂抹在袖口与鼻息间可抵御边陲湿寒。",
+    "placement": "portable",
+    "initialHolder": {
+      "type": "character",
+      "id": "merchant_chen"
+    },
+    "actions": ["inspect", "drop", "use"],
+    "useOutcomes": [
+      {
+        "conditions": [
+          {
+            "type": "flag",
+            "id": "salve_applied",
+            "equals": false
+          }
+        ],
+        "effects": [
+          {
+            "type": "set_flag",
+            "id": "salve_applied",
+            "value": true
+          }
+        ],
+        "narrative": [
+          "你挑出少许驱雾灰膏抹在衣领与手腕，淡淡松脂温气散开，边陲的阴湿寒意减轻不少。"
+        ]
+      },
+      {
+        "conditions": [
+          {
+            "type": "flag",
+            "id": "salve_applied",
+            "equals": true
+          }
+        ],
+        "effects": [],
+        "narrative": [
+          "你衣袖间仍留着松脂灰膏的温热气味，暂不需要重复涂抹。"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "tinder_flint",
+    "name": "边陲火石",
+    "description": "一块耐潮的灰白火石与铁镰，在黑河浓雾里也能轻松迸出火星。",
+    "placement": "portable",
+    "initialHolder": {
+      "type": "character",
+      "id": "merchant_chen"
+    },
+    "actions": ["inspect", "drop", "use"],
+    "useOutcomes": [
+      {
+        "conditions": [],
+        "effects": [],
+        "narrative": [
+          "你轻击边陲火石，一簇干脆的火星在雾气中亮起，随即熄灭。"
         ]
       }
     ]

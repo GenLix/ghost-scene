@@ -421,6 +421,130 @@ function progressState(world: ProjectedWorld): unknown {
   };
 }
 
+function isScriptedCharacter(
+  story: StoryRepository,
+  characterId: string,
+): boolean {
+  return (
+    story.characterIndex.characters.find(({ id }) => id === characterId)
+      ?.mode === "scripted"
+  );
+}
+
+function timeOfDayForTurn(
+  story: StoryRepository,
+  turn: number,
+): string | undefined {
+  const cycle = story.manifest.timeCycle;
+  if (!cycle) return undefined;
+  return cycle.periods[
+    Math.floor(turn / cycle.turnsPerPeriod) % cycle.periods.length
+  ];
+}
+
+function loadPlayerRelationships(
+  db: Database,
+  runId: string,
+): Record<string, { trust: number; suspicion: number; stance: string }> {
+  const rows = db
+    .query<
+      { character_id: string; trust: number; suspicion: number; stance: string },
+      [string]
+    >(
+      "SELECT character_id, trust, suspicion, stance FROM entity_ledger WHERE run_id = ? AND entity_id = 'player'",
+    )
+    .all(runId);
+  return Object.fromEntries(
+    rows.map((row) => [
+      row.character_id,
+      { trust: row.trust, suspicion: row.suspicion, stance: row.stance },
+    ]),
+  );
+}
+
+function deriveStance(trust: number, suspicion: number): string {
+  if (trust >= 4 && suspicion <= 2) return "trusting";
+  if (suspicion >= 5) return "suspicious";
+  if (trust <= -3) return "hostile";
+  if (trust >= 1) return "friendly";
+  return "neutral";
+}
+
+function spreadControlledGossip(
+  db: Database,
+  story: StoryRepository,
+  world: ProjectedWorld,
+  turn: number,
+): void {
+  const aiByLocation = new Map<string, string[]>();
+  for (const [characterId, locationId] of Object.entries(
+    world.run.characterLocations,
+  )) {
+    if (isScriptedCharacter(story, characterId)) continue;
+    const list = aiByLocation.get(locationId) ?? [];
+    list.push(characterId);
+    aiByLocation.set(locationId, list);
+  }
+  const store = createSqliteStore(db);
+  for (const [locationId, residents] of aiByLocation.entries()) {
+    if (residents.length < 2) continue;
+    const sorted = [...residents].sort(compareIds);
+    for (const speakerId of sorted) {
+      for (const listenerId of sorted) {
+        if (listenerId === speakerId) continue;
+        const candidate = db
+          .query<
+            { id: string; summary: string },
+            [string, string, string, string, string]
+          >(
+            `SELECT m.id, m.summary
+             FROM memories m
+             WHERE m.run_id = ? AND m.character_id = ?
+               AND m.archived = 0
+               AND m.kind IN ('experienced', 'witnessed')
+               AND m.importance >= 70
+               AND m.event_id NOT LIKE 'gossip:%'
+               AND NOT EXISTS (
+                 SELECT 1 FROM memory_tags t
+                 WHERE t.memory_id = m.id AND t.tag = 'secret'
+               )
+               AND NOT EXISTS (
+                 SELECT 1 FROM memories l
+                 WHERE l.run_id = m.run_id AND l.character_id = ?
+                   AND (
+                     l.event_id = m.event_id
+                     OR l.event_id = ('gossip:' || m.id || ':to:' || ?)
+                   )
+               )
+             ORDER BY
+               CASE WHEN m.location_id != ? THEN 1 ELSE 0 END DESC,
+               m.importance DESC,
+               m.turn DESC
+             LIMIT 1`,
+          )
+          .get(world.run.id, speakerId, listenerId, listenerId, locationId);
+        if (!candidate) continue;
+        const gossipEventId = `gossip:${candidate.id}:to:${listenerId}`;
+        store.insertMemories(world.run.id, [
+          {
+            id: `gossip:${world.run.id}:${speakerId}:${listenerId}:${candidate.id}`,
+            characterId: listenerId,
+            eventId: gossipEventId,
+            kind: "hearsay",
+            sourceCharacterId: speakerId,
+            turn,
+            locationId,
+            summary: `听闻（来自 ${speakerId}）：${candidate.summary.slice(0, 180)}`,
+            importance: 55,
+            credibility: 60,
+            tags: ["gossip", speakerId, locationId],
+          },
+        ]);
+      }
+    }
+  }
+}
+
 function applyItemUseOutcome(
   story: StoryRepository,
   world: ProjectedWorld,
@@ -428,6 +552,7 @@ function applyItemUseOutcome(
   action: PlayerAction,
   narrative: string[],
   seenMutations: Map<string, string>,
+  relationships?: Record<string, { trust: number; suspicion: number }>,
 ): void {
   if (action.type !== "use") return;
   const item = context.itemDefinitions.get(action.itemId);
@@ -435,7 +560,7 @@ function applyItemUseOutcome(
   const matching = item.useOutcomes.filter(
     (outcome) =>
       outcome.targetId === action.targetId &&
-      conditionsMatch(world.run, outcome.conditions),
+      conditionsMatch(world.run, outcome.conditions, relationships),
   );
   if (matching.length > 1) throw new Error("AMBIGUOUS_ITEM_USE_OUTCOME");
   const outcome = matching[0];
@@ -482,9 +607,11 @@ function applyMutations(
         ? `flag:${mutation.id}`
         : mutation.type === "move_character"
           ? `character:${mutation.characterId}`
-          : mutation.type === "reveal_location"
-            ? `location:${mutation.locationId}`
-            : mutation.type;
+          : mutation.type === "transfer_item"
+            ? `item:${mutation.itemId}`
+            : mutation.type === "reveal_location"
+              ? `location:${mutation.locationId}`
+              : mutation.type;
     const value = JSON.stringify(mutation);
     const prior = seen.get(key);
     if (prior !== undefined && prior !== value) {
@@ -505,6 +632,27 @@ function applyMutations(
           throw new Error("UNKNOWN_LOCATION");
         }
         world.run.characterLocations[mutation.characterId] = mutation.locationId;
+        break;
+      case "transfer_item":
+        if (!Object.hasOwn(world.run.itemHolders, mutation.itemId)) {
+          throw new Error("ITEM_NOT_FOUND");
+        }
+        if (
+          mutation.to.type === "location" &&
+          !story.worldIndex.locations.some(({ id }) => id === mutation.to.id)
+        ) {
+          throw new Error("UNKNOWN_LOCATION");
+        }
+        if (
+          mutation.to.type === "character" &&
+          !Object.hasOwn(world.run.characterLocations, mutation.to.id)
+        ) {
+          throw new Error("CHARACTER_NOT_FOUND");
+        }
+        if (mutation.to.type === "player" && mutation.to.id !== "player") {
+          throw new Error("INVALID_ITEM_HOLDER");
+        }
+        world.run.itemHolders[mutation.itemId] = { ...mutation.to };
         break;
       case "reveal_location":
         if (
@@ -547,6 +695,7 @@ async function applyEligibleBeats(
   seenMutations: Map<string, string>,
   events: WorldEvent[],
   stagedPerceptions: MemoryRecord[],
+  relationships?: Record<string, { trust: number; suspicion: number }>,
 ): Promise<void> {
   while (true) {
     const eligible = story.storyIndex.beats
@@ -565,7 +714,7 @@ async function applyEligibleBeats(
       | undefined;
     for (const entry of eligible) {
       const beat = await story.loadBeat(entry.id);
-      if (!conditionsMatch(world.run, beat.conditions)) continue;
+      if (!conditionsMatch(world.run, beat.conditions, relationships)) continue;
       selected = { entry, beat };
       break;
     }
@@ -970,19 +1119,25 @@ async function eventWitnesses(
   afterRun: RunSnapshot = beforeRun,
   movementCharacterIds: string[] = [],
 ): Promise<PerceptionWitness[]> {
+  const filterAi = (witnesses: PerceptionWitness[]): PerceptionWitness[] =>
+    witnesses.filter(
+      ({ characterId }) => !isScriptedCharacter(story, characterId),
+    );
   const run = afterRun;
   if (event.type === "phone.used" || event.type === "item.device_used") {
-    return event.action === "search"
-      ? []
-      : Object.hasOwn(run.characterLocations, event.target)
-        ? [{ characterId: event.target, locationId: run.characterLocations[event.target]! }]
-        : [];
+    return filterAi(
+      event.action === "search"
+        ? []
+        : Object.hasOwn(run.characterLocations, event.target)
+          ? [{ characterId: event.target, locationId: run.characterLocations[event.target]! }]
+          : [],
+    );
   }
   if (event.type === "player.moved") {
-    return [
+    return filterAi([
       ...(await visibleWitnesses(story, run, event.from)),
       ...(await visibleWitnesses(story, run, event.to)),
-    ];
+    ]);
   }
   if (event.type === "player.spoke") {
     const witnessed = new Map(
@@ -996,7 +1151,7 @@ async function eventWitnesses(
       characterId: event.characterId,
       locationId: targetLocation,
     });
-    return [...witnessed.values()];
+    return filterAi([...witnessed.values()]);
   }
   if (event.type === "story.event") {
     const witnessed = new Map<string, PerceptionWitness>();
@@ -1030,33 +1185,37 @@ async function eventWitnesses(
       if (!locationId) throw new Error("CHARACTER_NOT_FOUND");
       witnessed.set(actorId, { characterId: actorId, locationId });
     }
-    return [...witnessed.values()];
+    return filterAi([...witnessed.values()]);
   }
-  if (event.type === "character.moved" || event.type === "director.relocated") {
-    return [
+  if (
+    event.type === "character.moved" ||
+    event.type === "director.relocated" ||
+    event.type === "schedule.relocated"
+  ) {
+    return filterAi([
       ...(await visibleWitnesses(story, run, event.from)),
       ...(await visibleWitnesses(story, run, event.to)),
       { characterId: event.actorId, locationId: event.to },
-    ];
+    ]);
   }
   if (event.type === "character.waited") {
-    return [
+    return filterAi([
       { characterId: event.actorId, locationId: event.locationId },
       ...(await visibleWitnesses(story, run, event.locationId)),
-    ];
+    ]);
   }
   if (event.type === "character.spoke") {
     const locationId = run.characterLocations[event.actorId];
     if (!locationId) throw new Error("CHARACTER_NOT_FOUND");
     if (event.channel !== "local") {
-      return [{ characterId: event.actorId, locationId }];
+      return filterAi([{ characterId: event.actorId, locationId }]);
     }
-    return [
+    return filterAi([
       { characterId: event.actorId, locationId },
       ...(await visibleWitnesses(story, run, locationId)),
-    ];
+    ]);
   }
-  return visibleWitnesses(story, run, run.currentLocationId);
+  return filterAi(await visibleWitnesses(story, run, run.currentLocationId));
 }
 
 function characterState(
@@ -1224,6 +1383,7 @@ async function loadNpc(
   memoryTags: string[],
   queryText: string | undefined,
   sliceCharacter?: WorldSlice["characters"][number],
+  anchored = false,
 ): Promise<{
   definition: CharacterDefinition;
   state: ReturnType<typeof characterState>["state"];
@@ -1296,7 +1456,8 @@ async function loadNpc(
     needsInitialization: !initialization.initialized,
     allowedActions: [
       { type: "wait" },
-      ...(story.storyIndex.recoveryGoals.some(
+      ...(anchored ||
+      story.storyIndex.recoveryGoals.some(
         (goal) =>
           world.run.flags[goal.blockedWhenFlag] === true &&
           goal.blockedCharacterIds.includes(characterId),
@@ -1384,6 +1545,16 @@ async function executeTurnCore(
   const oldLocationId = run.currentLocationId;
   const progressBefore = progressState(world);
   const oldPhaseId = run.phaseId;
+  const relationships = loadPlayerRelationships(input.db, run.id);
+  const previousTimeOfDay = timeOfDayForTurn(input.story, run.turn);
+  const nextTimeOfDay = timeOfDayForTurn(input.story, run.turn + 1);
+  const anchoredCharacterId =
+    action.type === "talk" ||
+    action.type === "phone.call" ||
+    action.type === "phone.message" ||
+    action.type === "item.communicate"
+      ? action.characterId
+      : undefined;
   const narrative: string[] = [];
   if (action.type === "inspect") {
     if (action.targetId === context.currentLocation.id) {
@@ -1392,7 +1563,9 @@ async function executeTurnCore(
       const inspectedCharacter =
         slice.characters.find((entry) => entry.definition.id === action.targetId)
           ?.definition ?? (await input.story.loadCharacter(action.targetId));
-      narrative.push(`${inspectedCharacter.name}：${inspectedCharacter.profile}`);
+      narrative.push(
+        `${inspectedCharacter.name}：${inspectedCharacter.publicDescription ?? inspectedCharacter.profile}`,
+      );
     } else {
       const item = context.itemDefinitions.get(action.targetId);
       if (item) narrative.push(item.description);
@@ -1406,6 +1579,71 @@ async function executeTurnCore(
     await eventWitnesses(input.story, world.run, events[0]!),
   );
   const seenMutations = new Map<string, string>();
+  const scriptedSpeechEventIds = new Set<string>();
+  let handledByScriptedNpc = false;
+  if (
+    anchoredCharacterId &&
+    isScriptedCharacter(input.story, anchoredCharacterId)
+  ) {
+    handledByScriptedNpc = true;
+    const scriptedDef = await input.story.loadCharacter(anchoredCharacterId);
+    const scriptedCfg = scriptedDef.scripted;
+    const rawText =
+      action.type === "talk" || action.type === "phone.message"
+        ? action.text
+        : action.type === "item.communicate"
+          ? (action.text ?? "")
+          : "";
+    const lowerText = rawText.trim().toLowerCase();
+    const matchedRule = scriptedCfg?.rules.find(
+      (rule) =>
+        conditionsMatch(world.run, rule.conditions, relationships) &&
+        (rule.keywords.length === 0 ||
+          rule.keywords.some((kw) => lowerText.includes(kw.toLowerCase()))),
+    );
+    if (matchedRule && matchedRule.effects.length > 0) {
+      applyMutations(
+        input.story,
+        world,
+        applyEffects(world.run, matchedRule.effects),
+        seenMutations,
+      );
+    }
+    const replyText =
+      matchedRule?.reply ??
+      (lowerText.length === 0 || /^(你好|您好|在吗|hello|hi|嗨)/.test(lowerText)
+        ? (scriptedCfg?.greeting ?? "请问有什么需要？")
+        : (scriptedCfg?.fallbackReply ?? scriptedCfg?.greeting ?? "请直接说明来意。"));
+    const isPhoneChannel =
+      action.type === "phone.call" ||
+      action.type === "phone.message" ||
+      action.type === "item.communicate";
+    const channel =
+      isPhoneChannel &&
+      (action.type === "phone.call" ||
+        (action.type === "item.communicate" && action.mode === "call"))
+        ? "phone.call"
+        : isPhoneChannel
+          ? "phone.message"
+          : "local";
+    const spokeEvent: WorldEvent = {
+      id: `${run.id}:${run.turn + 1}:speech:${scriptedDef.id}`,
+      type: "character.spoke",
+      actorId: scriptedDef.id,
+      text: replyText,
+      channel,
+    };
+    events.push(spokeEvent);
+    scriptedSpeechEventIds.add(spokeEvent.id);
+    narrative.push(`${scriptedDef.name}: ${replyText}`);
+    stagedPerceptions.push(
+      ...stagePerceptions(
+        run.turn + 1,
+        spokeEvent,
+        await eventWitnesses(input.story, world.run, spokeEvent),
+      ),
+    );
+  }
   applyItemUseOutcome(
     input.story,
     world,
@@ -1413,6 +1651,7 @@ async function executeTurnCore(
     action,
     narrative,
     seenMutations,
+    relationships,
   );
   await applyEligibleBeats(
     input.story,
@@ -1421,6 +1660,7 @@ async function executeTurnCore(
     seenMutations,
     events,
     stagedPerceptions,
+    relationships,
   );
   await resolvePhoneSearch(input.story, world, action, context);
   world.stagnationCount = isDeepStrictEqual(
@@ -1429,6 +1669,42 @@ async function executeTurnCore(
   )
     ? world.stagnationCount + 1
     : 0;
+  const relocationEventIds = new Set<string>();
+  const periodChanged =
+    nextTimeOfDay !== undefined &&
+    previousTimeOfDay !== undefined &&
+    nextTimeOfDay !== previousTimeOfDay;
+  if (periodChanged && !world.run.endingId) {
+    const blockedNow = new Set(blockedCharacterIds(input.story, world.run));
+    for (const entry of input.story.characterIndex.characters) {
+      if (entry.mode === "scripted" || !entry.schedule) continue;
+      if (blockedNow.has(entry.id) || entry.id === anchoredCharacterId) continue;
+      const slot = entry.schedule.find((s) => s.period === nextTimeOfDay);
+      if (!slot) continue;
+      const from = world.run.characterLocations[entry.id];
+      if (!from || from === slot.locationId) continue;
+      const beforeRun = cloneRun(world.run);
+      await input.story.loadLocation(from);
+      await input.story.loadLocation(slot.locationId);
+      world.run.characterLocations[entry.id] = slot.locationId;
+      const schedEvent: WorldEvent = {
+        id: `${run.id}:${run.turn + 1}:schedule:${entry.id}`,
+        type: "schedule.relocated",
+        actorId: entry.id,
+        from,
+        to: slot.locationId,
+      };
+      events.push(schedEvent);
+      relocationEventIds.add(schedEvent.id);
+      stagedPerceptions.push(
+        ...stagePerceptions(
+          run.turn + 1,
+          schedEvent,
+          await eventWitnesses(input.story, beforeRun, schedEvent, world.run),
+        ),
+      );
+    }
+  }
   const randomDefinition = await planRandomEvent(input.story, world);
   const director = await planStoryEvents(
     input.story,
@@ -1442,7 +1718,6 @@ async function executeTurnCore(
     ...director.definitions,
   ];
   const cadenceAwakenIds = new Set<string>(director.awakenCharacterIds);
-  const relocationEventIds = new Set<string>();
   const worldLogEntry = summarizeWorldLogAction(
     action,
     world.run.currentLocationId,
@@ -1461,7 +1736,7 @@ async function executeTurnCore(
       world.run.flags[blockedWhenFlag] === true &&
       !world.discoveredEventIds.has(alternateEventId),
   );
-  if (cadenceReason && !hasActiveBlockedGoal) {
+  if (cadenceReason && !hasActiveBlockedGoal && !handledByScriptedNpc && !world.run.endingId) {
     const existingLog = store.listWorldLogSince(run.id, world.lastDirectorLogSeq);
     const latestSeq = store.latestWorldLogSeq(run.id);
     const recentWorldLog = [
@@ -1502,22 +1777,36 @@ async function executeTurnCore(
     const characterRoster = await Promise.all(
       input.story.characterIndex.characters.map(async (entry) => {
         const def = await input.story.loadCharacter(entry.id);
+        const rel = relationships[entry.id];
         return {
           id: entry.id,
           name: def.name,
+          mode: entry.mode ?? "ai",
           homeLocationId: entry.initialLocationId,
           currentLocationId:
             world.run.characterLocations[entry.id] ?? entry.initialLocationId,
+          ...(rel ? { trust: rel.trust, suspicion: rel.suspicion } : {}),
         };
       }),
     );
+    const remainingBeats = input.story.storyIndex.beats
+      .filter((entry) => !world.completedBeatIds.has(entry.id))
+      .map((entry) => ({
+        id: entry.id,
+        phaseId: entry.phaseId,
+        ...(entry.locationId ? { locationId: entry.locationId } : {}),
+      }));
+    const allowAwaken =
+      !isDeterministicExplorationAction(action) || cadenceChoices.length > 0;
     const cadenceInput: DirectorCadenceInput = {
       protagonist: input.story.manifest.protagonist,
       cadenceReason,
+      allowAwaken,
       worldState: {
         turn: run.turn + 1,
         phaseId: world.run.phaseId,
         currentLocationId: world.run.currentLocationId,
+        ...(nextTimeOfDay ? { timeOfDay: nextTimeOfDay } : {}),
         flags: { ...world.run.flags },
         completedBeatIds: [...world.completedBeatIds].sort(compareIds),
         confirmedLocationIds: [...world.confirmedLocationIds].sort(compareIds),
@@ -1532,6 +1821,18 @@ async function executeTurnCore(
           id,
           name,
         })),
+        progress: {
+          totalBeats: input.story.storyIndex.beats.length,
+          completedBeatIds: [...world.completedBeatIds].sort(compareIds),
+          remainingBeats,
+          endings: input.story.storyIndex.endings.map((ending) => ({
+            id: ending.id,
+            title: ending.title,
+            requiresBeatIds: ending.requiresBeatIds,
+          })),
+          stagnationCount: world.stagnationCount,
+          ...(nextTimeOfDay ? { timeOfDay: nextTimeOfDay } : {}),
+        },
       },
       recentWorldLog,
       activeDirections: store.listActiveCharacterDirections(run.id, run.turn + 1),
@@ -1659,6 +1960,7 @@ async function executeTurnCore(
         (event) =>
           event.id !== rootEventId &&
           !relocationEventIds.has(event.id) &&
+          !scriptedSpeechEventIds.has(event.id) &&
           (event.type !== "story.event" || event.actorIds.length > 0),
       )
       .map(({ id }) => id),
@@ -1668,29 +1970,33 @@ async function executeTurnCore(
       .filter(({ eventId }) => actorInvolvingEventIds.has(eventId))
       .map(({ characterId }) => characterId),
   );
-  const affectedCharacterIds = deterministicExploration
-    ? new Set([
-        ...cadenceAwakenIds,
-        ...storyDefinitions.flatMap(({ actorIds }) => actorIds),
-        ...nonRootPerceivedCharacterIds,
-      ])
-    : action.type === "item.communicate"
-      ? new Set([
-          action.characterId,
-          ...cadenceAwakenIds,
-          ...storyDefinitions.flatMap(({ actorIds }) => actorIds),
-          ...nonRootPerceivedCharacterIds,
-        ])
-      : new Set([
-          ...slice.affectedCharacterIds.filter((id) =>
-            perceivedCharacterIds.has(id),
-          ),
-          ...cadenceAwakenIds,
-          ...storyDefinitions.flatMap(({ actorIds }) => actorIds),
-          ...stagedPerceptions
-            .filter(({ eventId }) => !relocationEventIds.has(eventId))
-            .map(({ characterId }) => characterId),
-        ]);
+  const affectedCharacterIds = new Set(
+    [
+      ...(deterministicExploration || handledByScriptedNpc
+        ? [
+            ...cadenceAwakenIds,
+            ...storyDefinitions.flatMap(({ actorIds }) => actorIds),
+            ...nonRootPerceivedCharacterIds,
+          ]
+        : action.type === "item.communicate"
+          ? [
+              action.characterId,
+              ...cadenceAwakenIds,
+              ...storyDefinitions.flatMap(({ actorIds }) => actorIds),
+              ...nonRootPerceivedCharacterIds,
+            ]
+          : [
+              ...slice.affectedCharacterIds.filter((id) =>
+                perceivedCharacterIds.has(id),
+              ),
+              ...cadenceAwakenIds,
+              ...storyDefinitions.flatMap(({ actorIds }) => actorIds),
+              ...stagedPerceptions
+                .filter(({ eventId }) => !relocationEventIds.has(eventId))
+                .map(({ characterId }) => characterId),
+            ]),
+    ].filter((id) => !isScriptedCharacter(input.story, id)),
+  );
   if (metrics) {
     metrics.affectedCharacterIds = [...affectedCharacterIds].sort(compareIds);
   }
@@ -1723,9 +2029,14 @@ async function executeTurnCore(
           memoryTags,
           queryText,
           sliceByCharacterId.get(characterId),
+          characterId === anchoredCharacterId,
         ),
       ),
   );
+  const playerHeldItemIds = Object.entries(world.run.itemHolders)
+    .filter(([, holder]) => holder.type === "player")
+    .map(([id]) => id)
+    .sort(compareIds);
   const npcInput = (npc: (typeof npcs)[number]): NpcInput => {
     const stageDirection =
       world.stagedDirections.find(
@@ -1737,6 +2048,14 @@ async function executeTurnCore(
         run.turn + 1,
       );
     const entityLedger = store.listEntityLedger(run.id, npc.definition.id);
+    const playerLedger = entityLedger.find((entry) => entry.entityId === "player");
+    const isRemoteTarget =
+      (action.type === "phone.call" ||
+        action.type === "phone.message" ||
+        action.type === "item.communicate") &&
+      action.characterId === npc.definition.id;
+    const playerInSameLocation =
+      world.run.currentLocationId === npc.location.id;
     const knownEntities = [
       ...new Set([
         "player",
@@ -1758,6 +2077,16 @@ async function executeTurnCore(
         locationId: npc.location.id,
         presentCharacterIds: npc.location.visibleCharacterIds,
         visibleItemIds: npc.location.itemIds,
+        sceneItemIds: npc.location.itemIds,
+        ...(playerInSameLocation ? { playerHeldItemIds } : {}),
+        interactionChannel: isRemoteTarget ? "remote" : "local",
+        playerInSameLocation,
+        ...(nextTimeOfDay ? { timeOfDay: nextTimeOfDay } : {}),
+        relationshipWithPlayer: {
+          trust: playerLedger?.trust ?? 0,
+          suspicion: playerLedger?.suspicion ?? 0,
+          stance: playerLedger?.stance ?? "neutral",
+        },
       },
       ...(stageDirection ? { stageDirection } : {}),
       ...(entityLedger.length > 0 ? { entityLedger } : {}),
@@ -1880,6 +2209,12 @@ async function executeTurnCore(
         ),
       );
     }
+    const existingPlayerLedger =
+      decision.belief || decision.relationshipDelta
+        ? store
+            .listEntityLedger(run.id, decision.characterId)
+            .find(({ entityId }) => entityId === "player")
+        : undefined;
     if (decision.belief) {
       const cause = [...stagedMemories]
         .reverse()
@@ -1902,16 +2237,35 @@ async function executeTurnCore(
         credibility: 60,
         tags: [...new Set(decision.belief.tags)],
       });
-      const existingPlayerLedger = store
-        .listEntityLedger(run.id, decision.characterId)
-        .find(({ entityId }) => entityId === "player");
+    }
+    if (decision.belief || decision.relationshipDelta) {
+      const nextTrust = Math.max(
+        -10,
+        Math.min(
+          10,
+          (existingPlayerLedger?.trust ?? 0) +
+            (decision.relationshipDelta?.trustDelta ?? 0),
+        ),
+      );
+      const nextSuspicion = Math.max(
+        0,
+        Math.min(
+          10,
+          (existingPlayerLedger?.suspicion ?? 0) +
+            (decision.relationshipDelta?.suspicionDelta ?? 0),
+        ),
+      );
       entityLedgerUpdates.push({
         characterId: decision.characterId,
         entityId: "player",
-        stance: existingPlayerLedger?.stance ?? "observing",
+        stance: decision.relationshipDelta
+          ? deriveStance(nextTrust, nextSuspicion)
+          : (existingPlayerLedger?.stance ?? "observing"),
+        trust: nextTrust,
+        suspicion: nextSuspicion,
         knownFacts: [
           ...(existingPlayerLedger?.knownFacts ?? []),
-          decision.belief.summary.slice(0, 200),
+          ...(decision.belief ? [decision.belief.summary.slice(0, 200)] : []),
         ].slice(-8),
         updatedTurn: run.turn + 1,
       });
@@ -1976,12 +2330,17 @@ async function executeTurnCore(
     },
     input.story,
   );
-  const compactedCharacters = new Set([
-    ...npcs.map(({ definition }) => definition.id),
-    ...stagedMemories.map(({ characterId }) => characterId),
-  ]);
+  const compactedCharacters = new Set(
+    [
+      ...npcs.map(({ definition }) => definition.id),
+      ...stagedMemories.map(({ characterId }) => characterId),
+    ].filter((id) => !isScriptedCharacter(input.story, id)),
+  );
   for (const characterId of compactedCharacters) {
     store.compactCharacterMemories(run.id, characterId, run.turn + 1);
+  }
+  if (periodChanged || cadenceReason !== undefined) {
+    spreadControlledGossip(input.db, input.story, world, run.turn + 1);
   }
   if (metrics) {
     const memoryIdsByCharacter: Record<string, string[]> = {};

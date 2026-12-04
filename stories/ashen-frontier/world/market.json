@@ -1,8 +1,8 @@
 {
   "id": "market",
   "name": "旧石集市",
-  "description": "半露天的石砌摊位早已冷清，只剩铁匠铺的炉火还亮着。摊案上摆着泛黄的羊皮舆图和一枚系着红绳的传音铜铃，铁匠老周靠在风箱旁抽着旱烟。",
+  "description": "半露天的石砌摊位早已冷清，铁匠铺的炉火还亮着，隔壁杂货铺的陈掌柜正拨弄木算盘。摊案上摆着泛黄的羊皮舆图和一枚系着红绳的传音铜铃。",
   "exits": ["crossroads", "tavern", "north_gate"],
-  "visibleCharacterIds": ["su_wan", "smith_zhou", "lu_yuan", "hermit_mo"],
+  "visibleCharacterIds": ["su_wan", "smith_zhou", "lu_yuan", "hermit_mo", "merchant_chen"],
   "itemIds": ["brass_chime", "frontier_map"]
 }

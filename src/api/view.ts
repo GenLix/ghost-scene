@@ -46,14 +46,19 @@ export async function toGameView({
     )
     .map(([id]) => id)
     .sort();
+  const characterModeById = new Map(
+    story.characterIndex.characters.map((entry) => [entry.id, entry.mode ?? "ai"]),
+  );
   const presentCharacters = (
     await Promise.all(
       presentIds.map(async (id) => {
         const character = await story.loadCharacter(id);
+        const mode = characterModeById.get(id) ?? character.mode ?? "ai";
         return {
           id: character.id,
           name: character.name,
           ...(character.image ? { image: assetUrl(character.image) } : {}),
+          ...(mode === "scripted" ? { mode: "scripted" as const } : {}),
         };
       }),
     )
@@ -80,29 +85,19 @@ export async function toGameView({
       : await story.loadItems();
   const itemById = new Map(definitions.map((item) => [item.id, item]));
   const inventoryEnabled = story.manifest.capabilities.inventory;
-  const visibleItems = visibleIds.flatMap((id) => {
-    const item = itemById.get(id);
-    return item
-      ? [
-          {
-            id,
-            name: item.name,
-            actions: (["inspect", "take"] as const).filter(
-              (action) =>
-                item.actions.includes(action) &&
-                (inventoryEnabled || action !== "take"),
-            ),
-          },
-        ]
-      : [];
-  });
-  const visibleById = new Map(visibleItems.map((item) => [item.id, item]));
   const inventoryDefinitions = inventoryIds.flatMap((id) => {
     const item = itemById.get(id);
     return item ? [item] : [];
   });
   const inventoryById = new Map(
     inventoryDefinitions.map((item) => [item.id, item]),
+  );
+  const visibleDefinitions = visibleIds.flatMap((id) => {
+    const item = itemById.get(id);
+    return item ? [item] : [];
+  });
+  const visibleDefById = new Map(
+    visibleDefinitions.map((item) => [item.id, item]),
   );
 
   function publicTarget(
@@ -111,9 +106,42 @@ export async function toGameView({
     if (id === location.id) return { id, name: location.name };
     const character = presentById.get(id);
     if (character) return { id: character.id, name: character.name };
-    const item = visibleById.get(id) ?? inventoryById.get(id);
+    const item = visibleDefById.get(id) ?? inventoryById.get(id);
     return item ? { id, name: item.name } : undefined;
   }
+
+  const visibleItems = visibleDefinitions.sort(compareIds).map((item) => {
+    const isSceneItem = item.placement === "scene";
+    const useTargets = isSceneItem
+      ? item.useTargets
+          ?.flatMap((id) => {
+            const target = publicTarget(id);
+            return target ? [target] : [];
+          })
+          .sort(compareIds)
+      : undefined;
+    const actions: Array<"inspect" | "take" | "use"> = [];
+    if (item.actions.includes("inspect")) actions.push("inspect");
+    if (!isSceneItem && inventoryEnabled && item.actions.includes("take")) {
+      actions.push("take");
+    }
+    if (
+      isSceneItem &&
+      item.actions.includes("use") &&
+      (useTargets === undefined || useTargets.length > 0)
+    ) {
+      actions.push("use");
+    }
+    return {
+      id: item.id,
+      name: item.name,
+      ...(isSceneItem ? { placement: "scene" as const } : {}),
+      actions,
+      ...(actions.includes("use") && useTargets !== undefined
+        ? { useTargets }
+        : {}),
+    };
+  });
 
   const inventory = inventoryDefinitions.sort(compareIds).map((item) => {
     const useTargets = item.useTargets
@@ -186,6 +214,12 @@ export async function toGameView({
             narrative: entry.narrative,
           }))
       : [];
+  const timeCycle = story.manifest.timeCycle;
+  const timeOfDay = timeCycle
+    ? timeCycle.periods[
+        Math.floor(run.turn / timeCycle.turnsPerPeriod) % timeCycle.periods.length
+      ]
+    : undefined;
   return {
     runId: run.id,
     story: {
@@ -193,6 +227,7 @@ export async function toGameView({
       title: story.manifest.title,
     },
     turn: run.turn,
+    ...(timeOfDay ? { timeOfDay } : {}),
     scene: {
       id: location.id,
       name: location.name,

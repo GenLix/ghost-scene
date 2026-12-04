@@ -105,6 +105,7 @@ function eventDetails(event: WorldEvent): { summary: string; tags: string[]; imp
       detail = `${event.actorId} moved from ${event.from} to ${event.to}`;
       break;
     case "director.relocated":
+    case "schedule.relocated":
       tags.push(event.actorId, event.from, event.to);
       detail = `${event.actorId} moved from ${event.from} to ${event.to}`;
       break;
@@ -349,7 +350,7 @@ export function retrieveMemories(db: Database, query: MemoryQuery): MemoryRecord
   };
 
   // L0: Pinned / canon memories (never evicted by turn chatter)
-  const pinnedBudget = Math.min(4, query.limit);
+  const pinnedBudget = Math.min(6, query.limit);
   if (pinnedBudget > 0) {
     addRows(
       db
@@ -401,12 +402,29 @@ export function retrieveMemories(db: Database, query: MemoryQuery): MemoryRecord
         FROM memories m
         WHERE m.run_id = ? AND m.character_id = ?
           AND m.archived = 0
-          AND m.kind != 'inference'
+          AND m.kind NOT IN ('inference', 'reflection')
         ORDER BY m.turn DESC, m.importance DESC, m.id ASC
         LIMIT ?
       `)
       .all(query.runId, query.characterId, workingBudget + seen.size);
     addRows(recentWorking, workingBudget);
+  }
+
+  // L2r: Long-horizon reflection summaries (bounded to 2 so compressed history remains visible)
+  const reflectionBudget = Math.min(2, Math.max(0, query.limit - rows.length));
+  if (reflectionBudget > 0) {
+    const reflections = db
+      .query<MemoryRow, [string, string, number]>(`
+        SELECT m.*
+        FROM memories m
+        WHERE m.run_id = ? AND m.character_id = ?
+          AND m.archived = 0
+          AND m.kind = 'reflection'
+        ORDER BY m.turn DESC, m.importance DESC, m.id ASC
+        LIMIT ?
+      `)
+      .all(query.runId, query.characterId, reflectionBudget + seen.size);
+    addRows(reflections, reflectionBudget);
   }
 
   // L2b: Structured relevance (importance >= 80, current location, or matching tags; non-inference, non-archived)

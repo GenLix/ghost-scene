@@ -374,7 +374,10 @@ export function App({ api }: { api: GameApi }) {
     <main aria-busy={busy} className="game-shell">
       <header className="masthead">
         <p className="eyebrow">{view.story.title}</p>
-        <p aria-label={`回合 ${view.turn}`}>回合 {view.turn}</p>
+        <p aria-label={`回合 ${view.turn}`}>
+          回合 {view.turn}
+          {view.timeOfDay ? ` · ${view.timeOfDay}` : ""}
+        </p>
       </header>
 
       {error && (
@@ -544,6 +547,9 @@ export function App({ api }: { api: GameApi }) {
                     >
                       与{character.name}交谈
                     </TurnButton>
+                    {character.mode === "scripted" && (
+                      <span className="item-badge">功能</span>
+                    )}
                   </div>
                 ))
               )}

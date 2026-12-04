@@ -27,7 +27,7 @@ export function tokenizeForSearch(text: string): string {
   return extractSearchTokens(text).join(" ");
 }
 
-export function buildFtsMatchQuery(queryText: string, maxTerms = 16): string | undefined {
+export function buildFtsMatchQuery(queryText: string, maxTerms = 64): string | undefined {
   const tokens = extractSearchTokens(queryText);
   if (tokens.length === 0) return undefined;
   // Prefer multi-char tokens (bigrams / words) before single CJK chars for higher precision

@@ -23,7 +23,8 @@ export type MemoryKind =
   | "experienced"
   | "witnessed"
   | "hearsay"
-  | "inference";
+  | "inference"
+  | "reflection";
 
 export interface RunSnapshot {
   id: string;
@@ -83,6 +84,8 @@ export interface EntityLedgerEntry {
   characterId: string;
   entityId: string;
   stance: string;
+  trust?: number;
+  suspicion?: number;
   knownFacts: string[];
   updatedTurn: number;
 }
@@ -138,6 +141,7 @@ export type WorldEvent =
   | { id: string; type: "character.waited"; actorId: string; locationId: string }
   | { id: string; type: "character.moved"; actorId: string; from: string; to: string }
   | { id: string; type: "director.relocated"; actorId: string; from: string; to: string }
+  | { id: string; type: "schedule.relocated"; actorId: string; from: string; to: string }
   | {
       id: string;
       type: "character.spoke";
@@ -162,6 +166,11 @@ export type ValidationResult = { ok: true } | { ok: false; code: string };
 export type StateMutation =
   | { type: "set_flag"; id: string; value: boolean }
   | { type: "move_character"; characterId: string; locationId: string }
+  | {
+      type: "transfer_item";
+      itemId: string;
+      to: { type: "player" | "location" | "character"; id: string };
+    }
   | { type: "reveal_location"; locationId: string }
   | { type: "advance_phase"; phaseId: string }
   | { type: "reach_ending"; endingId: string };
@@ -231,13 +240,21 @@ export interface GameView {
   runId: string;
   story: { id: string; title: string };
   turn: number;
+  timeOfDay?: string;
   scene: { id: string; name: string; description: string; image?: string };
   exits: Array<{ id: string; name: string }>;
-  presentCharacters: Array<{ id: string; name: string; image?: string }>;
+  presentCharacters: Array<{
+    id: string;
+    name: string;
+    image?: string;
+    mode?: "ai" | "scripted";
+  }>;
   visibleItems: Array<{
     id: string;
     name: string;
-    actions: Array<"inspect" | "take">;
+    placement?: "portable" | "scene";
+    actions: Array<"inspect" | "take" | "use">;
+    useTargets?: Array<{ id: string; name: string }>;
   }>;
   inventoryEnabled?: boolean;
   inventory: Array<{

@@ -109,6 +109,8 @@ test("SqliteGameStore entity_ledger overwrites per entity without unbounded grow
     characterId: "chief",
     entityId: "player",
     stance: "hostile",
+    trust: 0,
+    suspicion: 0,
     knownFacts: ["外来调查者", "拿走了祠堂麻绳"],
     updatedTurn: 4,
   });

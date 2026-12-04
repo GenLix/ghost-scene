@@ -1,16 +1,16 @@
 {
   "id": "ashen_frontier",
   "title": "灰烬边陲",
-  "version": "1",
+  "version": "2",
   "protagonist": {
     "id": "player",
     "name": "陆远行",
-    "background": "一名追查边陲钟声异象与失落星印的流浪旅人，独自踏入雾气弥漫的灰烬边陲。",
+    "background": "一名追查边陲钟声异象与失落星印的流浪旅人，携旧志残卷独自踏入雾气弥漫的灰烬边陲。",
     "abilities": ["野外辨路", "古物勘验", "静默潜行"],
     "relationships": [
       {
         "characterId": "su_wan",
-        "description": "琥珀酒馆的老板娘，掌管边陲往来旅人的消息。"
+        "description": "琥珀酒馆的老板娘，掌管边陲往来旅人的消息与风声。"
       },
       {
         "characterId": "smith_zhou",
@@ -23,6 +23,10 @@
       {
         "characterId": "hermit_mo",
         "description": "栖身荒野星坛的隐者，熟知星印与地窖旧事。"
+      },
+      {
+        "characterId": "merchant_chen",
+        "description": "旧石集市杂货铺的陈掌柜，专营行旅补给与驱雾杂物。"
       }
     ]
   },
@@ -46,52 +50,54 @@
   },
   "directorCadence": {
     "onLocationChange": false,
-    "everyNActions": 5,
+    "everyNActions": 10,
     "onWait": true
+  },
+  "timeCycle": {
+    "periods": ["晨", "午", "暮", "夜"],
+    "turnsPerPeriod": 12
   },
   "itemsFile": "items.json",
   "initialItemHolders": [
     {
       "itemId": "frontier_chronicle",
-      "holder": {
-        "type": "player",
-        "id": "player"
-      }
+      "holder": { "type": "player", "id": "player" }
+    },
+    {
+      "itemId": "waystone_stele",
+      "holder": { "type": "location", "id": "crossroads" }
+    },
+    {
+      "itemId": "bell_mechanism",
+      "holder": { "type": "location", "id": "watchtower" }
     },
     {
       "itemId": "brass_chime",
-      "holder": {
-        "type": "location",
-        "id": "market"
-      }
+      "holder": { "type": "location", "id": "market" }
     },
     {
       "itemId": "frontier_map",
-      "holder": {
-        "type": "location",
-        "id": "market"
-      }
+      "holder": { "type": "location", "id": "market" }
     },
     {
       "itemId": "ember_lantern",
-      "holder": {
-        "type": "location",
-        "id": "tavern"
-      }
+      "holder": { "type": "location", "id": "tavern" }
     },
     {
       "itemId": "iron_key",
-      "holder": {
-        "type": "location",
-        "id": "mill"
-      }
+      "holder": { "type": "location", "id": "mill" }
     },
     {
       "itemId": "star_seal",
-      "holder": {
-        "type": "location",
-        "id": "altar"
-      }
+      "holder": { "type": "location", "id": "altar" }
+    },
+    {
+      "itemId": "ash_salve",
+      "holder": { "type": "character", "id": "merchant_chen" }
+    },
+    {
+      "itemId": "tinder_flint",
+      "holder": { "type": "character", "id": "merchant_chen" }
     }
   ],
   "assets": [

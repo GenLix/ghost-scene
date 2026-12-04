@@ -4,105 +4,110 @@
 
 > **由作者定义世界，让 AI 活在其中。**
 
-一个面向自主 NPC、私有记忆与 AI 导演引导剧情的 AI 原生交互叙事引擎。
+一个**纯单机** AI 原生交互 RPG 叙事与演出引擎：融合确定性世界规则、角色私有记忆隔离、功能型与 AI 驱动型 NPC 分层、四层记忆反思压缩以及节拍可控的混合 AI 导演。
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-![Status](https://img.shields.io/badge/status-early_alpha-8b5cf6)
+![Status](https://img.shields.io/badge/status-v3_alpha-8b5cf6)
 
-![Ghost Scene 运行 Mist Village 验证故事的界面](docs/assets/ghost-scene-ui.png)
+![Ghost Scene 界面预览](docs/assets/ghost-scene-ui.png)
 
-Ghost Scene 是一个服务器权威的 Bun/TypeScript 框架：作者定义并掌控世界的规范事实，AI 则在有边界的 NPC 和导演角色中活动。
+## 项目定位与设计原则
 
-## 为什么选择 Ghost Scene？
+- **纯单机架构（不做多人游戏）**：专注单机交互叙事体验，不引入多人联机同步或多租户并发复杂度。
+- **可内嵌 / 独立后台服务**：既可作为本地独立后台服务启动，也可作为叙事子系统内嵌到其他游戏引擎或客户端平台。
+- **语言无关的协议内核**：当前参考实现基于 Bun + TypeScript + SQLite，但核心资产是**声明式 JSON 故事包规范**与**严谨的 HTTP + JSON 回合协议**；在跑通完整叙事流程后，可按目标平台需求平滑移植或以任意语言重写。
 
-- **NPC 私有记忆：**每个 NPC 只会收到自己的角色资料、状态、感知与记忆。角色之间不会共享全知视角的对话历史。
-- **有边界的 AI 导演：**导演只能从作者定义的可能性中选择，不能虚构合法事件或改写世界规则。
-- **权威原子回合：**服务器会校验结构化动作与模型输出，再完整提交整个回合或将其回滚。
-- **声明式故事包：**作者在可替换、按需加载的内容包中定义世界、角色、物品、剧情节点、事件、恢复路线与结局。
+## V3 核心能力
+
+- **零 AI 确定性探索**：移动、观察、拾取/放下、操作场景固定机关、检索游戏内档案均由规则内核确定性执行（**0 次 LLM 调用**），同场可见 AI NPC 自动记录静默目击（`witnessed`）记忆。
+- **功能型（`scripted`）与 AI 驱动型（`ai`）NPC 分层**：商店掌柜、补给点等功能型 NPC 完全由关键词/条件脚本驱动（支持 `transfer_item` 确定性交易道具），实现**零 LLM 调用 + 零记忆库行开销**。
+- **公开印象与私密人设隔离**：角色拆分 `publicDescription`（玩家 `inspect` 可见的表面印象）与 `profile` / `secrets`（严格仅注入该角色自身上下文，永不外泄）。
+- **四层记忆 + L0 置顶保护 + 反思压缩**：
+  - **L0 置顶核心锚点**：重要初始记忆与规范事实（`pinned = 1`）独立保护，历经 200+ 回合与多轮归档压缩绝不被挤出。
+  - **L1 短期工作记忆** + **L2 中英文 FTS5 情景召回** + **L3 实体认知账本（信任/怀疑度）与阶段反思摘要（`reflection`）**，长回合上下文体积恒定可控。
+- **反幻觉与空间真实防线**：
+  - **远程传音空间防错觉**：`groundTruth` 显式声明 `interactionChannel: "remote"` 与 `playerInSameLocation: false`（且不泄露玩家位置与手持物），杜绝隔空传音时出现“看着你站在面前”的错觉。
+  - **道具区分场景内与玩家手上**：支持固定场景物件（`placement: "scene"`，不可拾取、可直接在场景内使用）与便携道具（`placement: "portable"`，需拾取至背包手上使用）。
+  - **对话回合 NPC 锚定**：玩家与某 NPC 直接对话或远程联络时，该角色行动空间锁定为 `wait`，防止聊到一半自行离开。
+  - **容错重试**：对瞬时 HTTP 错误、Schema 修复与 `MODEL_TIMEOUT` 支持有限重试。
+- **混合节拍导演与生态演化**：
+  - **被动探索零打断**：纯探索回合触发导演节拍时，动态 Schema 将 `awakenCharacterIds` 锁死为 `maxItems: 0`，杜绝 NPC 无故插话。
+  - **结构化进度感知**：导演实时掌握剩余主线节拍、结局解锁要求、停滞计数与当前时段。
+  - **确定性日程表与受控传闻**：基于 `timeCycle` 与 `schedule` 实现零 LLM 角色昼夜轮转，并在同场 AI NPC 间受控传播非机密公开见闻（严格隔离 `secret` 标签）。
+- **通用道具能力系统**：摆脱顶层手机绑定，任意道具均可声明 `communicator`（传音铜铃、无线电、手机等）或 `archive`（地方志、古籍、离线浏览器等）能力。
 
 ## 快速开始
 
-需要 [Bun](https://bun.sh/) 和一个兼容 Chat Completions 的模型端点。
+需要 [Bun](https://bun.sh/) 与兼容 OpenAI Chat Completions 协议的模型端点（仅真实大模型游玩需要配置 `.env`；本地离线测试与观测脚本无需 API Key）。
 
 ```bash
 bun install
 bunx playwright install chromium
 cp .env.example .env
-# Set LLM_BASE_URL, LLM_API_KEY, and LLM_MODEL.
+# 在 .env 中填写 LLM_BASE_URL、LLM_API_KEY、LLM_MODEL（建议配置 LLM_MAX_RETRIES=1）
+
+# 启动 12 区域文字冒险示例《灰烬边陲》
+bun run play:adventure
+
+# 或启动默认验证故事（监听 http://localhost:8787）
 bun run dev
 ```
 
-开发服务器默认监听 `http://localhost:8787`。
+## 200+ 回合长程压力观测脚本
 
-## 工作原理
+运行无硬性断言中断的 200+ 回合全流程观测脚本，集中验证《灰烬边陲》在多日长回合下的记忆留存、反思压缩、反幻觉、功能型 NPC 零开销、远程空间防错觉与结局收敛：
+
+```bash
+# 离线本地脚本模型（0 费用，约 0.3 秒跑完 210 回合）
+bun run observe:adventure:offline
+
+# 使用 .env 中配置的真实大模型运行
+bun run observe:adventure
+```
+
+观测报告自动输出至 `data/observations/latest.md`（人类可读摘要 + 探针明细 + 全回合总表）与 `data/observations/latest.jsonl`（原始结构化日志）。
+
+## 架构概览
 
 ```mermaid
 flowchart LR
-  UI[Browser Client] --> Engine[Game Engine]
-  Engine --> Rules[World Rules]
+  Client[宿主游戏 / Web 原型] --> Engine[单机权威叙事引擎]
+  Engine --> Rules[确定性世界规则与日程]
+  Engine --> Store[SQLite + FTS5 存储层]
   Engine --> Harness[Runtime Harness]
-  Harness --> Director[AI Director]
-  Harness --> NPCs[Isolated NPC Contexts]
-  Engine --> Pack[Declarative Story Pack]
+  Harness --> Director[混合节拍 AI 导演]
+  Harness --> AI_NPC[记忆隔离 AI NPC]
+  Engine --> Scripted_NPC[零开销功能型 NPC]
+  Engine --> Pack[声明式 JSON 故事包]
 ```
 
-浏览器只渲染服务器投影出的可见状态与合法动作。游戏引擎负责规则、持久化与原子回合；引擎内的 Runtime Harness 执行有边界的 AI 调用与私有检索。故事包始终是规范内容的权威来源。`scripts/` 下的开发 Harness 用于检查架构与发行边界，不属于生产 Runtime Harness。
+生产 Runtime Harness 仅位于 `src/runtime-harness/`；开发门禁与观测脚本位于 `scripts/`，两者保持严格隔离边界。
 
-## 故事包
-
-每个可替换故事包都遵循相同的声明式结构：
+## 故事包结构
 
 ```text
-stories/my-story/
-├── manifest.json
-├── world/
-├── characters/
-├── items.json
-├── story/
-├── phone/        # optional
-└── assets/
+stories/ashen-frontier/
+├── manifest.json          # 主角、昼夜时段 timeCycle、导演节拍、初始物品归属
+├── world/                 # 地图索引与按需加载地点块
+├── characters/            # AI 与功能型 NPC（公开印象、私密人设、底牌、日程表）
+├── items.json             # 场景固定物件与便携道具 + communicator/archive 能力
+├── archives/              # 按需加载的静态资料页
+├── story/                 # 主线节拍、事件与结局
+└── assets/                # 白名单视觉资源
 ```
 
-索引和当前回合共同决定需要加载哪些故事内容块。发布替换故事包前，请校验其 schema 与固定解法回放：
+校验故事包合法性：
 
 ```bash
+bun run story:check:adventure
 STORY_ROOT=stories/my-story bun run story:check:release
 ```
 
-## 玩家体验
+## 质量验证
 
-- 探索服务器投影出的地图，并且只能在已确认相邻的地点之间移动。
-- 通过作者定义的合法动作检查、拿起、放下与使用可见物品。
-- 在故事启用相应渠道时，与角色当面或通过手机交谈。
-- 搜索可选的固定只读游戏内浏览器；它绝不会访问真实互联网。
-- 在浏览器本地存储中保留地图推断与持久笔记。笔记不会进入权威故事状态，并且会在重新开始游戏后继续保留。
+`./scripts/check.sh` 为唯一完整项目门禁，涵盖架构边界检查、TypeScript 类型检查、故事包校验、前后端构建、Bun 单元/集成测试、Playwright 端到端测试与空白字符检查。
 
-## 安全与记忆隔离
-
-- **提示词注入：**玩家文本始终作为不透明数据传递，不能直接变成对引擎、NPC 或导演的指令。
-- **私有记忆：**每次 NPC 调用只会收到该角色有边界的上下文；私有记忆在 SQLite 中按所有者隔离。
-- **模型输出：**严格的结构化响应必须通过 schema 校验，并与作者定义的候选项核对，才能影响世界。无效输出会让整个回合失败，不会产生部分提交。
-- **持久化：**权威存档状态与记忆保存在 SQLite 中。浏览器笔记被刻意限制在本地，绝不会进入服务器故事状态。
-- **部署：**匿名安装 ID 不是身份认证。公开托管需要外部身份、限流与成本控制网关。
-
-## 验证
-
-`./scripts/check.sh` 是唯一的完整项目门禁。它会检查开发 Harness、TypeScript、故事校验、服务器与客户端构建、单元测试、浏览器测试以及空白字符。
-
-最近一次完整门禁结果：**321 个 Bun 测试 + 32 个 Playwright 测试 = 353 个自动化测试**。默认测试套件使用脚本化假模型，不会发起付费调用。
-
-## 当前范围
-
-Ghost Scene 是一个**早期 Alpha 框架**，不是可用于生产环境的托管服务，也不是一款已经完成的商业恐怖游戏。附带的 **Mist Village** 故事是一个紧凑的端到端验证夹具。
-
-- 真实 NPC 与导演响应需要兼容 Chat Completions 的模型端点，并可能产生服务商费用；默认测试使用脚本化假模型，不会发起付费调用。
-- 服务器目前以单个 Bun 进程运行，并使用 SQLite。
-- 匿名安装 ID 不是身份认证，因此公开托管需要外部身份与限流网关。
-- 多人游戏、战斗、实时追逐、Godot、真实互联网浏览、云同步、多个存档槽位以及 AI 创作助手不在本次发行范围内。
-
-## 参与贡献
-
-欢迎提交 Issue 与范围明确的 Pull Request。请保持服务器权威边界、NPC 记忆隔离、作者定义的故事权威，以及生产 Runtime Harness 与开发 Harness 之间的区别。提交变更前请运行 `./scripts/check.sh`。
+最近一次完整门禁结果：**352 个 Bun 测试 + 32 个 Playwright 测试 = 384 项自动化测试**（含 210 回合离线长程压力观测）。默认测试套件使用确定性假模型，不产生任何付费调用。
 
 ## 许可证
 

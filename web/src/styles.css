@@ -294,6 +294,17 @@ textarea {
   color: #a69d8e;
 }
 
+.item-badge {
+  display: inline-block;
+  margin-left: 0.45rem;
+  padding: 0.1rem 0.45rem;
+  font-size: 0.75rem;
+  border-radius: 999px;
+  border: 1px solid #625d55;
+  color: #e9ba83;
+  vertical-align: middle;
+}
+
 .confirmed-map-graph {
   width: 100%;
   max-width: 38rem;

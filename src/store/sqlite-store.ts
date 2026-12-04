@@ -227,14 +227,15 @@ export class SqliteGameStore implements GameStore {
               turn: number;
               location_id: string;
               summary: string;
+              importance: number;
             },
             [string, string]
           >(
-            `SELECT id, turn, location_id, summary
+            `SELECT id, turn, location_id, summary, importance
              FROM memories
              WHERE run_id = ? AND character_id = ?
                AND pinned = 0 AND archived = 0
-               AND kind != 'canon'
+               AND kind NOT IN ('canon', 'reflection')
                AND event_id NOT LIKE 'epoch:%'
              ORDER BY turn ASC, id ASC`,
           )
@@ -250,12 +251,23 @@ export class SqliteGameStore implements GameStore {
 
         const firstTurn = toArchive[0]!.turn;
         const lastTurn = toArchive[toArchive.length - 1]!.turn;
-        const snippets = toArchive
-          .slice(-6)
-          .map(({ turn, summary }) => `[T${turn}] ${summary.slice(0, 80)}`)
+        const highValue = [...toArchive]
+          .sort((a, b) => b.importance - a.importance || b.turn - a.turn)
+          .slice(0, 4);
+        const recentTail = toArchive.slice(-3);
+        const chosenById = new Map<string, (typeof toArchive)[number]>();
+        for (const item of [...highValue, ...recentTail]) {
+          chosenById.set(item.id, item);
+        }
+        const selected = [...chosenById.values()]
+          .sort((a, b) => a.turn - b.turn)
+          .slice(-6);
+        const locations = [...new Set(toArchive.map(({ location_id }) => location_id))];
+        const snippets = selected
+          .map(({ turn, summary }) => `[T${turn}] ${summary.slice(0, 90)}`)
           .join("；");
-        const summaryText = `阶段回顾（回合 ${firstTurn}-${lastTurn}，共 ${toArchive.length} 条归档记忆）：${snippets}`;
-        const summaryId = `epoch:${runId}:${characterId}:${firstTurn}-${lastTurn}:${currentTurn}`;
+        const summaryText = `阶段反思（回合 ${firstTurn}-${lastTurn}，地点 ${locations.join("/")}，归档 ${toArchive.length} 条记忆）：${snippets}`;
+        const summaryId = `reflection:${runId}:${characterId}:${firstTurn}-${lastTurn}:${currentTurn}`;
         const locationId = toArchive[toArchive.length - 1]!.location_id;
 
         const markArchived = this.db.query(
@@ -269,7 +281,7 @@ export class SqliteGameStore implements GameStore {
           .query(
             `INSERT OR REPLACE INTO memories
               (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility, pinned, archived)
-             VALUES (?, ?, ?, ?, 'experienced', NULL, ?, ?, ?, 75, 90, 0, 0)`,
+             VALUES (?, ?, ?, ?, 'reflection', NULL, ?, ?, ?, 78, 90, 0, 0)`,
           )
           .run(
             summaryId,
@@ -280,18 +292,64 @@ export class SqliteGameStore implements GameStore {
             locationId,
             summaryText,
           );
-        this.db
-          .query(
-            "INSERT OR IGNORE INTO memory_tags (memory_id, tag) VALUES (?, 'epoch_summary')",
-          )
-          .run(summaryId);
+        const insertTag = this.db.query(
+          "INSERT OR IGNORE INTO memory_tags (memory_id, tag) VALUES (?, ?)",
+        );
+        insertTag.run(summaryId, "reflection");
+        insertTag.run(summaryId, "epoch_summary");
         indexMemoryForSearch(this.db, {
           memoryId: summaryId,
           runId,
           characterId,
           summary: summaryText,
-          tags: ["epoch_summary"],
+          tags: ["reflection", "epoch_summary", ...locations],
         });
+
+        // Secondary compaction: keep active reflection summaries bounded to at most 4 over 200+ turns
+        const activeReflections = this.db
+          .query<{ id: string; turn: number; location_id: string; summary: string }, [string, string]>(
+            `SELECT id, turn, location_id, summary
+             FROM memories
+             WHERE run_id = ? AND character_id = ?
+               AND kind = 'reflection' AND archived = 0
+             ORDER BY turn ASC, id ASC`,
+          )
+          .all(runId, characterId);
+        if (activeReflections.length > 4) {
+          const olderReflections = activeReflections.slice(0, activeReflections.length - 3);
+          for (const older of olderReflections) {
+            markArchived.run(older.id, runId, characterId);
+          }
+          const digestId = `reflection:digest:${runId}:${characterId}:${currentTurn}`;
+          const digestText = `长程记忆提炼（合并 ${olderReflections.length} 段反思，截至回合 ${currentTurn}）：${olderReflections
+            .map(({ summary }) => summary.slice(0, 120))
+            .join(" | ")}`.slice(0, 600);
+          this.db
+            .query(
+              `INSERT OR REPLACE INTO memories
+                (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility, pinned, archived)
+               VALUES (?, ?, ?, ?, 'reflection', NULL, ?, ?, ?, 80, 90, 0, 0)`,
+            )
+            .run(
+              digestId,
+              runId,
+              characterId,
+              `epoch:digest:${currentTurn}`,
+              currentTurn,
+              locationId,
+              digestText,
+            );
+          insertTag.run(digestId, "reflection");
+          insertTag.run(digestId, "epoch_digest");
+          indexMemoryForSearch(this.db, {
+            memoryId: digestId,
+            runId,
+            characterId,
+            summary: digestText,
+            tags: ["reflection", "epoch_digest"],
+          });
+        }
+
         return { archivedCount: toArchive.length, summaryId };
       })
       .immediate();
@@ -451,13 +509,17 @@ export class SqliteGameStore implements GameStore {
   }
 
   upsertEntityLedger(runId: string, entry: EntityLedgerEntry): void {
+    const trust = Math.max(-10, Math.min(10, Math.trunc(entry.trust ?? 0)));
+    const suspicion = Math.max(0, Math.min(10, Math.trunc(entry.suspicion ?? 0)));
     this.db
       .query(
         `INSERT INTO entity_ledger
-          (run_id, character_id, entity_id, stance, known_facts_json, updated_turn)
-         VALUES (?, ?, ?, ?, ?, ?)
+          (run_id, character_id, entity_id, stance, trust, suspicion, known_facts_json, updated_turn)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(run_id, character_id, entity_id) DO UPDATE SET
            stance = excluded.stance,
+           trust = excluded.trust,
+           suspicion = excluded.suspicion,
            known_facts_json = excluded.known_facts_json,
            updated_turn = excluded.updated_turn`,
       )
@@ -466,6 +528,8 @@ export class SqliteGameStore implements GameStore {
         entry.characterId,
         entry.entityId,
         entry.stance,
+        trust,
+        suspicion,
         JSON.stringify([...new Set(entry.knownFacts)].slice(-8)),
         entry.updatedTurn,
       );
@@ -478,12 +542,14 @@ export class SqliteGameStore implements GameStore {
           character_id: string;
           entity_id: string;
           stance: string;
+          trust: number;
+          suspicion: number;
           known_facts_json: string;
           updated_turn: number;
         },
         [string, string]
       >(
-        `SELECT character_id, entity_id, stance, known_facts_json, updated_turn
+        `SELECT character_id, entity_id, stance, trust, suspicion, known_facts_json, updated_turn
          FROM entity_ledger
          WHERE run_id = ? AND character_id = ?
          ORDER BY updated_turn DESC, entity_id ASC`,
@@ -493,6 +559,8 @@ export class SqliteGameStore implements GameStore {
         characterId: row.character_id,
         entityId: row.entity_id,
         stance: row.stance,
+        trust: row.trust,
+        suspicion: row.suspicion,
         knownFacts: JSON.parse(row.known_facts_json) as string[],
         updatedTurn: row.updated_turn,
       }));

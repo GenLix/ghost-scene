@@ -4,5 +4,5 @@
   "description": "盘旋而上的石阶积满尘灰，顶层悬着一口布满星纹裂痕的青铜巨钟。透过残破拱窗可以俯瞰整片灰烬边陲——北岸水磨坊与南边灰湖尽收眼底。",
   "exits": ["north_gate"],
   "visibleCharacterIds": ["su_wan", "smith_zhou", "lu_yuan", "hermit_mo"],
-  "itemIds": []
+  "itemIds": ["bell_mechanism"]
 }

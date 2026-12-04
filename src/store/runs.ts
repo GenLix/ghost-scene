@@ -175,6 +175,15 @@ const WorldEventSchema = z.union([
   z
     .object({
       id: z.string(),
+      type: z.literal("schedule.relocated"),
+      actorId: z.string(),
+      from: z.string(),
+      to: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
       type: z.literal("character.spoke"),
       actorId: z.string(),
       text: z.string(),
@@ -263,7 +272,14 @@ const TurnCommitProjectionSchema = z
           id: z.string().min(1),
           characterId: z.string().min(1),
           eventId: z.string().min(1),
-          kind: z.enum(["canon", "experienced", "witnessed", "hearsay", "inference"]),
+          kind: z.enum([
+            "canon",
+            "experienced",
+            "witnessed",
+            "hearsay",
+            "inference",
+            "reflection",
+          ]),
           sourceCharacterId: z.string().min(1).optional(),
           turn: z.number().int().nonnegative(),
           locationId: z.string().min(1),
@@ -305,6 +321,8 @@ const TurnCommitProjectionSchema = z
             characterId: z.string().min(1),
             entityId: z.string().min(1),
             stance: z.string().min(1).max(64),
+            trust: z.number().int().min(-10).max(10).optional(),
+            suspicion: z.number().int().min(0).max(10).optional(),
             knownFacts: z.array(z.string().min(1).max(300)).max(12),
             updatedTurn: z.number().int().nonnegative(),
           })
@@ -670,6 +688,9 @@ export function previewCharacterInitialization(
   if (!row) throw new Error("CHARACTER_NOT_FOUND");
   if (definition.id !== characterId) throw new Error("CHARACTER_STORY_MISMATCH");
   if (row.initialized === 1) return { initialized: true, memories: [] };
+  if (definition.mode === "scripted") {
+    return { initialized: true, memories: [] };
+  }
   return {
     initialized: false,
     memories: definition.initialMemories.map((memory, index) => ({
@@ -683,6 +704,9 @@ export function previewCharacterInitialization(
       importance: memory.importance,
       credibility: memory.credibility,
       tags: [...new Set(memory.tags)],
+      ...(memory.pinned === true || memory.importance >= 90
+        ? { pinned: true }
+        : {}),
     })),
   };
 }
@@ -730,7 +754,7 @@ export async function ensureCharacterInitialized(
     if (current.initialized === 1) return;
 
     const insertMemory = db.query(
-      "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility) VALUES (?, ?, ?, ?, 'experienced', NULL, 0, ?, ?, ?, ?)",
+      "INSERT INTO memories (id, run_id, character_id, event_id, kind, source_character_id, turn, location_id, summary, importance, credibility, pinned, archived) VALUES (?, ?, ?, ?, 'experienced', NULL, 0, ?, ?, ?, ?, ?, 0)",
     );
     const insertTag = db.query("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)");
     for (const memory of preview.memories) {
@@ -744,6 +768,7 @@ export async function ensureCharacterInitialized(
         memory.summary,
         memory.importance,
         memory.credibility,
+        memory.pinned ? 1 : 0,
       );
       const uniqueTags = [...new Set(memory.tags)];
       for (const tag of uniqueTags) insertTag.run(memoryId, tag);
@@ -942,7 +967,7 @@ export function commitTurn(
         safeProjection.randomState.seed,
         safeProjection.randomState.cursor,
       );
-      commitProjection(db, runId, safeProjection);
+      commitProjection(db, runId, safeProjection, story);
     }
     db.query(
       "INSERT INTO turn_requests (run_id, request_id, result_json) VALUES (?, ?, ?)",
@@ -1093,6 +1118,16 @@ function loadedVisibleWitnesses(
     .map(([characterId]) => ({ characterId, locationId }));
 }
 
+function isScriptedCharacterId(
+  story: StoryRepository,
+  characterId: string,
+): boolean {
+  return (
+    story.characterIndex.characters.find(({ id }) => id === characterId)
+      ?.mode === "scripted"
+  );
+}
+
 function canonicalEventWitnesses(
   story: StoryRepository,
   beforeRun: RunSnapshot,
@@ -1100,24 +1135,30 @@ function canonicalEventWitnesses(
   afterRun: RunSnapshot,
   movementIds: string[],
 ): PerceptionWitness[] {
+  const filterAi = (witnesses: PerceptionWitness[]): PerceptionWitness[] =>
+    witnesses.filter(
+      ({ characterId }) => !isScriptedCharacterId(story, characterId),
+    );
   const run = afterRun;
   if (event.type === "phone.used" || event.type === "item.device_used") {
-    return event.action === "search"
-      ? []
-      : Object.hasOwn(run.characterLocations, event.target)
-        ? [
-            {
-              characterId: event.target,
-              locationId: run.characterLocations[event.target]!,
-            },
-          ]
-        : [];
+    return filterAi(
+      event.action === "search"
+        ? []
+        : Object.hasOwn(run.characterLocations, event.target)
+          ? [
+              {
+                characterId: event.target,
+                locationId: run.characterLocations[event.target]!,
+              },
+            ]
+          : [],
+    );
   }
   if (event.type === "player.moved") {
-    return [
+    return filterAi([
       ...loadedVisibleWitnesses(story, run, event.from),
       ...loadedVisibleWitnesses(story, run, event.to),
-    ];
+    ]);
   }
   if (event.type === "player.spoke") {
     const witnessed = new Map(
@@ -1131,7 +1172,7 @@ function canonicalEventWitnesses(
       characterId: event.characterId,
       locationId: targetLocation,
     });
-    return [...witnessed.values()];
+    return filterAi([...witnessed.values()]);
   }
   if (event.type === "story.event") {
     const witnessed = new Map<string, PerceptionWitness>();
@@ -1162,33 +1203,37 @@ function canonicalEventWitnesses(
       if (!locationId) throw new Error("INVALID_PERCEPTION_MEMORY");
       witnessed.set(actorId, { characterId: actorId, locationId });
     }
-    return [...witnessed.values()];
+    return filterAi([...witnessed.values()]);
   }
-  if (event.type === "character.moved" || event.type === "director.relocated") {
-    return [
+  if (
+    event.type === "character.moved" ||
+    event.type === "director.relocated" ||
+    event.type === "schedule.relocated"
+  ) {
+    return filterAi([
       ...loadedVisibleWitnesses(story, run, event.from),
       ...loadedVisibleWitnesses(story, run, event.to),
       { characterId: event.actorId, locationId: event.to },
-    ];
+    ]);
   }
   if (event.type === "character.waited") {
-    return [
+    return filterAi([
       { characterId: event.actorId, locationId: event.locationId },
       ...loadedVisibleWitnesses(story, run, event.locationId),
-    ];
+    ]);
   }
   if (event.type === "character.spoke") {
     const locationId = run.characterLocations[event.actorId];
     if (!locationId) throw new Error("INVALID_PERCEPTION_MEMORY");
     if (event.channel !== "local") {
-      return [{ characterId: event.actorId, locationId }];
+      return filterAi([{ characterId: event.actorId, locationId }]);
     }
-    return [
+    return filterAi([
       { characterId: event.actorId, locationId },
       ...loadedVisibleWitnesses(story, run, locationId),
-    ];
+    ]);
   }
-  return loadedVisibleWitnesses(story, run, run.currentLocationId);
+  return filterAi(loadedVisibleWitnesses(story, run, run.currentLocationId));
 }
 
 function reconstructPerceptions(
@@ -1237,7 +1282,10 @@ function reconstructPerceptions(
         throw new Error("INVALID_PERCEPTION_MEMORY");
       }
       run.characterLocations[event.actorId] = event.to;
-    } else if (event.type === "director.relocated") {
+    } else if (
+      event.type === "director.relocated" ||
+      event.type === "schedule.relocated"
+    ) {
       if (event.from !== run.characterLocations[event.actorId]) {
         throw new Error("INVALID_PERCEPTION_MEMORY");
       }
@@ -1621,7 +1669,11 @@ function validateProjectionAuthority(
     } else if (event.type === "character.waited") {
       if (!characters.has(event.actorId)) throw new Error("CHARACTER_NOT_FOUND");
       if (!locationIds.has(event.locationId)) throw new Error("UNKNOWN_LOCATION");
-    } else if (event.type === "character.moved" || event.type === "director.relocated") {
+    } else if (
+      event.type === "character.moved" ||
+      event.type === "director.relocated" ||
+      event.type === "schedule.relocated"
+    ) {
       if (!characters.has(event.actorId)) throw new Error("CHARACTER_NOT_FOUND");
       if (!locationIds.has(event.from) || !locationIds.has(event.to)) {
         throw new Error("UNKNOWN_LOCATION");
@@ -1705,10 +1757,28 @@ export interface TurnCommitProjection {
   entityLedgerUpdates?: EntityLedgerEntry[];
 }
 
+function collectEntityNameMap(story?: StoryRepository): Map<string, string> {
+  const names = new Map<string, string>();
+  if (!story) return names;
+  names.set(story.manifest.protagonist.id, story.manifest.protagonist.name);
+  for (const loc of story.worldIndex.locations) {
+    names.set(loc.id, loc.name);
+  }
+  for (const item of story.loadedItems() ?? []) {
+    names.set(item.id, item.name);
+  }
+  for (const entry of story.characterIndex.characters) {
+    const loaded = story.loadedCharacter(entry.id);
+    if (loaded) names.set(entry.id, loaded.name);
+  }
+  return names;
+}
+
 function commitProjection(
   db: Database,
   runId: string,
   projection: TurnCommitProjection,
+  story?: StoryRepository,
 ): void {
   requireId(projection.currentLocationId, "LOCATION_ID_REQUIRED");
   requireId(projection.phaseId, "PHASE_ID_REQUIRED");
@@ -1765,6 +1835,7 @@ function commitProjection(
   const insertTag = db.query(
     "INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)",
   );
+  const entityNames = collectEntityNameMap(story);
   for (const memory of projection.memories) {
     if (!findCharacter.get(runId, memory.characterId)) {
       throw new Error("CHARACTER_NOT_FOUND");
@@ -1786,11 +1857,21 @@ function commitProjection(
     );
     const uniqueTags = [...new Set(memory.tags)];
     for (const tag of uniqueTags) insertTag.run(memory.id, tag);
+    const localizedNames: string[] = [];
+    const locName = entityNames.get(memory.locationId);
+    if (locName) localizedNames.push(locName);
+    for (const tag of uniqueTags) {
+      const name = entityNames.get(tag);
+      if (name) localizedNames.push(name);
+    }
     indexMemoryForSearch(db, {
       memoryId: memory.id,
       runId,
       characterId: memory.characterId,
-      summary: memory.summary,
+      summary:
+        localizedNames.length > 0
+          ? `${memory.summary} ${localizedNames.join(" ")}`
+          : memory.summary,
       tags: uniqueTags,
     });
   }
@@ -1824,10 +1905,12 @@ function commitProjection(
   if (projection.entityLedgerUpdates && projection.entityLedgerUpdates.length > 0) {
     const upsertLedger = db.query(
       `INSERT INTO entity_ledger
-        (run_id, character_id, entity_id, stance, known_facts_json, updated_turn)
-       VALUES (?, ?, ?, ?, ?, ?)
+        (run_id, character_id, entity_id, stance, trust, suspicion, known_facts_json, updated_turn)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(run_id, character_id, entity_id) DO UPDATE SET
          stance = excluded.stance,
+         trust = excluded.trust,
+         suspicion = excluded.suspicion,
          known_facts_json = excluded.known_facts_json,
          updated_turn = excluded.updated_turn`,
     );
@@ -1835,11 +1918,15 @@ function commitProjection(
       if (!findCharacter.get(runId, entry.characterId)) {
         throw new Error("CHARACTER_NOT_FOUND");
       }
+      const trust = Math.max(-10, Math.min(10, Math.trunc(entry.trust ?? 0)));
+      const suspicion = Math.max(0, Math.min(10, Math.trunc(entry.suspicion ?? 0)));
       upsertLedger.run(
         runId,
         entry.characterId,
         entry.entityId,
         entry.stance,
+        trust,
+        suspicion,
         JSON.stringify([...new Set(entry.knownFacts)].slice(-8)),
         entry.updatedTurn,
       );

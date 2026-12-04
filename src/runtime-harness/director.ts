@@ -146,10 +146,12 @@ export type CadenceReason =
 export interface DirectorCadenceInput {
   protagonist: ProtagonistDefinition;
   cadenceReason: CadenceReason;
+  allowAwaken?: boolean;
   worldState: {
     turn: number;
     phaseId: string;
     currentLocationId: string;
+    timeOfDay?: string;
     flags: Record<string, boolean>;
     completedBeatIds: string[];
     confirmedLocationIds: string[];
@@ -158,11 +160,30 @@ export interface DirectorCadenceInput {
     characters: Array<{
       id: string;
       name: string;
+      mode?: "ai" | "scripted";
       homeLocationId: string;
       currentLocationId: string;
+      trust?: number;
+      suspicion?: number;
     }>;
     blockedCharacterIds: string[];
     validLocations: Array<{ id: string; name: string }>;
+    progress?: {
+      totalBeats: number;
+      completedBeatIds: string[];
+      remainingBeats: Array<{
+        id: string;
+        phaseId: string;
+        locationId?: string;
+      }>;
+      endings: Array<{
+        id: string;
+        title: string;
+        requiresBeatIds: string[];
+      }>;
+      stagnationCount: number;
+      timeOfDay?: string;
+    };
   };
   recentWorldLog: Array<
     Pick<WorldLogEntry, "seq" | "turn" | "actionType" | "locationId" | "summary">
@@ -208,7 +229,14 @@ function buildDirectorCadenceSchema(
   input: DirectorCadenceInput,
 ): z.ZodType<DirectorCadenceDirective> {
   const eligibleEventIds = [...new Set(input.eligibleEvents.map(({ id }) => id))];
-  const validCharacterIds = Object.keys(input.worldState.characterLocations);
+  const scriptedIds = new Set(
+    input.worldState.characters
+      .filter((c) => c.mode === "scripted")
+      .map((c) => c.id),
+  );
+  const validCharacterIds = Object.keys(input.worldState.characterLocations).filter(
+    (id) => !scriptedIds.has(id),
+  );
   const blockedCharacterIds = new Set(input.worldState.blockedCharacterIds);
   const relocatableCharacterIds = validCharacterIds.filter(
     (id) => !blockedCharacterIds.has(id),
@@ -216,6 +244,17 @@ function buildDirectorCadenceSchema(
   const validLocationIds = [
     ...new Set(input.worldState.validLocations.map(({ id }) => id)),
   ];
+  const eventActorIds = new Set(
+    input.eligibleEvents.flatMap((event) => event.actorIds),
+  );
+  const awakenCandidates =
+    input.allowAwaken === false
+      ? []
+      : validCharacterIds.filter(
+          (id) =>
+            input.worldState.characterLocations[id] ===
+              input.worldState.currentLocationId || eventActorIds.has(id),
+        );
 
   const relocations =
     relocatableCharacterIds.length === 0 || validLocationIds.length === 0
@@ -286,7 +325,7 @@ function buildDirectorCadenceSchema(
   return z
     .object({
       eventIds: uniqueEnumArray(eligibleEventIds, MAX_DIRECTOR_CANDIDATE_EVENTS),
-      awakenCharacterIds: uniqueEnumArray(validCharacterIds, 16),
+      awakenCharacterIds: uniqueEnumArray(awakenCandidates, 16),
       relocations,
       characterDirections,
       directorNotes: z.string().max(2_000).default(""),
@@ -307,6 +346,8 @@ const HYBRID_DIRECTOR_SYSTEM = [
   "CLOSED-WORLD CANON: Only validLocations, worldState, and authored characters/items exist. If the player mentions an unauthored place, faction, or item (e.g., an invented shop or rumor), NEVER confirm it as a real rumor or invent its location; instruct NPCs to honestly deny knowledge in character.",
   "NO STALKING RELOCATIONS: NPCs belong to their homeLocationId and daily posts. Do NOT relocate an NPC merely to follow or chase a moving player or keep an old greeting active. Only relocate an NPC when there is a compelling in-world story reason. During normal exploration, prefer returning empty relocations: [], characterDirections: [], and awakenCharacterIds: [].",
   "RESPECT CHARACTER DUTIES: Never forbid a key NPC from sharing the core plot guidance they legitimately hold once the player reaches or asks them.",
+  "PROGRESS AWARENESS & ZERO-INTERRUPT EXPLORATION: Inspect worldState.progress (remainingBeats, endings, stagnationCount, timeOfDay) to know where the player stands on the main plot. When allowAwaken is false (passive exploration), awakenCharacterIds MUST be [] — never interrupt exploration with unprompted NPC chatter; only leave subtle characterDirections if the player is genuinely stalled.",
+  "SCRIPTED NPCS: Characters with mode 'scripted' are deterministic functional NPCs (e.g. merchants); never awaken, relocate, or issue characterDirections to them.",
   "eventIds MUST only contain IDs from eligibleEvents; when eligibleEvents is empty, eventIds MUST be [] (NEVER copy world_log seq numbers into eventIds).",
   "Do not awaken NPCs unnecessarily on passive movement unless a genuinely notable moment warrants an unprompted remark.",
   "Keep each characterDirection concise and focused (only issue/update for NPCs whose staging truly needs to change), use exact character names from worldState.characters, never write dialogue directly, and never leak one character's secrets to another.",
@@ -391,11 +432,32 @@ export async function planDirectorCadence(
   if (directive.eventIds.some((id) => !eligibleEventIds.has(id))) {
     throw new Error("MODEL_OUTPUT_INVALID");
   }
-  const validCharacterIds = new Set(Object.keys(input.worldState.characterLocations));
+  const scriptedIds = new Set(
+    input.worldState.characters
+      .filter((c) => c.mode === "scripted")
+      .map((c) => c.id),
+  );
+  const validCharacterIds = new Set(
+    Object.keys(input.worldState.characterLocations).filter(
+      (id) => !scriptedIds.has(id),
+    ),
+  );
   const blockedCharacterIds = new Set(input.worldState.blockedCharacterIds);
   const validLocationIds = new Set(input.worldState.validLocations.map(({ id }) => id));
 
-  if (directive.awakenCharacterIds.some((id) => !validCharacterIds.has(id))) {
+  const eventActorIds = new Set(
+    input.eligibleEvents.flatMap((event) => event.actorIds),
+  );
+  const allowedAwakenIds = new Set(
+    input.allowAwaken === false
+      ? []
+      : [...validCharacterIds].filter(
+          (id) =>
+            input.worldState.characterLocations[id] ===
+              input.worldState.currentLocationId || eventActorIds.has(id),
+        ),
+  );
+  if (directive.awakenCharacterIds.some((id) => !allowedAwakenIds.has(id))) {
     throw new Error("MODEL_OUTPUT_INVALID");
   }
   const relocatedIds = new Set<string>();
