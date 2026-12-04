@@ -1,0 +1,8 @@
+{
+  "id": "signal_tunnel",
+  "name": "雪埋信号洞",
+  "description": "隐匿在北坡雪檐下的干爽拱形砖洞，炭盆散发着微弱暖意，木桌正中放着一枚精密的电码铜轮。",
+  "exits": ["pine_ridge"],
+  "visibleCharacterIds": ["chief_gu", "mechanic_chen", "engineer_shen", "watcher_bai", "clerk_lin"],
+  "itemIds": ["cipher_wheel"]
+}

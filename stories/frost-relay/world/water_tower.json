@@ -1,0 +1,8 @@
+{
+  "id": "water_tower",
+  "name": "结冰水塔",
+  "description": "挂满粗大冰柱的蒸汽机车补水塔，铁梯旁干爽的检修木箱里放着一盒密封的高寒保险线圈。",
+  "exits": ["snow_bridge"],
+  "visibleCharacterIds": ["chief_gu", "mechanic_chen", "engineer_shen", "watcher_bai", "clerk_lin"],
+  "itemIds": ["fuse_coil"]
+}

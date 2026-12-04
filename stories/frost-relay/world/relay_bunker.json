@@ -1,0 +1,9 @@
+{
+  "id": "relay_bunker",
+  "name": "地下备用机房",
+  "description": "厚重混凝土浇筑的避雪地下发报室，主备用发报机已接通待机绿灯，转轴处正空缺一枚标准电码铜轮。",
+  "image": "assets/relay-bunker.svg",
+  "exits": ["east_siding"],
+  "visibleCharacterIds": ["chief_gu", "mechanic_chen", "engineer_shen", "watcher_bai", "clerk_lin"],
+  "itemIds": []
+}

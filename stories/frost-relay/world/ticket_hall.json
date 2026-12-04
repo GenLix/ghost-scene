@@ -1,0 +1,8 @@
+{
+  "id": "ticket_hall",
+  "name": "候车票厅",
+  "description": "木质售票窗前燃着一只铸铁煤炉，墙面钉着泛蓝的站区线路图，柜台木匣内放着一枚刻字的黄铜通行匙。",
+  "exits": ["platform", "telegraph_room", "canteen"],
+  "visibleCharacterIds": ["chief_gu", "mechanic_chen", "engineer_shen", "watcher_bai", "clerk_lin"],
+  "itemIds": ["station_map", "copper_passkey"]
+}

@@ -1,0 +1,85 @@
+{
+  "formalMapImage": "assets/station-map.svg",
+  "formalMapConditions": [
+    {
+      "type": "item_holder",
+      "itemId": "station_map",
+      "holderType": "player",
+      "holderId": "player"
+    }
+  ],
+  "locations": [
+    {
+      "id": "platform",
+      "file": "world/platform.json",
+      "name": "霜岭月台",
+      "exits": ["ticket_hall", "canteen", "coal_yard", "east_siding"]
+    },
+    {
+      "id": "ticket_hall",
+      "file": "world/ticket_hall.json",
+      "name": "候车票厅",
+      "exits": ["platform", "telegraph_room", "canteen"]
+    },
+    {
+      "id": "canteen",
+      "file": "world/canteen.json",
+      "name": "补给食堂",
+      "exits": ["platform", "ticket_hall", "coal_yard"]
+    },
+    {
+      "id": "telegraph_room",
+      "file": "world/telegraph_room.json",
+      "name": "电报机房",
+      "exits": ["ticket_hall", "switch_tower"]
+    },
+    {
+      "id": "coal_yard",
+      "file": "world/coal_yard.json",
+      "name": "煤场棚屋",
+      "exits": ["platform", "canteen", "switch_tower"]
+    },
+    {
+      "id": "switch_tower",
+      "file": "world/switch_tower.json",
+      "name": "北道岔塔",
+      "exits": ["telegraph_room", "coal_yard", "snow_bridge"]
+    },
+    {
+      "id": "snow_bridge",
+      "file": "world/snow_bridge.json",
+      "name": "铁架雪桥",
+      "exits": ["switch_tower", "water_tower", "pine_ridge"]
+    },
+    {
+      "id": "water_tower",
+      "file": "world/water_tower.json",
+      "name": "结冰水塔",
+      "exits": ["snow_bridge"]
+    },
+    {
+      "id": "pine_ridge",
+      "file": "world/pine_ridge.json",
+      "name": "松风北坡",
+      "exits": ["snow_bridge", "east_siding", "signal_tunnel"]
+    },
+    {
+      "id": "signal_tunnel",
+      "file": "world/signal_tunnel.json",
+      "name": "雪埋信号洞",
+      "exits": ["pine_ridge"]
+    },
+    {
+      "id": "east_siding",
+      "file": "world/east_siding.json",
+      "name": "东侧岔线",
+      "exits": ["platform", "pine_ridge", "relay_bunker"]
+    },
+    {
+      "id": "relay_bunker",
+      "file": "world/relay_bunker.json",
+      "name": "地下备用机房",
+      "exits": ["east_siding"]
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "id": "platform",
+  "name": "霜岭月台",
+  "description": "积雪没过脚踝的山地铁路月台，铁皮雨棚下挂着结满冰棱的站牌，一根铸铁站台气压柱牢牢铆在站柱旁。",
+  "image": "assets/platform.svg",
+  "exits": ["ticket_hall", "canteen", "coal_yard", "east_siding"],
+  "visibleCharacterIds": ["chief_gu", "mechanic_chen", "engineer_shen", "watcher_bai", "clerk_lin"],
+  "itemIds": ["barometer_pillar"]
+}

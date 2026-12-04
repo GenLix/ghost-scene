@@ -1,0 +1,8 @@
+{
+  "id": "switch_tower",
+  "name": "北道岔塔",
+  "description": "高耸在站区北侧的木石道岔值班塔，透过结霜玻璃可俯瞰整个铁架雪桥与北段架空电报线。",
+  "exits": ["telegraph_room", "coal_yard", "snow_bridge"],
+  "visibleCharacterIds": ["chief_gu", "mechanic_chen", "engineer_shen", "watcher_bai", "clerk_lin"],
+  "itemIds": []
+}

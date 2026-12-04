@@ -1,0 +1,8 @@
+{
+  "id": "east_siding",
+  "name": "东侧岔线",
+  "description": "半埋在积雪中的废弃机车岔道，尽头崖壁嵌着一扇覆满白霜的重型防冻铁门，锁孔上刻着“东岔应急”字样。",
+  "exits": ["platform", "pine_ridge", "relay_bunker"],
+  "visibleCharacterIds": ["chief_gu", "mechanic_chen", "engineer_shen", "watcher_bai", "clerk_lin"],
+  "itemIds": []
+}

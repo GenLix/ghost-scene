@@ -1,0 +1,8 @@
+{
+  "id": "coal_yard",
+  "name": "煤场棚屋",
+  "description": "堆满黑煤与备用枕木的木架棚屋，锅炉房铁门透出暗红火光，木工具案上摆着一袋重型扳手组。",
+  "exits": ["platform", "canteen", "switch_tower"],
+  "visibleCharacterIds": ["chief_gu", "mechanic_chen", "engineer_shen", "watcher_bai", "clerk_lin"],
+  "itemIds": ["wrench_set"]
+}

@@ -9,10 +9,13 @@
     "test": "bun test --path-ignore-patterns='tests/e2e/**'",
     "story:check": "bun scripts/check-story.ts stories/fixture",
     "story:check:adventure": "bun scripts/check-story.ts stories/ashen-frontier",
+    "story:check:holdout": "bun scripts/check-story.ts stories/frost-relay",
     "story:check:release": "bun scripts/check-story.ts",
     "smoke:model": "bun scripts/smoke-model.ts",
     "observe:adventure": "bun scripts/observe-playthrough.ts",
     "observe:adventure:offline": "bun scripts/observe-playthrough.ts --offline",
+    "observe:holdout": "bun scripts/observe-holdout.ts",
+    "observe:holdout:offline": "bun scripts/observe-holdout.ts --offline",
     "check": "./scripts/check.sh"
   },
   "devDependencies": {

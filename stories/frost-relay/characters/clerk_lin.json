@@ -1,0 +1,86 @@
+{
+  "id": "clerk_lin",
+  "name": "林司务",
+  "mode": "scripted",
+  "publicDescription": "穿着洗得发白的蓝布罩衣的食堂司务，柜台后摆着一排保温铝壶与红蜡信号棒，手里捏着配给登记簿。",
+  "profile": "补给食堂功能型后勤司务，仅按站务配额核发暖水壶与信号焰火，不参与闲聊与站务调查。",
+  "goals": ["按站务配额准确分发防寒与应急补给"],
+  "abilities": ["补给登记", "定量发放"],
+  "relationships": [
+    {
+      "characterId": "chief_gu",
+      "description": "站务主管，负责审批食堂冬储配额。"
+    }
+  ],
+  "initialLocationId": "canteen",
+  "initialMemories": [],
+  "scripted": {
+    "greeting": "周督察请登记！本食堂可按配额领取【暖水壶】与【信号焰火】，说“清单”查看明细，要领哪样直接报名称即可。",
+    "fallbackReply": "食堂只管按单发补给，不打听机房和线路的事。看清单请说“清单”，领物资请说“领暖水壶”或“领信号焰火”。",
+    "rules": [
+      {
+        "id": "list_supplies",
+        "keywords": ["清单", "补给", "物资", "菜单", "有什么"],
+        "conditions": [],
+        "reply": "今日配给清单：1. 暖水壶（灌满热姜茶驱寒，说“领暖水壶”签收）；2. 信号焰火（暴雪夜应急照明，说“领信号焰火”签收）。",
+        "effects": []
+      },
+      {
+        "id": "issue_thermos",
+        "keywords": ["暖水壶", "水壶", "姜茶"],
+        "conditions": [
+          {
+            "type": "item_holder",
+            "itemId": "hot_thermos",
+            "holderType": "character",
+            "holderId": "clerk_lin"
+          }
+        ],
+        "reply": "登记好了！这只暖水壶刚灌满滚烫姜茶，您拿稳了，上雪坡前喝一口最顶事。",
+        "effects": [
+          {
+            "type": "transfer_item",
+            "itemId": "hot_thermos",
+            "to": { "type": "player", "id": "player" }
+          },
+          { "type": "set_flag", "id": "issued_hot_thermos", "value": true }
+        ]
+      },
+      {
+        "id": "sold_out_thermos",
+        "keywords": ["暖水壶", "水壶", "姜茶"],
+        "conditions": [{ "type": "flag", "id": "issued_hot_thermos", "equals": true }],
+        "reply": "您的那份暖水壶刚才已经签收领走了，站里暂不重复发放。",
+        "effects": []
+      },
+      {
+        "id": "issue_flare",
+        "keywords": ["焰火", "信号焰火", "信号棒"],
+        "conditions": [
+          {
+            "type": "item_holder",
+            "itemId": "flare_stick",
+            "holderType": "character",
+            "holderId": "clerk_lin"
+          }
+        ],
+        "reply": "信号焰火已登记核发，红蜡封口防潮，请妥善收在风衣内袋里。",
+        "effects": [
+          {
+            "type": "transfer_item",
+            "itemId": "flare_stick",
+            "to": { "type": "player", "id": "player" }
+          },
+          { "type": "set_flag", "id": "issued_flare_stick", "value": true }
+        ]
+      },
+      {
+        "id": "sold_out_flare",
+        "keywords": ["焰火", "信号焰火", "信号棒"],
+        "conditions": [{ "type": "flag", "id": "issued_flare_stick", "equals": true }],
+        "reply": "配额内的信号焰火已经发给您了，目前库存已清。",
+        "effects": []
+      }
+    ]
+  }
+}

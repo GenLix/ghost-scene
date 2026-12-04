@@ -1,0 +1,8 @@
+{
+  "id": "telegraph_room",
+  "name": "电报机房",
+  "description": "北墙嵌着一台厚重的总闸配电盘，报务桌上的主电键沉寂无声，桌角摆着一台军绿色的手摇短波电台。",
+  "exits": ["ticket_hall", "switch_tower"],
+  "visibleCharacterIds": ["chief_gu", "mechanic_chen", "engineer_shen", "watcher_bai", "clerk_lin"],
+  "itemIds": ["signal_switchboard", "field_radio"]
+}

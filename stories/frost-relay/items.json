@@ -1,0 +1,324 @@
+[
+  {
+    "id": "station_logbook",
+    "name": "霜岭站务手册",
+    "description": "封皮覆着防潮油布的铁路电讯督察手册，附带站区雪崩预案、北坡隧道纪要与备用机房规程。",
+    "placement": "portable",
+    "initialHolder": { "type": "player", "id": "player" },
+    "actions": ["inspect"],
+    "useOutcomes": [],
+    "capabilities": {
+      "archive": {
+        "label": "查阅站务手册",
+        "pages": [
+          {
+            "id": "avalanche_notice",
+            "file": "archives/avalanche_notice.json",
+            "title": "雪崩断线通报",
+            "snippet": "记录霜岭段架空电报线在强暴雪中的断联位置与风向特征。",
+            "keywords": ["雪崩", "断线", "电报", "暴雪"],
+            "conditions": []
+          },
+          {
+            "id": "tunnel_map_note",
+            "file": "archives/tunnel_map_note.json",
+            "title": "北坡信号洞纪要",
+            "snippet": "说明松风北坡旧信号洞的位置与防雪护目镜使用规范。",
+            "keywords": ["信号洞", "北坡", "护目镜", "白老"],
+            "conditions": []
+          },
+          {
+            "id": "bunker_protocol",
+            "file": "archives/bunker_protocol.json",
+            "title": "地下备用机房规程",
+            "snippet": "记载东侧岔线地下机房的开启钥匙与电码铜轮装机步骤。",
+            "keywords": ["机房", "岔线", "铜轮", "钥匙"],
+            "conditions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "barometer_pillar",
+    "name": "站台气压柱",
+    "description": "铆接在霜岭月台铸铁立柱上的水银气压观测柱，底部刻度盘刻着各段线路的积雪预警值。",
+    "placement": "scene",
+    "initialHolder": { "type": "location", "id": "platform" },
+    "actions": ["inspect", "use"],
+    "useOutcomes": [
+      {
+        "conditions": [{ "type": "flag", "id": "barometer_checked", "equals": false }],
+        "effects": [{ "type": "set_flag", "id": "barometer_checked", "value": true }],
+        "narrative": [
+          "你轻叩站台气压柱玻璃罩，指针骤降至暴雪警戒线，下方黄铜铭牌提示：“架空线中断时，请凭通行匙启东侧岔线地下备用机房。”"
+        ]
+      },
+      {
+        "conditions": [{ "type": "flag", "id": "barometer_checked", "equals": true }],
+        "effects": [],
+        "narrative": [
+          "气压柱指针依然死死停在暴雪警戒线，铭牌上的地下机房应急提示清晰可见。"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "signal_switchboard",
+    "name": "总闸配电盘",
+    "description": "固定在电报机房北墙上的厚重胶木配电总闸，连着北道岔塔与东侧岔线应急回路。",
+    "placement": "scene",
+    "initialHolder": { "type": "location", "id": "telegraph_room" },
+    "actions": ["inspect", "use"],
+    "useOutcomes": [
+      {
+        "conditions": [{ "type": "flag", "id": "switchboard_tested", "equals": false }],
+        "effects": [{ "type": "set_flag", "id": "switchboard_tested", "value": true }],
+        "narrative": [
+          "你扳动总闸配电盘的检测开关，主干架空线彻底断路，唯有标着“东侧备用机房”的绿灯微微亮了一下。"
+        ]
+      },
+      {
+        "conditions": [{ "type": "flag", "id": "switchboard_tested", "equals": true }],
+        "effects": [],
+        "narrative": [
+          "配电盘上东侧备用回路仍保持微弱待机绿光，等待地下机房装入电码铜轮后合闸发报。"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "station_map",
+    "name": "站区线路图",
+    "description": "绘有霜岭月台、电报机房、北道岔塔、雪桥与东侧岔线的蓝晒工程图，随身携带即可展开完整地图。",
+    "placement": "portable",
+    "initialHolder": { "type": "location", "id": "ticket_hall" },
+    "actions": ["inspect", "take", "drop"],
+    "useOutcomes": []
+  },
+  {
+    "id": "copper_passkey",
+    "name": "黄铜通行匙",
+    "description": "刻有“东岔应急”编号的厚重黄铜钥匙，专门用于开启东侧岔线尽头的防冻铁门。",
+    "placement": "portable",
+    "initialHolder": { "type": "location", "id": "ticket_hall" },
+    "actions": ["inspect", "take", "drop", "use"],
+    "useTargets": ["east_siding"],
+    "useOutcomes": [
+      {
+        "targetId": "east_siding",
+        "conditions": [{ "type": "flag", "id": "bunker_unlocked", "equals": false }],
+        "effects": [
+          { "type": "set_flag", "id": "bunker_unlocked", "value": true },
+          { "type": "reveal_location", "locationId": "relay_bunker" },
+          { "type": "advance_phase", "phaseId": "restore" }
+        ],
+        "narrative": [
+          "黄铜通行匙咬合冰封锁芯，厚重的防雪铁门发出沉闷咯吱声缓缓推开，露出通往地下备用机房的铁梯。"
+        ]
+      },
+      {
+        "targetId": "east_siding",
+        "conditions": [{ "type": "flag", "id": "bunker_unlocked", "equals": true }],
+        "effects": [],
+        "narrative": [
+          "地下备用机房的防雪铁门已经敞开，沿着铁梯向下即可进入。"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "snow_goggles",
+    "name": "防雪护目镜",
+    "description": "装有琥珀色防眩镜片的皮框护目镜，可在强吹雪中辨清松风北坡被埋住的信号洞口。",
+    "placement": "portable",
+    "initialHolder": { "type": "location", "id": "canteen" },
+    "actions": ["inspect", "take", "drop", "use"],
+    "useTargets": ["pine_ridge"],
+    "useOutcomes": [
+      {
+        "targetId": "pine_ridge",
+        "conditions": [{ "type": "flag", "id": "tunnel_found", "equals": false }],
+        "effects": [
+          { "type": "set_flag", "id": "tunnel_found", "value": true },
+          { "type": "reveal_location", "locationId": "signal_tunnel" }
+        ],
+        "narrative": [
+          "你戴上防雪护目镜抵住扑面冰粒，琥珀镜片过滤掉刺眼雪盲，松风北坡雪檐下方一道半掩的信号洞木门顿时清晰浮现。"
+        ]
+      },
+      {
+        "targetId": "pine_ridge",
+        "conditions": [{ "type": "flag", "id": "tunnel_found", "equals": true }],
+        "effects": [],
+        "narrative": [
+          "通往雪埋信号洞的踩实雪径就在松树崖壁下方。"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "field_radio",
+    "name": "手摇短波电台",
+    "description": "带折迭天线的军绿手摇短波收发机，可与顾站长、老陈及沈技师进行隔空通话或简讯联络。",
+    "placement": "portable",
+    "initialHolder": { "type": "location", "id": "telegraph_room" },
+    "actions": ["inspect", "take", "drop"],
+    "useOutcomes": [],
+    "capabilities": {
+      "communicator": {
+        "label": "短波电台",
+        "history": true,
+        "contacts": [
+          {
+            "id": "chief_gu",
+            "name": "顾站长",
+            "callable": true,
+            "messageable": true,
+            "callLabel": "呼叫顾站长",
+            "messageLabel": "发报给顾站长"
+          },
+          {
+            "id": "engineer_shen",
+            "name": "沈技师",
+            "callable": true,
+            "messageable": true,
+            "callLabel": "呼叫沈技师",
+            "messageLabel": "发报给沈技师"
+          },
+          {
+            "id": "mechanic_chen",
+            "name": "老陈",
+            "callable": true,
+            "messageable": true,
+            "callLabel": "呼叫老陈",
+            "messageLabel": "发报给老陈"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "wrench_set",
+    "name": "重型扳手组",
+    "description": "捆在帆布袋里的三把锻钢铁路扳手，油渍斑斑却沉手结实，适合紧固冻松的接线柱。",
+    "placement": "portable",
+    "initialHolder": { "type": "location", "id": "coal_yard" },
+    "actions": ["inspect", "take", "drop", "use"],
+    "useOutcomes": [
+      {
+        "conditions": [{ "type": "flag", "id": "wrench_checked", "equals": false }],
+        "effects": [{ "type": "set_flag", "id": "wrench_checked", "value": true }],
+        "narrative": [
+          "你清点了一遍重型扳手组，三把开口扳手咬合完好，随时能应对冻僵的机箱螺栓。"
+        ]
+      },
+      {
+        "conditions": [{ "type": "flag", "id": "wrench_checked", "equals": true }],
+        "effects": [],
+        "narrative": [
+          "帆布袋里的锻钢扳手整齐稳妥。"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "fuse_coil",
+    "name": "高寒保险线圈",
+    "description": "密封在锡盒里的防冻铜丝保险线圈，可在极寒环境下稳定地下发报机电流。",
+    "placement": "portable",
+    "initialHolder": { "type": "location", "id": "water_tower" },
+    "actions": ["inspect", "take", "drop", "use"],
+    "useOutcomes": [
+      {
+        "conditions": [{ "type": "flag", "id": "fuse_primed", "equals": false }],
+        "effects": [{ "type": "set_flag", "id": "fuse_primed", "value": true }],
+        "narrative": [
+          "你擦去锡盒外层冰霜，高寒保险线圈绕组完好无断丝，已做好接入备用机房的准备。"
+        ]
+      },
+      {
+        "conditions": [{ "type": "flag", "id": "fuse_primed", "equals": true }],
+        "effects": [],
+        "narrative": [
+          "高寒保险线圈干燥完好，随时可以接入。"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cipher_wheel",
+    "name": "电码铜轮",
+    "description": "刻满铁路紧急呼号齿纹的精密黄铜转轮，是启动地下备用发报机发送求救电波的核心部件。",
+    "placement": "portable",
+    "initialHolder": { "type": "location", "id": "signal_tunnel" },
+    "actions": ["inspect", "take", "drop", "use"],
+    "useTargets": ["relay_bunker"],
+    "useOutcomes": [
+      {
+        "targetId": "relay_bunker",
+        "conditions": [{ "type": "flag", "id": "signal_transmitted", "equals": false }],
+        "effects": [{ "type": "set_flag", "id": "signal_transmitted", "value": true }],
+        "narrative": [
+          "你将电码铜轮稳稳卡进备用发报机主轴并合上总闸，清脆的嘀嗒电码穿透风雪飞向山外总调度室。"
+        ]
+      },
+      {
+        "targetId": "relay_bunker",
+        "conditions": [{ "type": "flag", "id": "signal_transmitted", "equals": true }],
+        "effects": [],
+        "narrative": [
+          "电码铜轮匀速旋转，山外总调度室的回执灯持续亮起。"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hot_thermos",
+    "name": "暖水壶",
+    "description": "林司务灌满姜茶的铝壳保温水壶，拧开便散出辛辣热气。",
+    "placement": "portable",
+    "initialHolder": { "type": "character", "id": "clerk_lin" },
+    "actions": ["inspect", "take", "drop", "use"],
+    "useOutcomes": [
+      {
+        "conditions": [{ "type": "flag", "id": "drank_tea", "equals": false }],
+        "effects": [{ "type": "set_flag", "id": "drank_tea", "value": true }],
+        "narrative": [
+          "你喝下一口滚烫姜茶，冻僵的指节迅速回暖，思路也清醒不少。"
+        ]
+      },
+      {
+        "conditions": [{ "type": "flag", "id": "drank_tea", "equals": true }],
+        "effects": [],
+        "narrative": [
+          "水壶里还余温尚存，随时可以再润一口驱寒。"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "flare_stick",
+    "name": "信号焰火",
+    "description": "涂着防潮红蜡的铁路应急信号棒，拉燃后可在暴雪夜照亮整条岔线。",
+    "placement": "portable",
+    "initialHolder": { "type": "character", "id": "clerk_lin" },
+    "actions": ["inspect", "take", "drop", "use"],
+    "useOutcomes": [
+      {
+        "conditions": [{ "type": "flag", "id": "flare_checked", "equals": false }],
+        "effects": [{ "type": "set_flag", "id": "flare_checked", "value": true }],
+        "narrative": [
+          "你检查了信号焰火的拉火环，红蜡密封完好，遇暴雪也能一拉即燃。"
+        ]
+      },
+      {
+        "conditions": [{ "type": "flag", "id": "flare_checked", "equals": true }],
+        "effects": [],
+        "narrative": [
+          "信号焰火密封良好，妥善收在随身风衣内袋。"
+        ]
+      }
+    ]
+  }
+]

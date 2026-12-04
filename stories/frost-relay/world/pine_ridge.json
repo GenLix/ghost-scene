@@ -1,0 +1,8 @@
+{
+  "id": "pine_ridge",
+  "name": "松风北坡",
+  "description": "迎风而立的冷杉雪坡，狂风卷起漫天白毛雪，若无防雪护目镜遮挡强光雪盲，很难辨出雪檐下掩埋的旧洞口。",
+  "exits": ["snow_bridge", "east_siding", "signal_tunnel"],
+  "visibleCharacterIds": ["chief_gu", "mechanic_chen", "engineer_shen", "watcher_bai", "clerk_lin"],
+  "itemIds": []
+}

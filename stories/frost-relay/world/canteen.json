@@ -1,0 +1,8 @@
+{
+  "id": "canteen",
+  "name": "补给食堂",
+  "description": "弥漫着热姜茶与松木烟气的狭长食堂，林司务守在配给柜台后，靠窗长凳上搁着一副防雪护目镜。",
+  "exits": ["platform", "ticket_hall", "coal_yard"],
+  "visibleCharacterIds": ["chief_gu", "mechanic_chen", "engineer_shen", "watcher_bai", "clerk_lin"],
+  "itemIds": ["snow_goggles"]
+}

@@ -1,0 +1,116 @@
+{
+  "id": "frost_relay",
+  "title": "霜岭电报站",
+  "version": "1",
+  "protagonist": {
+    "id": "player",
+    "name": "周明远",
+    "background": "奉命核查暴雪断联事故的铁路电讯督察员，独自携站务手册乘末班检修车抵达大雪封山的霜岭电报站。",
+    "abilities": ["电讯排查", "寒区勘察", "机务检修"],
+    "relationships": [
+      {
+        "characterId": "chief_gu",
+        "description": "霜岭电报站值班站长，掌管站台调度与应急通行钥匙。"
+      },
+      {
+        "characterId": "mechanic_chen",
+        "description": "煤场棚屋的老司炉兼机修工，熟悉全站供暖与水塔管道。"
+      },
+      {
+        "characterId": "engineer_shen",
+        "description": "北道岔塔的年轻电讯工程师，负责短波中继与线路测试。"
+      },
+      {
+        "characterId": "watcher_bai",
+        "description": "退休后守在松风北坡信号洞的老巡道员，熟悉旧备用机房。"
+      },
+      {
+        "characterId": "clerk_lin",
+        "description": "补给食堂的林司务，按站务配额分发暖水壶与信号焰火。"
+      }
+    ]
+  },
+  "initialLocationId": "platform",
+  "initialPhaseId": "survey",
+  "initialConfirmedLocationIds": [
+    "platform",
+    "ticket_hall",
+    "canteen",
+    "telegraph_room",
+    "coal_yard",
+    "switch_tower",
+    "snow_bridge",
+    "water_tower",
+    "pine_ridge",
+    "east_siding"
+  ],
+  "capabilities": {
+    "map": true,
+    "inventory": true
+  },
+  "directorCadence": {
+    "onLocationChange": false,
+    "everyNActions": 10,
+    "onWait": true
+  },
+  "timeCycle": {
+    "periods": ["拂晓", "正午", "黄昏", "深夜"],
+    "turnsPerPeriod": 12
+  },
+  "itemsFile": "items.json",
+  "initialItemHolders": [
+    {
+      "itemId": "station_logbook",
+      "holder": { "type": "player", "id": "player" }
+    },
+    {
+      "itemId": "barometer_pillar",
+      "holder": { "type": "location", "id": "platform" }
+    },
+    {
+      "itemId": "signal_switchboard",
+      "holder": { "type": "location", "id": "telegraph_room" }
+    },
+    {
+      "itemId": "station_map",
+      "holder": { "type": "location", "id": "ticket_hall" }
+    },
+    {
+      "itemId": "copper_passkey",
+      "holder": { "type": "location", "id": "ticket_hall" }
+    },
+    {
+      "itemId": "snow_goggles",
+      "holder": { "type": "location", "id": "canteen" }
+    },
+    {
+      "itemId": "field_radio",
+      "holder": { "type": "location", "id": "telegraph_room" }
+    },
+    {
+      "itemId": "wrench_set",
+      "holder": { "type": "location", "id": "coal_yard" }
+    },
+    {
+      "itemId": "fuse_coil",
+      "holder": { "type": "location", "id": "water_tower" }
+    },
+    {
+      "itemId": "cipher_wheel",
+      "holder": { "type": "location", "id": "signal_tunnel" }
+    },
+    {
+      "itemId": "hot_thermos",
+      "holder": { "type": "character", "id": "clerk_lin" }
+    },
+    {
+      "itemId": "flare_stick",
+      "holder": { "type": "character", "id": "clerk_lin" }
+    }
+  ],
+  "assets": [
+    "assets/station-map.svg",
+    "assets/platform.svg",
+    "assets/relay-bunker.svg"
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "phases": [
+    { "id": "survey" },
+    { "id": "restore" }
+  ],
+  "beats": [
+    {
+      "id": "enter_bunker",
+      "file": "story/beats/enter_bunker.json",
+      "phaseId": "restore",
+      "locationId": "relay_bunker",
+      "requiredFlags": ["bunker_unlocked"]
+    },
+    {
+      "id": "signal_restored",
+      "file": "story/beats/signal_restored.json",
+      "phaseId": "restore",
+      "locationId": "relay_bunker",
+      "requiredFlags": ["signal_transmitted"],
+      "requiresBeatIds": ["enter_bunker"]
+    }
+  ],
+  "events": [
+    {
+      "id": "blizzard_gust",
+      "file": "story/events/blizzard_gust.json",
+      "phaseId": "survey",
+      "requiredFlags": [],
+      "actorIds": [],
+      "forced": false,
+      "blockedGoalTags": [],
+      "trigger": {
+        "type": "random",
+        "weight": 1,
+        "chance": 20
+      },
+      "repeatable": true
+    },
+    {
+      "id": "wire_hum",
+      "file": "story/events/wire_hum.json",
+      "phaseId": "survey",
+      "requiredFlags": [],
+      "actorIds": [],
+      "forced": false,
+      "blockedGoalTags": [],
+      "trigger": {
+        "type": "random",
+        "weight": 1,
+        "chance": 20
+      },
+      "repeatable": true
+    },
+    {
+      "id": "snow_report",
+      "file": "story/events/snow_report.json",
+      "phaseId": "survey",
+      "requiredFlags": [],
+      "actorIds": [],
+      "forced": true,
+      "blockedGoalTags": [],
+      "trigger": {
+        "type": "stagnation",
+        "afterTurns": 5
+      },
+      "repeatable": true
+    }
+  ],
+  "recoveryGoals": [],
+  "endings": [
+    {
+      "id": "signal_restored",
+      "title": "雪岭复联",
+      "requiresBeatIds": ["enter_bunker", "signal_restored"]
+    }
+  ]
+}

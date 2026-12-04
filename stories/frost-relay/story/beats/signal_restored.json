@@ -1,0 +1,26 @@
+{
+  "id": "signal_restored",
+  "image": "assets/relay-bunker.svg",
+  "conditions": [
+    {
+      "type": "location",
+      "characterId": "player",
+      "locationId": "relay_bunker"
+    },
+    {
+      "type": "flag",
+      "id": "signal_transmitted",
+      "equals": true
+    }
+  ],
+  "effects": [
+    {
+      "type": "reach_ending",
+      "endingId": "signal_restored"
+    }
+  ],
+  "narrative": [
+    "备用发报机发出的清脆电码穿破风雪夜空，短短半分钟后，接收端亮起了山外总调度室确认救援列车发车的绿色回执灯。",
+    "暴雪封锁下的霜岭电报站终于恢复了与外界的联络。"
+  ]
+}

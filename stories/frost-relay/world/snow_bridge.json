@@ -1,0 +1,8 @@
+{
+  "id": "snow_bridge",
+  "name": "铁架雪桥",
+  "description": "跨越深涧的铆接钢梁雪桥，桥面结着厚冰，寒风卷起雪雾在桥桁间呼啸，北通水塔、东接松风北坡。",
+  "exits": ["switch_tower", "water_tower", "pine_ridge"],
+  "visibleCharacterIds": ["chief_gu", "mechanic_chen", "engineer_shen", "watcher_bai", "clerk_lin"],
+  "itemIds": []
+}

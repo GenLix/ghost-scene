@@ -1,0 +1,20 @@
+{
+  "id": "enter_bunker",
+  "image": "assets/relay-bunker.svg",
+  "conditions": [
+    {
+      "type": "location",
+      "characterId": "player",
+      "locationId": "relay_bunker"
+    },
+    {
+      "type": "flag",
+      "id": "bunker_unlocked",
+      "equals": true
+    }
+  ],
+  "effects": [],
+  "narrative": [
+    "你顺着冰冷铁梯步入地下备用机房，厚重防雪铁门隔绝了外头的风雪呼啸。机台待机指示灯静静闪烁，主发报机转轴正等待电码铜轮归位。"
+  ]
+}

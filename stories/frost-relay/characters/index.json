@@ -1,0 +1,52 @@
+{
+  "characters": [
+    {
+      "id": "chief_gu",
+      "file": "characters/chief_gu.json",
+      "initialLocationId": "ticket_hall",
+      "mode": "ai",
+      "schedule": [
+        { "period": "拂晓", "locationId": "ticket_hall", "activity": "核对早班调度表并巡视票厅火炉" },
+        { "period": "正午", "locationId": "telegraph_room", "activity": "在电报机房守候山外无线电静默波段" },
+        { "period": "黄昏", "locationId": "canteen", "activity": "在补给食堂喝热汤盘点全站存煤" },
+        { "period": "深夜", "locationId": "ticket_hall", "activity": "守在票厅灯下整理值班记录" }
+      ]
+    },
+    {
+      "id": "mechanic_chen",
+      "file": "characters/mechanic_chen.json",
+      "initialLocationId": "coal_yard",
+      "mode": "ai",
+      "schedule": [
+        { "period": "拂晓", "locationId": "coal_yard", "activity": "铲煤添炉、检查蒸汽管道冻裂" },
+        { "period": "正午", "locationId": "coal_yard", "activity": "擦拭检修扳手并清扫棚顶积雪" },
+        { "period": "黄昏", "locationId": "canteen", "activity": "下班到食堂领姜茶暖手" },
+        { "period": "深夜", "locationId": "coal_yard", "activity": "压炉保火、巡查煤棚防风门" }
+      ]
+    },
+    {
+      "id": "engineer_shen",
+      "file": "characters/engineer_shen.json",
+      "initialLocationId": "switch_tower",
+      "mode": "ai",
+      "schedule": [
+        { "period": "拂晓", "locationId": "switch_tower", "activity": "测试北段信号杆电阻与结冰情况" },
+        { "period": "正午", "locationId": "telegraph_room", "activity": "校准短波发报机频率与电池电压" },
+        { "period": "黄昏", "locationId": "switch_tower", "activity": "爬上道岔塔记录风速与断线方向" },
+        { "period": "深夜", "locationId": "telegraph_room", "activity": "监听备用波段并排查接地故障" }
+      ]
+    },
+    {
+      "id": "watcher_bai",
+      "file": "characters/watcher_bai.json",
+      "initialLocationId": "signal_tunnel",
+      "mode": "ai"
+    },
+    {
+      "id": "clerk_lin",
+      "file": "characters/clerk_lin.json",
+      "initialLocationId": "canteen",
+      "mode": "scripted"
+    }
+  ]
+}
