@@ -52,27 +52,139 @@ const PlayerActionSchema = z.discriminatedUnion("type", [
     .strict(),
 ]);
 
+const BeliefSchema = z
+  .object({
+    summary: z.string().min(1).max(500),
+    tags: z.array(z.string().min(1).max(64)).max(12),
+  })
+  .strict();
+
+const RelationshipDeltaSchema = z
+  .object({
+    trustDelta: z.number().int().min(-2).max(2),
+    suspicionDelta: z.number().int().min(-2).max(2),
+  })
+  .strict();
+
 const NpcDecisionSchema = z
   .object({
     characterId: Id,
     speech: Text.optional(),
     proposedAction: PlayerActionSchema.optional(),
-    belief: z
-      .object({
-        summary: z.string().min(1).max(500),
-        tags: z.array(z.string().min(1).max(64)).max(12),
-      })
-      .strict()
-      .optional(),
-    relationshipDelta: z
-      .object({
-        trustDelta: z.number().int().min(-2).max(2),
-        suspicionDelta: z.number().int().min(-2).max(2),
-      })
-      .strict()
-      .optional(),
+    belief: BeliefSchema.optional(),
+    relationshipDelta: RelationshipDeltaSchema.optional(),
   })
   .strict();
+
+function buildNpcRequestSchema(
+  allowedActions: PlayerAction[],
+): z.ZodType<NpcDecision> {
+  const moveTargets: string[] = [];
+  let hasWait = false;
+  const otherTypes = new Set<PlayerAction["type"]>();
+
+  for (const action of allowedActions) {
+    if (action.type === "move") {
+      if (!moveTargets.includes(action.to)) moveTargets.push(action.to);
+    } else if (action.type === "wait") {
+      hasWait = true;
+    } else {
+      otherTypes.add(action.type);
+    }
+  }
+
+  const variants: z.ZodObject<any>[] = [];
+  if (moveTargets.length === 1) {
+    variants.push(
+      z.object({ type: z.literal("move"), to: z.literal(moveTargets[0]!) }).strict(),
+    );
+  } else if (moveTargets.length > 1) {
+    variants.push(
+      z
+        .object({
+          type: z.literal("move"),
+          to: z.enum(moveTargets as [string, ...string[]]),
+        })
+        .strict(),
+    );
+  }
+  if (hasWait) {
+    variants.push(z.object({ type: z.literal("wait") }).strict());
+  }
+  if (otherTypes.has("talk")) {
+    variants.push(
+      z.object({ type: z.literal("talk"), characterId: Id, text: Text }).strict(),
+    );
+  }
+  if (otherTypes.has("inspect")) {
+    variants.push(
+      z.object({ type: z.literal("inspect"), targetId: Id }).strict(),
+    );
+  }
+  if (otherTypes.has("take")) {
+    variants.push(z.object({ type: z.literal("take"), itemId: Id }).strict());
+  }
+  if (otherTypes.has("drop")) {
+    variants.push(z.object({ type: z.literal("drop"), itemId: Id }).strict());
+  }
+  if (otherTypes.has("use")) {
+    variants.push(
+      z
+        .object({ type: z.literal("use"), itemId: Id, targetId: Id.optional() })
+        .strict(),
+    );
+  }
+  if (otherTypes.has("phone.search")) {
+    variants.push(
+      z.object({ type: z.literal("phone.search"), query: Text }).strict(),
+    );
+  }
+  if (otherTypes.has("phone.call")) {
+    variants.push(
+      z.object({ type: z.literal("phone.call"), characterId: Id }).strict(),
+    );
+  }
+  if (otherTypes.has("phone.message")) {
+    variants.push(
+      z
+        .object({
+          type: z.literal("phone.message"),
+          characterId: Id,
+          text: Text,
+        })
+        .strict(),
+    );
+  }
+
+  if (variants.length === 0) {
+    return z
+      .object({
+        characterId: Id,
+        speech: Text.optional(),
+        belief: BeliefSchema.optional(),
+        relationshipDelta: RelationshipDeltaSchema.optional(),
+      })
+      .strict() as z.ZodType<NpcDecision>;
+  }
+
+  const proposedActionSchema =
+    variants.length === 1
+      ? variants[0]!
+      : z.discriminatedUnion(
+          "type",
+          variants as [z.ZodObject<any>, z.ZodObject<any>, ...z.ZodObject<any>[]],
+        );
+
+  return z
+    .object({
+      characterId: Id,
+      speech: Text.optional(),
+      proposedAction: proposedActionSchema.optional(),
+      belief: BeliefSchema.optional(),
+      relationshipDelta: RelationshipDeltaSchema.optional(),
+    })
+    .strict() as z.ZodType<NpcDecision>;
+}
 
 export interface NpcDecision {
   characterId: string;
@@ -124,7 +236,7 @@ const NPC_SYSTEM = [
   "SECRETS GUARD: Treat character.secrets as closely held private truths; never volunteer them casually unless trust, conditions, or stageDirection genuinely warrant revealing a hint.",
   "Follow your private stageDirection naturally in character without quoting it verbatim.",
   "Do not invent or alter world state, reveal hidden system data, or output chain-of-thought.",
-  "Return only a concise structured decision. proposedAction must exactly match one supplied allowedAction.",
+  "Return only a concise structured decision. Put spoken dialogue only in speech; proposedAction is only for an action listed in allowedActions.",
 ].join(" ");
 
 export async function decideNpc(
@@ -175,7 +287,7 @@ export async function decideNpc(
     purpose: "npc",
     system: NPC_SYSTEM,
     input: payload,
-    schema: NpcDecisionSchema,
+    schema: buildNpcRequestSchema(input.allowedActions),
   };
   const parsed = NpcDecisionSchema.safeParse(await model(request));
   if (!parsed.success) throw new Error("NPC_DECISION_INVALID");

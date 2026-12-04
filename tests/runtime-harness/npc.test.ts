@@ -2,10 +2,11 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { z } from "zod";
 
 import type { PlayerAction } from "../../src/contracts";
-import type {
-  JsonModel,
-  ModelRequest,
-} from "../../src/ai/call-json";
+import {
+  createJsonCaller,
+  type JsonModel,
+  type ModelRequest,
+} from "../../src/ai/json-caller";
 import {
   decideNpc,
   type NpcInput,
@@ -437,32 +438,92 @@ test("callJson sends the exact strict NPC output schema outside opaque player in
   expect(schema.required).not.toContain("speech");
   expect(schema.required).not.toContain("proposedAction");
   expect(schema.required).not.toContain("belief");
+  expect(schema.properties.proposedAction).toEqual({
+    type: "object",
+    properties: {
+      type: { type: "string", const: "wait" },
+    },
+    required: ["type"],
+    additionalProperties: false,
+  });
+});
+
+test("NPC output schema dynamically restricts proposedAction to allowedActions and enables callJson retry on invalid talk", async () => {
+  let attempts = 0;
+  let capturedSchema: any;
+  const caller = createJsonCaller({
+    baseUrl: "https://model.example/v1",
+    apiKey: "test-key",
+    model: "test-model",
+    maxRetries: 1,
+    fetchImpl: (async (_input, init) => {
+      attempts += 1;
+      const body = JSON.parse(String(init?.body)) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      if (attempts === 1) {
+        const marker = "\n\nOutput JSON Schema:\n";
+        const idx = body.messages[0]!.content.lastIndexOf(marker);
+        capturedSchema = JSON.parse(
+          body.messages[0]!.content.slice(idx + marker.length),
+        );
+        return Response.json({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  characterId: "lin_qiu",
+                  speech: "先按流程核对。",
+                  proposedAction: {
+                    type: "talk",
+                    characterId: "player",
+                    text: "先按流程核对。",
+                  },
+                }),
+              },
+            },
+          ],
+        });
+      }
+      return Response.json({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                characterId: "lin_qiu",
+                speech: "先按流程核对。",
+                proposedAction: { type: "move", to: "ancestral_hall" },
+              }),
+            },
+          },
+        ],
+      });
+    }) as typeof fetch,
+  });
+
+  const decision = await decideNpc(
+    npcInput({
+      allowedActions: [
+        { type: "wait" },
+        { type: "move", to: "ancestral_hall" },
+        { type: "move", to: "bridge" },
+      ],
+    }),
+    caller,
+  );
+
+  expect(attempts).toBe(2);
+  expect(decision.proposedAction).toEqual({ type: "move", to: "ancestral_hall" });
   expect(
-    schema.properties.proposedAction.oneOf.map(
+    capturedSchema.properties.proposedAction.oneOf.map(
       (option: any) => option.properties.type.const,
     ),
-  ).toEqual([
-    "move",
-    "wait",
-    "talk",
-    "inspect",
-    "take",
-    "drop",
-    "use",
-    "phone.search",
-    "phone.call",
-    "phone.message",
-  ]);
-  expect(
-    schema.properties.proposedAction.oneOf.every(
-      (option: any) => option.additionalProperties === false,
-    ),
-  ).toBe(true);
-  const use = schema.properties.proposedAction.oneOf.find(
-    (option: any) => option.properties.type.const === "use",
+  ).toEqual(["move", "wait"]);
+  const moveOption = capturedSchema.properties.proposedAction.oneOf.find(
+    (option: any) => option.properties.type.const === "move",
   );
-  expect(use.required).toEqual(["type", "itemId"]);
-  expect(use.required).not.toContain("targetId");
+  expect(moveOption.properties.to.enum).toEqual(["ancestral_hall", "bridge"]);
+  expect(moveOption.additionalProperties).toBe(false);
 });
 
 test("callJson sends the exact strict Director output schema", async () => {
