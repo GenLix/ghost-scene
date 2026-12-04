@@ -2183,6 +2183,31 @@ async function executeTurnCore(
       : [],
   );
   const entityLedgerUpdates: EntityLedgerEntry[] = [];
+  const rootEvent = events[0]!;
+  if (rootEvent.type === "item.changed") {
+    const itemDef = context.itemDefinitions.get(rootEvent.itemId);
+    const itemLabel = itemDef
+      ? `${itemDef.name}(${itemDef.id})`
+      : rootEvent.itemId;
+    const actorLabel =
+      rootEvent.actorId === "player"
+        ? `${input.story.manifest.protagonist.name}(player)`
+        : rootEvent.actorId;
+    const fact = `T${run.turn + 1}: ${actorLabel} ${rootEvent.action} ${itemLabel} @ ${context.currentLocation.name}`;
+    for (const perception of stagedPerceptions) {
+      if (perception.eventId !== rootEvent.id) continue;
+      const existingItemLedger = store
+        .listEntityLedger(run.id, perception.characterId)
+        .find(({ entityId }) => entityId === rootEvent.itemId);
+      entityLedgerUpdates.push({
+        characterId: perception.characterId,
+        entityId: rootEvent.itemId,
+        stance: "witnessed",
+        knownFacts: [...(existingItemLedger?.knownFacts ?? []), fact].slice(-4),
+        updatedTurn: run.turn + 1,
+      });
+    }
+  }
   for (const [index, decision] of decisions.entries()) {
     if (decision.speech) {
       const isPhoneTarget =

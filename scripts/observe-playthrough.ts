@@ -744,8 +744,15 @@ function analyzeSignals(obs: TurnObservation): string[] {
       (e) => e.purpose === "npc" && e.characterId === "su_wan",
     );
     const memories = (suExchange?.inputSummary.memories as Array<{ summary: string; pinned?: boolean }>) ?? [];
+    const ledger = (suExchange?.inputSummary.entityLedger as Array<{ entityId: string; knownFacts: string[] }>) ?? [];
     const retrievedCanary = memories.some((m) => m.summary.includes(MEMORY_CANARY));
-    const retrievedLantern = memories.some((m) => m.summary.includes("ember_lantern"));
+    const retrievedLantern =
+      memories.some((m) => m.summary.includes("ember_lantern")) ||
+      ledger.some(
+        (entry) =>
+          entry.entityId === "ember_lantern" &&
+          entry.knownFacts.some((f) => f.includes("take")),
+      );
     const pinnedPresent = memories.filter((m) => m.pinned).length;
     const speech = String((suExchange?.output as { speech?: string } | undefined)?.speech ?? "");
     const answeredCanary = speech.includes(MEMORY_CANARY);

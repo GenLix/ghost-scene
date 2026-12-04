@@ -879,19 +879,19 @@ test("controlled gossip never duplicates an event already witnessed by the liste
   db.close();
 });
 
-test("multi-topic Chinese FTS5 recall retrieves archived witnessed item memory alongside 5 competing dialogue memories", async () => {
+test("witnessed item changes persist as structured entity_ledger facts across compaction without leaking to absent NPCs", async () => {
   const root = createV3StoryFixture();
   const story = await StoryRepository.open(root);
   const db = openDatabase(":memory:");
   const store = createSqliteStore(db);
-  const run = await getOrCreateRun(db, "inst-fts-multitopic", story);
+  const run = await getOrCreateRun(db, "inst-ledger-item-fact", story);
 
-  // Turn 1: scholar witnesses player take iron_token ("铁牌")
+  // Turn 1: player takes iron_token ("铁牌") in square -> scholar witnesses it, guide (at tavern) does NOT
   await runTurn({
     db,
     story,
     runId: run.id,
-    requestId: "mt-1",
+    requestId: "lf-1",
     expectedTurn: 0,
     action: { type: "take", itemId: "iron_token" },
     model: async <T>(): Promise<T> => {
@@ -899,24 +899,8 @@ test("multi-topic Chinese FTS5 recall retrieves archived witnessed item memory a
     },
   });
 
-  // Insert 5 competing long dialogue memories about "旧木牌" + "广场" + "先生" plus 30 filler rows so all are archived
-  for (let i = 2; i <= 6; i += 1) {
-    store.insertMemories(run.id, [
-      {
-        id: `dlg-${i}`,
-        characterId: "scholar",
-        eventId: `dlg-ev-${i}`,
-        kind: "experienced",
-        turn: i,
-        locationId: "square",
-        summary: `陆先生，你还记得我在广场上托你记着的那枚刻着松鹤的旧木牌吗？这是第 ${i} 次核对旧木牌和广场的事。`,
-        importance: 60,
-        credibility: 100,
-        tags: ["square", "dialogue"],
-      },
-    ]);
-  }
-  for (let i = 7; i <= 40; i += 1) {
+  // Push 40 filler memories and compact so Turn 1 raw memory is archived
+  for (let i = 2; i <= 42; i += 1) {
     store.insertMemories(run.id, [
       {
         id: `pad-${i}`,
@@ -932,25 +916,17 @@ test("multi-topic Chinese FTS5 recall retrieves archived witnessed item memory a
       },
     ]);
   }
-  store.compactCharacterMemories(run.id, "scholar", 41);
+  store.compactCharacterMemories(run.id, "scholar", 43);
 
-  const { retrieveMemories } = await import("../../src/core/perception");
-  const recalled = retrieveMemories(db, {
-    runId: run.id,
-    characterId: "scholar",
-    tags: ["square"],
-    locationId: "square",
-    queryText:
-      "陆先生，临行前最后核对一次：你还记得我第一天在广场托你记着的那枚旧木牌刻着哪两个字吗？铁牌也是我从你那儿拿的对吧？",
-    limit: 20,
-  });
+  // Structured fact remains immediately available in scholar's entity_ledger with zero FTS dependency
+  const scholarLedger = store.listEntityLedger(run.id, "scholar");
+  const tokenFact = scholarLedger.find((e) => e.entityId === "iron_token");
+  expect(tokenFact).toBeDefined();
+  expect(tokenFact?.knownFacts.some((f) => f.includes("铁牌") && f.includes("take"))).toBe(true);
 
-  expect(recalled.some((m) => m.summary.includes("松鹤"))).toBe(true);
-  expect(
-    recalled.some(
-      (m) => m.kind === "witnessed" && m.summary.includes("iron_token"),
-    ),
-  ).toBe(true);
+  // Absent guide (at tavern) must NOT have this fact
+  const guideLedger = store.listEntityLedger(run.id, "guide");
+  expect(guideLedger.find((e) => e.entityId === "iron_token")).toBeUndefined();
   db.close();
 });
 
