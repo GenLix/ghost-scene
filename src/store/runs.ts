@@ -1863,6 +1863,9 @@ function commitProjection(
     for (const tag of uniqueTags) {
       const name = entityNames.get(tag);
       if (name) localizedNames.push(name);
+      if (tag === "take") localizedNames.push("拿走 拾取");
+      else if (tag === "drop") localizedNames.push("放下 丢下");
+      else if (tag === "use") localizedNames.push("使用");
     }
     indexMemoryForSearch(db, {
       memoryId: memory.id,

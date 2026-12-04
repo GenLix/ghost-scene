@@ -107,7 +107,7 @@ STORY_ROOT=stories/my-story bun run story:check:release
 
 `./scripts/check.sh` is the full verification gate (import boundary harness, TypeScript, story validation, server & client builds, Bun unit/integration tests, Playwright E2E tests, and whitespace check).
 
-Latest full-gate result: **352 Bun tests + 32 Playwright tests = 384 automated tests** (including the 210-turn offline stress playthrough). All default tests use deterministic fake models and make zero paid API calls.
+Latest full-gate result: **354 Bun tests + 32 Playwright tests = 386 automated tests** (including the 210-turn offline stress playthrough). All default tests use deterministic fake models and make zero paid API calls.
 
 ## License
 

@@ -1843,55 +1843,68 @@ async function executeTurnCore(
         actorIds: definition.actorIds,
       })),
     };
-    const directive = metrics
-      ? await planDirectorCadenceWithMetrics(cadenceInput, input.model, metrics)
-      : await planDirectorCadence(cadenceInput, input.model);
-    for (const eventId of directive.eventIds) {
-      const choice = cadenceChoices.find(
-        ({ definition }) => definition.id === eventId,
-      );
-      if (!choice) throw new Error("DIRECTOR_SELECTED_INELIGIBLE_EVENT");
-      storyDefinitions.push(choice.definition);
+    let directive: Awaited<ReturnType<typeof planDirectorCadence>> | undefined;
+    try {
+      directive = metrics
+        ? await planDirectorCadenceWithMetrics(cadenceInput, input.model, metrics)
+        : await planDirectorCadence(cadenceInput, input.model);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message === "MODEL_TIMEOUT" || message === "MODEL_REQUEST_FAILED") {
+        // Optional cadence patrol degrades gracefully on transient upstream timeout/network failure
+        world.actionsSinceDirector = nextActionsSinceDirector;
+      } else {
+        throw error;
+      }
     }
-    directive.awakenCharacterIds.forEach((id) => cadenceAwakenIds.add(id));
-    for (const relocation of directive.relocations) {
-      const from = world.run.characterLocations[relocation.characterId];
-      if (!from) throw new Error("CHARACTER_NOT_FOUND");
-      if (from === relocation.toLocationId) continue;
-      const beforeRun = cloneRun(world.run);
-      await input.story.loadLocation(from);
-      await input.story.loadLocation(relocation.toLocationId);
-      world.run.characterLocations[relocation.characterId] =
-        relocation.toLocationId;
-      const event: WorldEvent = {
-        id: `${run.id}:${run.turn + 1}:relocate:${relocation.characterId}`,
-        type: "director.relocated",
-        actorId: relocation.characterId,
-        from,
-        to: relocation.toLocationId,
-      };
-      events.push(event);
-      relocationEventIds.add(event.id);
-      stagedPerceptions.push(
-        ...stagePerceptions(
-          run.turn + 1,
-          event,
-          await eventWitnesses(input.story, beforeRun, event, world.run),
-        ),
-      );
+    if (directive) {
+      for (const eventId of directive.eventIds) {
+        const choice = cadenceChoices.find(
+          ({ definition }) => definition.id === eventId,
+        );
+        if (!choice) throw new Error("DIRECTOR_SELECTED_INELIGIBLE_EVENT");
+        storyDefinitions.push(choice.definition);
+      }
+      directive.awakenCharacterIds.forEach((id) => cadenceAwakenIds.add(id));
+      for (const relocation of directive.relocations) {
+        const from = world.run.characterLocations[relocation.characterId];
+        if (!from) throw new Error("CHARACTER_NOT_FOUND");
+        if (from === relocation.toLocationId) continue;
+        const beforeRun = cloneRun(world.run);
+        await input.story.loadLocation(from);
+        await input.story.loadLocation(relocation.toLocationId);
+        world.run.characterLocations[relocation.characterId] =
+          relocation.toLocationId;
+        const event: WorldEvent = {
+          id: `${run.id}:${run.turn + 1}:relocate:${relocation.characterId}`,
+          type: "director.relocated",
+          actorId: relocation.characterId,
+          from,
+          to: relocation.toLocationId,
+        };
+        events.push(event);
+        relocationEventIds.add(event.id);
+        stagedPerceptions.push(
+          ...stagePerceptions(
+            run.turn + 1,
+            event,
+            await eventWitnesses(input.story, beforeRun, event, world.run),
+          ),
+        );
+      }
+      for (const direction of directive.characterDirections) {
+        world.stagedDirections.push({
+          characterId: direction.characterId,
+          objective: direction.objective,
+          guidance: direction.guidance,
+          issuedTurn: run.turn + 1,
+          expiresAtTurn: run.turn + 1 + direction.ttlTurns,
+        });
+      }
+      world.directorNotes = directive.directorNotes;
+      world.lastDirectorLogSeq = latestSeq + 1;
+      world.actionsSinceDirector = 0;
     }
-    for (const direction of directive.characterDirections) {
-      world.stagedDirections.push({
-        characterId: direction.characterId,
-        objective: direction.objective,
-        guidance: direction.guidance,
-        issuedTurn: run.turn + 1,
-        expiresAtTurn: run.turn + 1 + direction.ttlTurns,
-      });
-    }
-    world.directorNotes = directive.directorNotes;
-    world.lastDirectorLogSeq = latestSeq + 1;
-    world.actionsSinceDirector = 0;
   } else {
     world.actionsSinceDirector = nextActionsSinceDirector;
   }

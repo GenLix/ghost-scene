@@ -368,25 +368,69 @@ export function retrieveMemories(db: Database, query: MemoryQuery): MemoryRecord
   }
 
   // L2a: FTS5 natural-language episodic recall (includes archived memories so long-ago clues remain recallable)
-  const matchQuery = query.queryText ? buildFtsMatchQuery(query.queryText) : undefined;
-  const ftsBudget = matchQuery ? Math.min(4, Math.max(0, query.limit - rows.length)) : 0;
-  if (matchQuery && ftsBudget > 0) {
-    try {
-      const ftsRows = db
-        .query<MemoryRow, [string, string, string, number]>(`
-          SELECT m.*
-          FROM memories_fts f
-          JOIN memories m ON m.id = f.memory_id
-          WHERE f.run_id = ? AND f.character_id = ? AND m.run_id = f.run_id AND m.character_id = f.character_id
-            AND m.kind != 'inference'
-            AND memories_fts MATCH ?
-          ORDER BY bm25(memories_fts), m.importance DESC, m.turn DESC, m.id ASC
-          LIMIT ?
-        `)
-        .all(query.runId, query.characterId, matchQuery, ftsBudget + seen.size);
-      addRows(ftsRows, ftsBudget);
-    } catch {
-      // Ignore malformed FTS syntax; structured retrieval still runs deterministically.
+  // Split compound multi-topic questions by clause punctuation and interleave top matches per clause so one chatty topic cannot drown out another.
+  const ftsBudget = query.queryText ? Math.min(6, Math.max(0, query.limit - rows.length)) : 0;
+  if (query.queryText && ftsBudget > 0) {
+    const rawClauses = query.queryText
+      .split(/[。！？；!?;，,\n]+/)
+      .map((part) => part.trim())
+      .filter((part) => part.length >= 2);
+    const clauseQueries: string[] = [];
+    const seenQueries = new Set<string>();
+    const pushQuery = (text: string): void => {
+      const q = buildFtsMatchQuery(text);
+      if (q && !seenQueries.has(q)) {
+        seenQueries.add(q);
+        clauseQueries.push(q);
+      }
+    };
+    if (rawClauses.length >= 2) {
+      for (const clause of rawClauses.slice(-4)) pushQuery(clause);
+    }
+    pushQuery(query.queryText);
+
+    const ftsStmt = db.query<MemoryRow, [string, string, string, number]>(`
+      SELECT m.*
+      FROM memories_fts f
+      JOIN memories m ON m.id = f.memory_id
+      WHERE f.run_id = ? AND f.character_id = ? AND m.run_id = f.run_id AND m.character_id = f.character_id
+        AND m.kind NOT IN ('inference', 'reflection')
+        AND memories_fts MATCH ?
+      ORDER BY bm25(memories_fts), m.importance DESC, m.turn DESC, m.id ASC
+      LIMIT ?
+    `);
+    const perClauseResults: MemoryRow[][] = [];
+    for (const matchQuery of clauseQueries) {
+      try {
+        perClauseResults.push(
+          ftsStmt.all(query.runId, query.characterId, matchQuery, ftsBudget + seen.size),
+        );
+      } catch {
+        // Ignore malformed FTS syntax; structured retrieval still runs deterministically.
+      }
+    }
+    // Interleave hits round-robin across clauses using per-clause cursors (skipping already-seen IDs and duplicate summaries)
+    const seenSummaries = new Set(rows.map((r) => r.summary));
+    const cursors = perClauseResults.map(() => 0);
+    let remainingFts = ftsBudget;
+    while (remainingFts > 0) {
+      let progressed = false;
+      for (let i = 0; i < perClauseResults.length && remainingFts > 0; i += 1) {
+        const bucket = perClauseResults[i]!;
+        while (cursors[i]! < bucket.length) {
+          const candidate = bucket[cursors[i]!]!;
+          cursors[i] = cursors[i]! + 1;
+          if (seen.has(candidate.id) || seenSummaries.has(candidate.summary)) {
+            continue;
+          }
+          seenSummaries.add(candidate.summary);
+          addRows([candidate], 1);
+          remainingFts -= 1;
+          progressed = true;
+          break;
+        }
+      }
+      if (!progressed) break;
     }
   }
 

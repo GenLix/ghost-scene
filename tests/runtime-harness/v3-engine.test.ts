@@ -878,3 +878,132 @@ test("controlled gossip never duplicates an event already witnessed by the liste
   expect(duplicateHearsay).toEqual([]);
   db.close();
 });
+
+test("multi-topic Chinese FTS5 recall retrieves archived witnessed item memory alongside 5 competing dialogue memories", async () => {
+  const root = createV3StoryFixture();
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  const run = await getOrCreateRun(db, "inst-fts-multitopic", story);
+
+  // Turn 1: scholar witnesses player take iron_token ("铁牌")
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "mt-1",
+    expectedTurn: 0,
+    action: { type: "take", itemId: "iron_token" },
+    model: async <T>(): Promise<T> => {
+      throw new Error("UNEXPECTED");
+    },
+  });
+
+  // Insert 5 competing long dialogue memories about "旧木牌" + "广场" + "先生" plus 30 filler rows so all are archived
+  for (let i = 2; i <= 6; i += 1) {
+    store.insertMemories(run.id, [
+      {
+        id: `dlg-${i}`,
+        characterId: "scholar",
+        eventId: `dlg-ev-${i}`,
+        kind: "experienced",
+        turn: i,
+        locationId: "square",
+        summary: `陆先生，你还记得我在广场上托你记着的那枚刻着松鹤的旧木牌吗？这是第 ${i} 次核对旧木牌和广场的事。`,
+        importance: 60,
+        credibility: 100,
+        tags: ["square", "dialogue"],
+      },
+    ]);
+  }
+  for (let i = 7; i <= 40; i += 1) {
+    store.insertMemories(run.id, [
+      {
+        id: `pad-${i}`,
+        characterId: "scholar",
+        eventId: `pad-ev-${i}`,
+        kind: "witnessed",
+        turn: i,
+        locationId: "square",
+        summary: `第 ${i} 回合风吹过石阶。`,
+        importance: 35,
+        credibility: 90,
+        tags: ["square"],
+      },
+    ]);
+  }
+  store.compactCharacterMemories(run.id, "scholar", 41);
+
+  const { retrieveMemories } = await import("../../src/core/perception");
+  const recalled = retrieveMemories(db, {
+    runId: run.id,
+    characterId: "scholar",
+    tags: ["square"],
+    locationId: "square",
+    queryText:
+      "陆先生，临行前最后核对一次：你还记得我第一天在广场托你记着的那枚旧木牌刻着哪两个字吗？铁牌也是我从你那儿拿的对吧？",
+    limit: 20,
+  });
+
+  expect(recalled.some((m) => m.summary.includes("松鹤"))).toBe(true);
+  expect(
+    recalled.some(
+      (m) => m.kind === "witnessed" && m.summary.includes("iron_token"),
+    ),
+  ).toBe(true);
+  db.close();
+});
+
+test("optional cadence Director gracefully degrades on MODEL_TIMEOUT while staying fail-closed on MODEL_OUTPUT_INVALID", async () => {
+  const root = createV3StoryFixture();
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  const run = await getOrCreateRun(db, "inst-cadence-timeout", story);
+
+  // Turn 1: passive inspect (everyNActions: 2 -> does not call director yet)
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "ct-1",
+    expectedTurn: 0,
+    action: { type: "inspect", targetId: "square" },
+    model: async <T>(): Promise<T> => {
+      throw new Error("UNEXPECTED");
+    },
+  });
+
+  // Turn 2: passive inspect triggers cadence Director, which times out -> turn STILL commits gracefully!
+  const res = await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "ct-2",
+    expectedTurn: 1,
+    action: { type: "inspect", targetId: "square" },
+    model: async <T>(): Promise<T> => {
+      throw new Error("MODEL_TIMEOUT");
+    },
+  });
+  expect(res.turn).toBe(2);
+  expect(store.loadRun(run.id).turn).toBe(2);
+  expect(store.loadRunEngineState(run.id).actionsSinceDirector).toBeGreaterThanOrEqual(2);
+
+  // Turn 3: cadence Director returns invalid schema -> MUST STILL fail closed and roll back!
+  await expect(
+    runTurn({
+      db,
+      story,
+      runId: run.id,
+      requestId: "ct-3",
+      expectedTurn: 2,
+      action: { type: "inspect", targetId: "square" },
+      model: async <T>(): Promise<T> => {
+        throw new Error("MODEL_OUTPUT_INVALID");
+      },
+    }),
+  ).rejects.toThrow("MODEL_OUTPUT_INVALID");
+  expect(store.loadRun(run.id).turn).toBe(2);
+  db.close();
+});

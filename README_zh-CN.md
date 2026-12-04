@@ -107,7 +107,7 @@ STORY_ROOT=stories/my-story bun run story:check:release
 
 `./scripts/check.sh` 为唯一完整项目门禁，涵盖架构边界检查、TypeScript 类型检查、故事包校验、前后端构建、Bun 单元/集成测试、Playwright 端到端测试与空白字符检查。
 
-最近一次完整门禁结果：**352 个 Bun 测试 + 32 个 Playwright 测试 = 384 项自动化测试**（含 210 回合离线长程压力观测）。默认测试套件使用确定性假模型，不产生任何付费调用。
+最近一次完整门禁结果：**354 个 Bun 测试 + 32 个 Playwright 测试 = 386 项自动化测试**（含 210 回合离线长程压力观测）。默认测试套件使用确定性假模型，不产生任何付费调用。
 
 ## 许可证
 
