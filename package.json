@@ -16,6 +16,7 @@
     "observe:adventure:offline": "bun scripts/observe-playthrough.ts --offline",
     "observe:holdout": "bun scripts/observe-holdout.ts",
     "observe:holdout:offline": "bun scripts/observe-holdout.ts --offline",
+    "docs:check": "bun scripts/check-docs.ts",
     "check": "./scripts/check.sh"
   },
   "devDependencies": {

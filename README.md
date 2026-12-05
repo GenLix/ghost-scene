@@ -53,16 +53,18 @@ bun run play:adventure
 bun run dev
 ```
 
-## 200+ Turn Long-Horizon Observation Harness
+## Long-Horizon Observation Harnesses (200+ & 300+ Turns)
 
-Run the non-asserting 200+ turn diagnostic playthrough against 《灰烬边陲》 (`stories/ashen-frontier`) to inspect L0 memory retention, reflection compaction, anti-hallucination probes, scripted merchant zero-memory checks, deterministic schedules, and ending convergence:
+Run non-asserting diagnostic playthroughs to inspect L0 memory retention, reflection compaction, anti-hallucination probes, scripted NPC zero-memory checks, deterministic schedules, and ending convergence:
 
 ```bash
-# Offline scripted model (0 API cost, ~0.3s)
-bun run observe:adventure:offline
+# Primary demo: 《灰烬边陲》 (stories/ashen-frontier, 210 turns)
+bun run observe:adventure:offline   # Offline scripted model (0 API cost, ~0.3s)
+bun run observe:adventure           # Real LLM configured in .env
 
-# Real LLM configured in .env
-bun run observe:adventure
+# Independent holdout blind test: 《霜岭电报站》 (stories/frost-relay, 315 turns with chitchat & tinkering)
+bun run observe:holdout:offline
+bun run observe:holdout
 ```
 
 Reports are written to `data/observations/latest.md` (human-readable) and `data/observations/latest.jsonl` (structured trace).
@@ -100,14 +102,15 @@ Validate any story pack before release:
 
 ```bash
 bun run story:check:adventure
+bun run story:check:holdout
 STORY_ROOT=stories/my-story bun run story:check:release
 ```
 
 ## Verification
 
-`./scripts/check.sh` is the full verification gate (import boundary harness, TypeScript, story validation, server & client builds, Bun unit/integration tests, Playwright E2E tests, and whitespace check).
+`./scripts/check.sh` is the full verification gate (import & layer boundary harness, story-pack no-code check, doc & link hygiene check, TypeScript, story validation across `fixture` / `ashen-frontier` / `frost-relay`, server & client builds, Bun unit/integration tests, Playwright E2E tests, and whitespace check).
 
-Latest full-gate result: **354 Bun tests + 32 Playwright tests = 386 automated tests** (including the 210-turn offline stress playthrough). All default tests use deterministic fake models and make zero paid API calls.
+Latest full-gate result: **363 Bun tests + 32 Playwright tests = 395 automated tests** (including the 210-turn and 315-turn offline stress playthroughs). All default tests use deterministic fake models and make zero paid API calls.
 
 ## License
 

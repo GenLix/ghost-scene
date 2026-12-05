@@ -53,16 +53,18 @@ bun run play:adventure
 bun run dev
 ```
 
-## 200+ 回合长程压力观测脚本
+## 长程压力观测与防过拟合盲测脚本（200+ / 300+ 回合）
 
-运行无硬性断言中断的 200+ 回合全流程观测脚本，集中验证《灰烬边陲》在多日长回合下的记忆留存、反思压缩、反幻觉、功能型 NPC 零开销、远程空间防错觉与结局收敛：
+运行无硬性断言中断的全流程观测脚本，集中验证多日长回合下的记忆留存、反思压缩、反幻觉、功能型 NPC 零开销、远程空间防错觉、日常闲聊与结局收敛：
 
 ```bash
-# 离线本地脚本模型（0 费用，约 0.3 秒跑完 210 回合）
-bun run observe:adventure:offline
+# 示例剧本：《灰烬边陲》（stories/ashen-frontier，210 回合）
+bun run observe:adventure:offline   # 离线本地脚本模型（0 费用，约 0.3 秒）
+bun run observe:adventure           # 使用 .env 中配置的真实大模型运行
 
-# 使用 .env 中配置的真实大模型运行
-bun run observe:adventure
+# 独立防过拟合盲测剧本：《霜岭电报站》（stories/frost-relay，315 回合，含深度闲聊与摸索）
+bun run observe:holdout:offline
+bun run observe:holdout
 ```
 
 观测报告自动输出至 `data/observations/latest.md`（人类可读摘要 + 探针明细 + 全回合总表）与 `data/observations/latest.jsonl`（原始结构化日志）。
@@ -100,14 +102,15 @@ stories/ashen-frontier/
 
 ```bash
 bun run story:check:adventure
+bun run story:check:holdout
 STORY_ROOT=stories/my-story bun run story:check:release
 ```
 
 ## 质量验证
 
-`./scripts/check.sh` 为唯一完整项目门禁，涵盖架构边界检查、TypeScript 类型检查、故事包校验、前后端构建、Bun 单元/集成测试、Playwright 端到端测试与空白字符检查。
+`./scripts/check.sh` 为唯一完整项目门禁，涵盖架构与层级边界检查、故事包禁代码检查、文档与链接完整性检查、TypeScript 类型检查、全部 3 套故事包校验、前后端构建、Bun 单元/集成测试、Playwright 端到端测试与空白字符检查。
 
-最近一次完整门禁结果：**354 个 Bun 测试 + 32 个 Playwright 测试 = 386 项自动化测试**（含 210 回合离线长程压力观测）。默认测试套件使用确定性假模型，不产生任何付费调用。
+最近一次完整门禁结果：**363 个 Bun 测试 + 32 个 Playwright 测试 = 395 项自动化测试**（含 210 回合与 315 回合离线长程压力观测）。默认测试套件使用确定性假模型，不产生任何付费调用。
 
 ## 许可证
 
