@@ -1,5 +1,5 @@
 import { lstat, readdir } from "node:fs/promises";
-import { relative, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 
 import { API } from "typescript/unstable/async";
 import type { Node, SourceFile } from "typescript/unstable/ast";
@@ -18,6 +18,12 @@ const forbiddenSegments = new Set([
   "validation-artifacts",
   "validation_artifacts",
   "validation artifacts",
+]);
+const coreForbiddenTargets = new Set([
+  "runtime-harness",
+  "ai",
+  "api",
+  "server",
 ]);
 const sourceExtension = /\.[cm]?[jt]sx?$/i;
 
@@ -57,6 +63,35 @@ function forbidden(specifier: string): boolean {
     );
 }
 
+function violatesLayerBoundary(
+  cwd: string,
+  file: string,
+  specifier: string,
+): boolean {
+  if (!specifier.startsWith(".")) return false;
+  const normalizedSpecifier = specifier.replaceAll("\\", "/");
+  const relFile = relative(cwd, file).replaceAll("\\", "/");
+  const resolvedTarget = relative(
+    cwd,
+    resolve(dirname(file), normalizedSpecifier),
+  )
+    .replaceAll("\\", "/")
+    .replace(sourceExtension, "");
+
+  // src/core/* must remain pure deterministic logic (never import runtime-harness, ai, api, or server)
+  if (relFile.startsWith("src/core/") && resolvedTarget.startsWith("src/")) {
+    const firstSegment = resolvedTarget.slice("src/".length).split("/")[0] ?? "";
+    if (coreForbiddenTargets.has(firstSegment)) return true;
+  }
+
+  // web/* may only import shared type contracts from src/contracts
+  if (relFile.startsWith("web/") && resolvedTarget.startsWith("src/")) {
+    if (resolvedTarget !== "src/contracts") return true;
+  }
+
+  return false;
+}
+
 function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
@@ -86,12 +121,38 @@ function specifierText(node: Node): string | undefined {
     : undefined;
 }
 
+const rawArgs = process.argv.slice(2);
+const noCodeRoots: string[] = [];
+const sourceRoots: string[] = [];
+for (let i = 0; i < rawArgs.length; i += 1) {
+  if (rawArgs[i] === "--no-code-dir" && i + 1 < rawArgs.length) {
+    noCodeRoots.push(resolve(rawArgs[i + 1]!));
+    i += 1;
+  } else {
+    sourceRoots.push(resolve(rawArgs[i]!));
+  }
+}
+noCodeRoots.sort(compareText);
+sourceRoots.sort(compareText);
+
 const files: string[] = [];
 const symlinks: string[] = [];
-for (const root of process.argv
-  .slice(2)
-  .map((path) => resolve(path))
-  .sort(compareText)) {
+const forbiddenCodeFiles: string[] = [];
+
+for (const root of noCodeRoots) {
+  try {
+    if ((await lstat(root)).isSymbolicLink()) {
+      symlinks.push(root);
+      continue;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+    throw error;
+  }
+  await scanSources(root, forbiddenCodeFiles, symlinks);
+}
+
+for (const root of sourceRoots) {
   try {
     if ((await lstat(root)).isSymbolicLink()) {
       symlinks.push(root);
@@ -103,15 +164,24 @@ for (const root of process.argv
   }
   await scanSources(root, files, symlinks);
 }
+
 files.sort(compareText);
 symlinks.sort(compareText);
+forbiddenCodeFiles.sort(compareText);
+
 for (const path of symlinks) {
   console.log(`${relative(process.cwd(), path)}: symbolic link is not allowed`);
 }
-if (symlinks.length > 0) process.exit(1);
+for (const path of forbiddenCodeFiles) {
+  console.log(
+    `${relative(process.cwd(), path)}: executable code is not allowed in story packs`,
+  );
+}
+if (symlinks.length > 0 || forbiddenCodeFiles.length > 0) process.exit(1);
 if (files.length === 0) process.exit(0);
 
-const api = new API({ cwd: process.cwd() });
+const cwd = process.cwd();
+const api = new API({ cwd });
 const diagnostics: Diagnostic[] = [];
 const seen = new Set<string>();
 let snapshot;
@@ -123,13 +193,18 @@ try {
     if (!source) throw new Error(`unable to parse ${file}`);
     for (const node of [...source.imports, ...literalRequireSpecifiers(source)]) {
       const specifier = specifierText(node);
-      if (specifier === undefined || !forbidden(specifier)) continue;
+      if (
+        specifier === undefined ||
+        (!forbidden(specifier) && !violatesLayerBoundary(cwd, file, specifier))
+      ) {
+        continue;
+      }
       const key = `${file}\0${node.pos}\0${specifier}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const position = source.getLineAndCharacterOfPosition(node.getStart(source));
       diagnostics.push({
-        file: relative(process.cwd(), file),
+        file: relative(cwd, file),
         line: position.line + 1,
         column: position.character + 1,
         specifier,

@@ -14,15 +14,6 @@ async function makeProject(source: string, entry = "entry.ts"): Promise<string> 
   const root = await Bun.$`mktemp -d`.text();
   const project = root.trim();
   await Bun.write(`${project}/AGENTS.md`, "");
-  await Bun.write(`${project}/ARCHITECTURE.md`, "");
-  await Bun.write(
-    `${project}/docs/superpowers/specs/2026-07-29-interactive-horror-game-framework-design.md`,
-    "",
-  );
-  await Bun.write(
-    `${project}/docs/superpowers/plans/2026-07-30-game-framework-foundation.md`,
-    "",
-  );
   await Bun.write(`${project}/scripts/check.sh`, "");
   await Bun.write(`${project}/src/runtime-harness/.gitkeep`, "");
   await Bun.write(`${project}/src/${entry}`, source);
@@ -254,4 +245,55 @@ test("Harness diagnostics are sorted deterministically", async () => {
     `web/é.ts:1:23 ../fixtures/é`,
     `web/中.ts:1:23 ../fixtures/中`,
   ]);
+});
+
+test("Harness rejects executable TypeScript or JavaScript files inside stories/", async () => {
+  const project = await makeProject("export {};\n");
+  await Bun.write(`${project}/stories/bad-pack/hook.ts`, "export const x = 1;\n");
+  const result = Bun.spawnSync(["bash", harness], { cwd: project });
+
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toContain(
+    "stories/bad-pack/hook.ts: executable code is not allowed in story packs",
+  );
+});
+
+test("Harness rejects src/core importing runtime-harness, ai, api, or server", async () => {
+  const project = await makeProject("export {};\n");
+  await Bun.write(
+    `${project}/src/core/bad.ts`,
+    [
+      `import { runTurn } from "../runtime-harness/run-turn";`,
+      `import { callJson } from "../ai/call-json";`,
+      `import { toGameView } from "../api/view";`,
+      `import { createHandler } from "../server";`,
+      `void [runTurn, callJson, toGameView, createHandler];`,
+    ].join("\n"),
+  );
+  const result = Bun.spawnSync(["bash", harness], { cwd: project });
+
+  expect(result.exitCode).toBe(1);
+  const out = result.stdout.toString();
+  expect(out).toContain("../runtime-harness/run-turn");
+  expect(out).toContain("../ai/call-json");
+  expect(out).toContain("../api/view");
+  expect(out).toContain("../server");
+});
+
+test("Harness rejects web importing src implementation modules outside src/contracts", async () => {
+  const project = await makeProject("export {};\n");
+  await Bun.write(`${project}/src/contracts.ts`, "export type X = string;\n");
+  await Bun.write(
+    `${project}/web/src/ok.ts`,
+    `import type { X } from "../../src/contracts";\nexport type Y = X;\n`,
+  );
+  expect(Bun.spawnSync(["bash", harness], { cwd: project }).exitCode).toBe(0);
+
+  await Bun.write(
+    `${project}/web/src/bad.ts`,
+    `import { createHandler } from "../../src/server";\nvoid createHandler;\n`,
+  );
+  const result = Bun.spawnSync(["bash", harness], { cwd: project });
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toContain("../../src/server");
 });
