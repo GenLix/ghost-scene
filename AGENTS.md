@@ -1,7 +1,5 @@
 # Repository contract
 
-Before editing, read the approved design specification and active implementation plan.
-
-- Production Runtime Harness files live only in `src/runtime-harness/`.
-- Development Harness files live only in `scripts/`.
-- Every implementation task uses red-green tests and ends with `./scripts/check.sh`.
+- Production Runtime Harness lives in `src/runtime-harness/`; development checks/scripts live in `scripts/` (enforced by `./scripts/check-harness.sh`).
+- Use red-green tests and end every task with `./scripts/check.sh`.
+- Turn recurring failures into tests or lints, never new prose; do not commit one-off plans/specs (enforced by `scripts/check-docs.ts`).
