@@ -656,6 +656,12 @@ export async function runDirectorCadence(input: {
       locationId: interaction.locationId,
       summary: interaction.summary,
       ...(interaction.dialogue ? { dialogue: interaction.dialogue } : {}),
+      ...(interaction.allowSecrets !== undefined
+        ? { allowSecrets: interaction.allowSecrets }
+        : {}),
+      ...(interaction.eavesdropped !== undefined
+        ? { eavesdropped: interaction.eavesdropped }
+        : {}),
     };
     events.push(event);
     relocationEventIds.add(event.id);

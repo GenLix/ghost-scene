@@ -594,3 +594,265 @@ test("Plot-driven memory_exchange relocates NPCs to meet, transfers non-secret m
   // Scripted clerk remains strictly 0 memories
   expect(clerkMems).toHaveLength(0);
 });
+
+test("allowSecrets: true transfers secret between participants with contagious secret tag, keeps bystander in the dark by default, and respects private_only lock", async () => {
+  const story = await StoryRepository.open(buildMultiNpcStory());
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  const run = await store.getOrCreateRun("npc-secret-exchange", story, 17);
+
+  // Seed dave with a shareable secret AND a private_only hard-locked secret
+  store.insertMemories(run.id, [
+    {
+      id: "dave-shareable-secret",
+      characterId: "dave",
+      eventId: "seed:dave:secret:shareable",
+      kind: "experienced",
+      turn: 0,
+      locationId: "tower",
+      summary: "戴夫曾秘密藏起钟楼暗门备用钥匙",
+      importance: 90,
+      credibility: 100,
+      tags: ["secret", "tower"],
+    },
+    {
+      id: "dave-hard-locked-secret",
+      characterId: "dave",
+      eventId: "seed:dave:secret:locked",
+      kind: "experienced",
+      turn: 0,
+      locationId: "tower",
+      summary: "绝密终局底牌：戴夫才是十年前纵火真凶",
+      importance: 99,
+      credibility: 100,
+      tags: ["secret", "private_only"],
+    },
+  ]);
+
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    if (request.purpose === "director") {
+      return {
+        eventIds: [],
+        awakenCharacterIds: [],
+        relocations: [{ characterId: "dave", toLocationId: "tavern" }],
+        characterDirections: [],
+        npcInteractions: [
+          {
+            kind: "memory_exchange",
+            locationId: "tavern",
+            actorIds: ["dave", "alice"],
+            allowSecrets: true,
+            plotPurpose: "戴夫在危机时刻向爱丽丝交底备用钥匙去向",
+            summary: "戴夫与爱丽丝在酒馆角落压低声音密谈",
+          },
+        ],
+        directorNotes: "戴夫向爱丽丝秘密交底。",
+      } as T;
+    }
+    throw new Error("Should not wake NPCs");
+  };
+
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "secret-exchange-1",
+    expectedTurn: 0,
+    action: { type: "inspect", targetId: "square" },
+    model,
+  });
+
+  const memsWithTags = (charId: string) =>
+    db
+      .query<{ id: string; kind: string; summary: string }, [string, string]>(
+        "SELECT id, kind, summary FROM memories WHERE run_id = ? AND character_id = ?",
+      )
+      .all(run.id, charId)
+      .map((row) => ({
+        ...row,
+        tags: db
+          .query<{ tag: string }, [string]>(
+            "SELECT tag FROM memory_tags WHERE memory_id = ?",
+          )
+          .all(row.id)
+          .map((t) => t.tag),
+      }));
+
+  const aliceMems = memsWithTags("alice");
+  const bobMems = memsWithTags("bob");
+  const carolMems = memsWithTags("carol");
+  const clerkMems = memsWithTags("clerk");
+
+  // 1. Alice received the shareable secret as hearsay AND it carries the contagious "secret" tag
+  const receivedSecret = aliceMems.find((m) => m.summary.includes("备用钥匙"));
+  expect(receivedSecret).toBeDefined();
+  expect(receivedSecret?.kind).toBe("hearsay");
+  expect(receivedSecret?.tags).toContain("secret");
+
+  // 2. private_only memory was NEVER transferred even with allowSecrets: true
+  expect(aliceMems.some((m) => m.summary.includes("纵火真凶"))).toBe(false);
+
+  // 3. Co-located bystanders (bob, carol) witnessed the hushed meeting, did NOT receive the secret (neither via exchange nor gossip)
+  expect(carolMems.some((m) => m.kind === "witnessed" && m.summary.includes("压低声音密谈"))).toBe(true);
+  expect(carolMems.some((m) => m.summary.includes("备用钥匙"))).toBe(false);
+  expect(bobMems.some((m) => m.summary.includes("备用钥匙"))).toBe(false);
+
+  // 4. Scripted clerk still has 0 memories
+  expect(clerkMems).toHaveLength(0);
+});
+
+test("allowSecrets: true with eavesdropped: true lets co-located AI bystander overhear the secret while scripted NPC stays at 0 memories", async () => {
+  const story = await StoryRepository.open(buildMultiNpcStory());
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  const run = await store.getOrCreateRun("npc-secret-eavesdrop", story, 19);
+
+  store.insertMemories(run.id, [
+    {
+      id: "alice-secret-note",
+      characterId: "alice",
+      eventId: "seed:alice:secret",
+      kind: "experienced",
+      turn: 0,
+      locationId: "tavern",
+      summary: "爱丽丝在酒窖暗格藏了一封密信",
+      importance: 90,
+      credibility: 100,
+      tags: ["secret", "tavern"],
+    },
+  ]);
+
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    if (request.purpose === "director") {
+      return {
+        eventIds: [],
+        awakenCharacterIds: [],
+        relocations: [],
+        characterDirections: [],
+        npcInteractions: [
+          {
+            kind: "memory_exchange",
+            locationId: "tavern",
+            actorIds: ["alice", "bob"],
+            allowSecrets: true,
+            eavesdropped: true,
+            plotPurpose: "卡罗尔无意中在酒馆撞破爱丽丝与鲍勃的密谈",
+            summary: "爱丽丝向鲍勃低声交代酒窖密信一事，却被近旁的卡罗尔听见",
+          },
+        ],
+        directorNotes: "卡罗尔偷听到了酒窖密信的秘密。",
+      } as T;
+    }
+    throw new Error("Should not wake NPCs");
+  };
+
+  await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "secret-eavesdrop-1",
+    expectedTurn: 0,
+    action: { type: "inspect", targetId: "square" },
+    model,
+  });
+
+  const memsFor = (charId: string) =>
+    db
+      .query<{ kind: string; event_id: string; summary: string }, [string, string]>(
+        "SELECT kind, event_id, summary FROM memories WHERE run_id = ? AND character_id = ?",
+      )
+      .all(run.id, charId);
+
+  const bobMems = memsFor("bob");
+  const carolMems = memsFor("carol");
+  const daveMems = memsFor("dave");
+  const clerkMems = memsFor("clerk");
+
+  expect(bobMems.some((m) => m.kind === "hearsay" && m.summary.includes("酒窖暗格藏了一封密信"))).toBe(true);
+  expect(
+    carolMems.some(
+      (m) =>
+        m.kind === "hearsay" &&
+        m.event_id.startsWith("eavesdrop:") &&
+        m.summary.includes("酒窖暗格藏了一封密信"),
+    ),
+  ).toBe(true);
+  // Absent Dave (at tower) and scripted clerk still receive nothing
+  expect(daveMems).toHaveLength(0);
+  expect(clerkMems).toHaveLength(0);
+});
+
+test("planDirectorCadence rejects allowSecrets or eavesdropped on non-memory_exchange interactions", async () => {
+  const baseInput: DirectorCadenceInput = {
+    protagonist: {
+      id: "player",
+      name: "旅人",
+      background: "外来者",
+      abilities: [],
+      relationships: [],
+    },
+    cadenceReason: "action_interval",
+    allowAwaken: false,
+    worldState: {
+      turn: 5,
+      phaseId: "explore",
+      currentLocationId: "square",
+      flags: {},
+      completedBeatIds: [],
+      confirmedLocationIds: ["square", "tavern"],
+      playerInventoryIds: [],
+      characterLocations: { alice: "tavern", bob: "tavern" },
+      characters: [
+        { id: "alice", name: "爱丽丝", mode: "ai", homeLocationId: "tavern", currentLocationId: "tavern" },
+        { id: "bob", name: "鲍勃", mode: "ai", homeLocationId: "tavern", currentLocationId: "tavern" },
+      ],
+      blockedCharacterIds: [],
+      validLocations: [
+        { id: "square", name: "广场" },
+        { id: "tavern", name: "酒馆" },
+      ],
+    },
+    recentWorldLog: [],
+    activeDirections: [],
+    directorNotes: "",
+    eligibleEvents: [],
+  };
+
+  await expect(
+    planDirectorCadence(baseInput, async <T>() => ({
+      eventIds: [],
+      awakenCharacterIds: [],
+      relocations: [],
+      characterDirections: [],
+      npcInteractions: [
+        {
+          kind: "dialogue",
+          locationId: "tavern",
+          actorIds: ["alice", "bob"],
+          allowSecrets: true,
+          summary: "非法在普通对话上开启秘密交换",
+        },
+      ],
+      directorNotes: "",
+    }) as T),
+  ).rejects.toThrow("MODEL_OUTPUT_INVALID");
+
+  await expect(
+    planDirectorCadence(baseInput, async <T>() => ({
+      eventIds: [],
+      awakenCharacterIds: [],
+      relocations: [],
+      characterDirections: [],
+      npcInteractions: [
+        {
+          kind: "activity",
+          locationId: "tavern",
+          actorIds: ["alice"],
+          eavesdropped: true,
+          summary: "非法在 activity 上开启偷听",
+        },
+      ],
+      directorNotes: "",
+    }) as T),
+  ).rejects.toThrow("MODEL_OUTPUT_INVALID");
+});

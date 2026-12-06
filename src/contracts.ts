@@ -157,6 +157,8 @@ export type WorldEvent =
       locationId: string;
       summary: string;
       dialogue?: string;
+      allowSecrets?: boolean;
+      eavesdropped?: boolean;
     }
   | {
       id: string;

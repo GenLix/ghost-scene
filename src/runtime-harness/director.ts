@@ -221,6 +221,8 @@ export interface DirectorCadenceDirective {
     plotPurpose?: string;
     summary: string;
     dialogue?: string;
+    allowSecrets?: boolean;
+    eavesdropped?: boolean;
   }>;
   directorNotes: string;
 }
@@ -346,6 +348,8 @@ function buildDirectorCadenceSchema(
                 plotPurpose: z.string().min(1).max(200).optional(),
                 summary: z.string().min(1).max(300),
                 dialogue: z.string().min(1).max(400).optional(),
+                allowSecrets: z.boolean().optional(),
+                eavesdropped: z.boolean().optional(),
               })
               .strict(),
           )
@@ -364,6 +368,8 @@ function buildDirectorCadenceSchema(
                 plotPurpose: z.string().min(1).max(200).optional(),
                 summary: z.string().min(1).max(300),
                 dialogue: z.string().min(1).max(400).optional(),
+                allowSecrets: z.boolean().optional(),
+                eavesdropped: z.boolean().optional(),
               })
               .strict(),
           )
@@ -397,7 +403,7 @@ const HYBRID_DIRECTOR_SYSTEM = [
   "RESPECT CHARACTER DUTIES: Never forbid a key NPC from sharing the core plot guidance they legitimately hold once the player reaches or asks them.",
   "PROGRESS AWARENESS & ZERO-INTERRUPT EXPLORATION: Inspect worldState.progress (remainingBeats, endings, stagnationCount, timeOfDay) to know where the player stands on the main plot. When allowAwaken is false (passive exploration), awakenCharacterIds MUST be [] — never interrupt exploration with unprompted NPC chatter; only leave subtle characterDirections if the player is genuinely stalled.",
   "SCRIPTED NPCS: Characters with mode 'scripted' are deterministic functional NPCs (e.g. merchants); never awaken, relocate, or issue characterDirections or npcInteractions to them.",
-  "PLOT-DRIVEN NPC STAGING (npcInteractions): Do NOT stage npcInteractions merely because two NPCs happen to share a room — co-location alone is never a reason for idle small talk. ONLY stage 1-2 npcInteractions when it purposefully advances the plot, clue convergence, faction tension, or player investigation (state why in plotPurpose): e.g., use kind 'memory_exchange' (>=2 AI NPCs) to intentionally synchronize non-secret clues/developments between specific NPCs (relocating them to meet first if needed), kind 'dialogue' (>=2 AI NPCs) for a plot-advancing off-screen/ambient conversation, or kind 'activity' (>=1 AI NPC) for a plot-relevant action witnessed by co-located AI NPCs. Every actorId MUST be a non-scripted AI NPC physically at locationId (after applying relocations in this directive), stay strictly within Closed-World Canon, and NEVER leak any character's private secrets. When no plot purpose calls for staging NPCs, return npcInteractions: [].",
+  "PLOT-DRIVEN NPC STAGING (npcInteractions): Do NOT stage npcInteractions merely because two NPCs happen to share a room — co-location alone is never a reason for idle small talk. ONLY stage 1-2 npcInteractions when it purposefully advances the plot, clue convergence, faction tension, or player investigation (state why in plotPurpose): e.g., use kind 'memory_exchange' (>=2 AI NPCs) to intentionally synchronize clues/developments between specific NPCs (relocating them to meet first if needed), kind 'dialogue' (>=2 AI NPCs) for a plot-advancing off-screen/ambient conversation, or kind 'activity' (>=1 AI NPC) for a plot-relevant action witnessed by co-located AI NPCs. On 'memory_exchange', secrets stay excluded by default (allowSecrets: false); set allowSecrets: true ONLY when the plot genuinely warrants those participants confiding private secrets to each other (recipients inherit the 'secret' tag, 'private_only' memories never transfer, and co-located bystanders only witness a hushed meeting unless you explicitly set eavesdropped: true). Every actorId MUST be a non-scripted AI NPC physically at locationId (after applying relocations in this directive) and stay strictly within Closed-World Canon. When no plot purpose calls for staging NPCs, return npcInteractions: [].",
   "eventIds MUST only contain IDs from eligibleEvents; when eligibleEvents is empty, eventIds MUST be [] (NEVER copy world_log seq numbers into eventIds).",
   "Do not awaken NPCs unnecessarily on passive movement unless a genuinely notable moment warrants an unprompted remark.",
   "Keep each characterDirection concise and focused (only issue/update for NPCs whose staging truly needs to change), use exact character names from worldState.characters, never write dialogue directly, and never leak one character's secrets to another.",
@@ -545,7 +551,9 @@ export async function planDirectorCadence(
     const minActors = interaction.kind === "activity" ? 1 : 2;
     if (
       interaction.actorIds.length < minActors ||
-      new Set(interaction.actorIds).size !== interaction.actorIds.length
+      new Set(interaction.actorIds).size !== interaction.actorIds.length ||
+      ((interaction.allowSecrets === true || interaction.eavesdropped === true) &&
+        interaction.kind !== "memory_exchange")
     ) {
       throw new Error("MODEL_OUTPUT_INVALID");
     }

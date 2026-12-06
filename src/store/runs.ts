@@ -199,6 +199,8 @@ const WorldEventSchema = z.union([
       locationId: z.string(),
       summary: z.string().min(1),
       dialogue: z.string().min(1).optional(),
+      allowSecrets: z.boolean().optional(),
+      eavesdropped: z.boolean().optional(),
     })
     .strict(),
   z
@@ -1318,7 +1320,9 @@ function reconstructPerceptions(
       const minActors = event.kind === "activity" ? 1 : 2;
       if (
         event.actorIds.length < minActors ||
-        new Set(event.actorIds).size !== event.actorIds.length
+        new Set(event.actorIds).size !== event.actorIds.length ||
+        ((event.allowSecrets === true || event.eavesdropped === true) &&
+          event.kind !== "memory_exchange")
       ) {
         throw new Error("INVALID_PERCEPTION_MEMORY");
       }

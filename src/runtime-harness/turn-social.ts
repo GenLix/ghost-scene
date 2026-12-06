@@ -262,25 +262,53 @@ export function spreadControlledGossip(
   }
 }
 
-export function exchangeMemoriesForInteraction(
-  db: Database,
-  story: StoryRepository,
-  runId: string,
-  locationId: string,
-  actorIds: string[],
-  turn: number,
-): void {
+export function exchangeMemoriesForInteraction(input: {
+  db: Database;
+  story: StoryRepository;
+  runId: string;
+  locationId: string;
+  actorIds: string[];
+  bystanderIds: string[];
+  turn: number;
+  allowSecrets: boolean;
+  eavesdropped: boolean;
+}): void {
+  const {
+    db,
+    story,
+    runId,
+    locationId,
+    actorIds,
+    bystanderIds,
+    turn,
+    allowSecrets,
+    eavesdropped,
+  } = input;
   const aiActors = [...new Set(actorIds)]
     .filter((id) => !isScriptedCharacter(story, id))
     .sort(compareIds);
   if (aiActors.length < 2) return;
+  const actorSet = new Set(aiActors);
+  const aiBystanders = [...new Set(bystanderIds)]
+    .filter((id) => !actorSet.has(id) && !isScriptedCharacter(story, id))
+    .sort(compareIds);
+
   const store = createSqliteStore(db);
   for (const speakerId of aiActors) {
     for (const listenerId of aiActors) {
       if (listenerId === speakerId) continue;
       const candidate = db
-        .query<{ id: string; summary: string }, [string, string, string, string]>(
-          `SELECT m.id, m.summary
+        .query<
+          { id: string; summary: string; is_secret: number },
+          [string, string, number, string, string]
+        >(
+          `SELECT
+             m.id,
+             m.summary,
+             EXISTS (
+               SELECT 1 FROM memory_tags t
+               WHERE t.memory_id = m.id AND t.tag = 'secret'
+             ) AS is_secret
            FROM memories m
            WHERE m.run_id = ? AND m.character_id = ?
              AND m.archived = 0
@@ -288,10 +316,18 @@ export function exchangeMemoriesForInteraction(
              AND m.importance >= 60
              AND m.event_id NOT LIKE 'gossip:%'
              AND m.event_id NOT LIKE 'exchange:%'
+             AND m.event_id NOT LIKE 'eavesdrop:%'
              AND m.event_id NOT LIKE '%:npc_interaction:%'
              AND NOT EXISTS (
                SELECT 1 FROM memory_tags t
-               WHERE t.memory_id = m.id AND t.tag = 'secret'
+               WHERE t.memory_id = m.id AND t.tag = 'private_only'
+             )
+             AND (
+               ? = 1
+               OR NOT EXISTS (
+                 SELECT 1 FROM memory_tags t
+                 WHERE t.memory_id = m.id AND t.tag = 'secret'
+               )
              )
              AND NOT EXISTS (
                SELECT 1 FROM memories l
@@ -301,12 +337,19 @@ export function exchangeMemoriesForInteraction(
                    OR l.event_id = ('exchange:' || m.id || ':to:' || ?)
                  )
              )
-           ORDER BY m.importance DESC, m.turn DESC
+           ORDER BY is_secret DESC, m.importance DESC, m.turn DESC
            LIMIT 1`,
         )
-        .get(runId, speakerId, listenerId, listenerId);
+        .get(runId, speakerId, allowSecrets ? 1 : 0, listenerId, listenerId);
       if (!candidate) continue;
+      const isSecret = candidate.is_secret === 1;
       const exchangeEventId = `exchange:${candidate.id}:to:${listenerId}`;
+      const baseTags = [
+        "memory_exchange",
+        ...(isSecret ? ["secret"] : []),
+        speakerId,
+        locationId,
+      ];
       store.insertMemories(runId, [
         {
           id: `exchange:${runId}:${speakerId}:${listenerId}:${candidate.id}`,
@@ -316,12 +359,45 @@ export function exchangeMemoriesForInteraction(
           sourceCharacterId: speakerId,
           turn,
           locationId,
-          summary: `交换情报（来自 ${speakerId}）：${candidate.summary.slice(0, 180)}`,
-          importance: 65,
+          summary: `${isSecret ? "密谈获知" : "交换情报"}（来自 ${speakerId}）：${candidate.summary.slice(0, 180)}`,
+          importance: isSecret ? 75 : 65,
           credibility: 65,
-          tags: ["memory_exchange", speakerId, locationId],
+          tags: baseTags,
         },
       ]);
+
+      if (eavesdropped && aiBystanders.length > 0) {
+        for (const bystanderId of aiBystanders) {
+          const alreadyHeard = db
+            .query<{ c: number }, [string, string, string, string]>(
+              `SELECT count(*) AS c FROM memories
+               WHERE run_id = ? AND character_id = ?
+                 AND (event_id = ? OR event_id = ?)`,
+            )
+            .get(
+              runId,
+              bystanderId,
+              `eavesdrop:${candidate.id}:by:${bystanderId}`,
+              `exchange:${candidate.id}:to:${bystanderId}`,
+            );
+          if ((alreadyHeard?.c ?? 0) > 0) continue;
+          store.insertMemories(runId, [
+            {
+              id: `eavesdrop:${runId}:${speakerId}:${bystanderId}:${candidate.id}`,
+              characterId: bystanderId,
+              eventId: `eavesdrop:${candidate.id}:by:${bystanderId}`,
+              kind: "hearsay",
+              sourceCharacterId: speakerId,
+              turn,
+              locationId,
+              summary: `偷听获知（来自 ${speakerId}）：${candidate.summary.slice(0, 180)}`,
+              importance: isSecret ? 75 : 60,
+              credibility: 55,
+              tags: ["eavesdropped", ...baseTags],
+            },
+          ]);
+        }
+      }
     }
   }
 }

@@ -452,14 +452,25 @@ async function executeTurnCore(
   }
   for (const event of events) {
     if (event.type === "npc.interaction" && event.kind === "memory_exchange") {
-      exchangeMemoriesForInteraction(
-        input.db,
-        input.story,
-        run.id,
-        event.locationId,
-        event.actorIds,
-        run.turn + 1,
-      );
+      const actorSet = new Set(event.actorIds);
+      const bystanderIds = stagedPerceptions
+        .filter(
+          (perception) =>
+            perception.eventId === event.id &&
+            !actorSet.has(perception.characterId),
+        )
+        .map(({ characterId }) => characterId);
+      exchangeMemoriesForInteraction({
+        db: input.db,
+        story: input.story,
+        runId: run.id,
+        locationId: event.locationId,
+        actorIds: event.actorIds,
+        bystanderIds,
+        turn: run.turn + 1,
+        allowSecrets: event.allowSecrets === true,
+        eavesdropped: event.eavesdropped === true,
+      });
     }
   }
   if (periodChanged || cadenceReason !== undefined) {
