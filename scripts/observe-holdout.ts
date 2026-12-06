@@ -1173,6 +1173,7 @@ function buildFrostRelayHoldoutScript(): HoldoutProbeStep[] {
 export const FROST_RELAY_HOLDOUT_SCRIPT = buildFrostRelayHoldoutScript();
 
 function createOfflineHoldoutModel(): JsonModel {
+  let stagedSwitchboardExchange = false;
   return async <T>(request: ModelRequest<T>): Promise<T> => {
     if (request.purpose === "director") {
       const input = request.input as {
@@ -1181,22 +1182,32 @@ function createOfflineHoldoutModel(): JsonModel {
         eligibleEvents?: Array<{ id: string; actorIds: string[] }>;
         worldState?: {
           turn?: number;
+          flags?: Record<string, boolean>;
           coLocatedGroups?: Array<{ locationId: string; characterIds: string[] }>;
         };
       };
       if (input.cadenceReason) {
-        const group = input.worldState?.coLocatedGroups?.[0];
-        const npcInteractions =
-          group && group.characterIds.length >= 2
-            ? [
-                {
-                  kind: "dialogue" as const,
-                  locationId: group.locationId,
-                  actorIds: group.characterIds.slice(0, 2),
-                  summary: `${group.characterIds.slice(0, 2).join("与")}在 ${group.locationId} 简短核对了站区风雪与值守情况`,
-                },
-              ]
-            : [];
+        const group = input.worldState?.coLocatedGroups?.find(
+          (g) =>
+            g.characterIds.includes("chief_gu") &&
+            g.characterIds.includes("engineer_shen"),
+        );
+        const shouldExchange =
+          !stagedSwitchboardExchange &&
+          input.worldState?.flags?.switchboard_tested === true &&
+          group !== undefined;
+        if (shouldExchange) stagedSwitchboardExchange = true;
+        const npcInteractions = shouldExchange
+          ? [
+              {
+                kind: "memory_exchange" as const,
+                locationId: group.locationId,
+                actorIds: ["chief_gu", "engineer_shen"],
+                plotPurpose: "总闸检测后让顾站长与沈技师同步备用机房与短波中继线索",
+                summary: "顾站长与沈技师在电报机房核对总闸备用回路检测结果与外线排查进度",
+              },
+            ]
+          : [];
         return {
           eventIds: [],
           awakenCharacterIds: [],

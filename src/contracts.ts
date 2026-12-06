@@ -152,7 +152,7 @@ export type WorldEvent =
   | {
       id: string;
       type: "npc.interaction";
-      kind: "dialogue" | "activity";
+      kind: "dialogue" | "activity" | "memory_exchange";
       actorIds: string[];
       locationId: string;
       summary: string;

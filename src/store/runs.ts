@@ -194,7 +194,7 @@ const WorldEventSchema = z.union([
     .object({
       id: z.string(),
       type: z.literal("npc.interaction"),
-      kind: z.enum(["dialogue", "activity"]),
+      kind: z.enum(["dialogue", "activity", "memory_exchange"]),
       actorIds: z.array(z.string()).min(1).max(4),
       locationId: z.string(),
       summary: z.string().min(1),
@@ -1315,7 +1315,7 @@ function reconstructPerceptions(
         throw new Error("INVALID_PERCEPTION_MEMORY");
       }
     } else if (event.type === "npc.interaction") {
-      const minActors = event.kind === "dialogue" ? 2 : 1;
+      const minActors = event.kind === "activity" ? 1 : 2;
       if (
         event.actorIds.length < minActors ||
         new Set(event.actorIds).size !== event.actorIds.length

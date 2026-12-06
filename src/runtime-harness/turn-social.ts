@@ -261,3 +261,67 @@ export function spreadControlledGossip(
     }
   }
 }
+
+export function exchangeMemoriesForInteraction(
+  db: Database,
+  story: StoryRepository,
+  runId: string,
+  locationId: string,
+  actorIds: string[],
+  turn: number,
+): void {
+  const aiActors = [...new Set(actorIds)]
+    .filter((id) => !isScriptedCharacter(story, id))
+    .sort(compareIds);
+  if (aiActors.length < 2) return;
+  const store = createSqliteStore(db);
+  for (const speakerId of aiActors) {
+    for (const listenerId of aiActors) {
+      if (listenerId === speakerId) continue;
+      const candidate = db
+        .query<{ id: string; summary: string }, [string, string, string, string]>(
+          `SELECT m.id, m.summary
+           FROM memories m
+           WHERE m.run_id = ? AND m.character_id = ?
+             AND m.archived = 0
+             AND m.kind IN ('experienced', 'witnessed')
+             AND m.importance >= 60
+             AND m.event_id NOT LIKE 'gossip:%'
+             AND m.event_id NOT LIKE 'exchange:%'
+             AND m.event_id NOT LIKE '%:npc_interaction:%'
+             AND NOT EXISTS (
+               SELECT 1 FROM memory_tags t
+               WHERE t.memory_id = m.id AND t.tag = 'secret'
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM memories l
+               WHERE l.run_id = m.run_id AND l.character_id = ?
+                 AND (
+                   l.event_id = m.event_id
+                   OR l.event_id = ('exchange:' || m.id || ':to:' || ?)
+                 )
+             )
+           ORDER BY m.importance DESC, m.turn DESC
+           LIMIT 1`,
+        )
+        .get(runId, speakerId, listenerId, listenerId);
+      if (!candidate) continue;
+      const exchangeEventId = `exchange:${candidate.id}:to:${listenerId}`;
+      store.insertMemories(runId, [
+        {
+          id: `exchange:${runId}:${speakerId}:${listenerId}:${candidate.id}`,
+          characterId: listenerId,
+          eventId: exchangeEventId,
+          kind: "hearsay",
+          sourceCharacterId: speakerId,
+          turn,
+          locationId,
+          summary: `交换情报（来自 ${speakerId}）：${candidate.summary.slice(0, 180)}`,
+          importance: 65,
+          credibility: 65,
+          tags: ["memory_exchange", speakerId, locationId],
+        },
+      ]);
+    }
+  }
+}

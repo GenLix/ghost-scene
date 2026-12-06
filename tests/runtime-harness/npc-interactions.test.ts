@@ -473,4 +473,124 @@ test("planDirectorCadence fails closed on non-co-located dialogue, single-actor 
       directorNotes: "",
     }) as T),
   ).rejects.toThrow("MODEL_OUTPUT_INVALID");
+
+  // 4. memory_exchange with only 1 actor fails closed
+  await expect(
+    planDirectorCadence(baseInput, async <T>() => ({
+      eventIds: [],
+      awakenCharacterIds: [],
+      relocations: [],
+      characterDirections: [],
+      npcInteractions: [
+        {
+          kind: "memory_exchange",
+          locationId: "tavern",
+          actorIds: ["alice"],
+          plotPurpose: "单人无法交换记忆",
+          summary: "爱丽丝独自整理线索",
+        },
+      ],
+      directorNotes: "",
+    }) as T),
+  ).rejects.toThrow("MODEL_OUTPUT_INVALID");
+});
+
+test("Plot-driven memory_exchange relocates NPCs to meet, transfers non-secret memories between participants, blocks secrets, and lets bystander witness", async () => {
+  const story = await StoryRepository.open(buildMultiNpcStory());
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  const run = await store.getOrCreateRun("npc-memory-exchange", story, 13);
+
+  // Seed dave (at tower) with one public plot clue and one private secret
+  store.insertMemories(run.id, [
+    {
+      id: "dave-public-clue",
+      characterId: "dave",
+      eventId: "seed:dave:public",
+      kind: "experienced",
+      turn: 0,
+      locationId: "tower",
+      summary: "钟楼顶层铜钟的裂纹正朝酒馆方向回响",
+      importance: 85,
+      credibility: 100,
+      tags: ["clue", "tower"],
+    },
+    {
+      id: "dave-private-secret",
+      characterId: "dave",
+      eventId: "seed:dave:secret",
+      kind: "experienced",
+      turn: 0,
+      locationId: "tower",
+      summary: "戴夫私自藏起了钟楼暗门钥匙",
+      importance: 95,
+      credibility: 100,
+      tags: ["secret", "tower"],
+    },
+  ]);
+
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    if (request.purpose === "director") {
+      return {
+        eventIds: [],
+        awakenCharacterIds: [],
+        relocations: [{ characterId: "dave", toLocationId: "tavern" }],
+        characterDirections: [],
+        npcInteractions: [
+          {
+            kind: "memory_exchange",
+            locationId: "tavern",
+            actorIds: ["dave", "alice"],
+            plotPurpose: "推动钟楼线索汇合，让戴夫把钟楼异常同步给酒馆的爱丽丝",
+            summary: "戴夫专程下楼到酒馆，与爱丽丝交换关于钟楼异响的线索",
+          },
+        ],
+        directorNotes: "已安排戴夫赴酒馆与爱丽丝碰头交换钟楼线索。",
+      } as T;
+    }
+    throw new Error("Should not wake NPCs");
+  };
+
+  const res = await runTurn({
+    db,
+    story,
+    runId: run.id,
+    requestId: "plot-exchange-1",
+    expectedTurn: 0,
+    action: { type: "inspect", targetId: "square" },
+    model,
+  });
+
+  expect(
+    res.events.some(
+      (e) =>
+        e.type === "npc.interaction" &&
+        e.kind === "memory_exchange" &&
+        e.actorIds.includes("dave") &&
+        e.actorIds.includes("alice"),
+    ),
+  ).toBe(true);
+
+  const memsFor = (charId: string) =>
+    db
+      .query<{ kind: string; event_id: string; summary: string }, [string, string]>(
+        "SELECT kind, event_id, summary FROM memories WHERE run_id = ? AND character_id = ?",
+      )
+      .all(run.id, charId);
+
+  const aliceMems = memsFor("alice");
+  const carolMems = memsFor("carol");
+  const clerkMems = memsFor("clerk");
+
+  // Alice experienced the staged exchange AND received Dave's non-secret clue as hearsay, NEVER his secret
+  expect(aliceMems.some((m) => m.kind === "experienced" && m.summary.includes("交换关于钟楼异响的线索"))).toBe(true);
+  expect(aliceMems.some((m) => m.kind === "hearsay" && m.event_id.startsWith("exchange:") && m.summary.includes("铜钟的裂纹"))).toBe(true);
+  expect(aliceMems.some((m) => m.summary.includes("暗门钥匙"))).toBe(false);
+
+  // Carol (bystander at tavern) witnessed the meeting, did NOT receive secret
+  expect(carolMems.some((m) => m.kind === "witnessed" && m.summary.includes("交换关于钟楼异响的线索"))).toBe(true);
+  expect(carolMems.some((m) => m.summary.includes("暗门钥匙"))).toBe(false);
+
+  // Scripted clerk remains strictly 0 memories
+  expect(clerkMems).toHaveLength(0);
 });

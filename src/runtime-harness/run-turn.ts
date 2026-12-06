@@ -28,6 +28,7 @@ import {
 import { applyNpcDecisions, decideAffectedNpcs, loadNpc } from "./turn-npcs";
 import {
   applyScheduledRelocations,
+  exchangeMemoriesForInteraction,
   handleScriptedNpcTurn,
   loadPlayerRelationships,
   spreadControlledGossip,
@@ -448,6 +449,18 @@ async function executeTurnCore(
   );
   for (const characterId of compactedCharacters) {
     store.compactCharacterMemories(run.id, characterId, run.turn + 1);
+  }
+  for (const event of events) {
+    if (event.type === "npc.interaction" && event.kind === "memory_exchange") {
+      exchangeMemoriesForInteraction(
+        input.db,
+        input.story,
+        run.id,
+        event.locationId,
+        event.actorIds,
+        run.turn + 1,
+      );
+    }
   }
   if (periodChanged || cadenceReason !== undefined) {
     spreadControlledGossip(input.db, input.story, world, run.turn + 1);
