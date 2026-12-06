@@ -54,6 +54,8 @@ test("frost-relay holdout playthrough runs 300+ turns with rich chitchat, tinker
   expect(md).toContain("Drop 动态 Ground Truth 准确");
   expect(md).toContain("mode=call");
   expect(md).toContain("功能型 NPC 记忆库保持 0 行开销");
+  expect(md).toContain("导演编排 NPC 间互动次数");
+  expect(md).not.toContain("| 导演编排 NPC 间互动次数 | 0 次");
   expect(md).toContain("signal_restored");
   expect(
     result.observations

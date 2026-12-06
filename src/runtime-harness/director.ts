@@ -168,6 +168,10 @@ export interface DirectorCadenceInput {
     }>;
     blockedCharacterIds: string[];
     validLocations: Array<{ id: string; name: string }>;
+    coLocatedGroups?: Array<{
+      locationId: string;
+      characterIds: string[];
+    }>;
     progress?: {
       totalBeats: number;
       completedBeatIds: string[];
@@ -209,6 +213,13 @@ export interface DirectorCadenceDirective {
     objective: string;
     guidance: string;
     ttlTurns: number;
+  }>;
+  npcInteractions?: Array<{
+    kind: "dialogue" | "activity";
+    locationId: string;
+    actorIds: string[];
+    summary: string;
+    dialogue?: string;
   }>;
   directorNotes: string;
 }
@@ -322,12 +333,47 @@ function buildDirectorCadenceSchema(
           )
           .default([]);
 
+  const npcInteractions =
+    validCharacterIds.length === 0 || validLocationIds.length === 0
+      ? z
+          .array(
+            z
+              .object({
+                kind: z.enum(["dialogue", "activity"]),
+                locationId: Id,
+                actorIds: uniqueIds(4).min(1),
+                summary: z.string().min(1).max(300),
+                dialogue: z.string().min(1).max(400).optional(),
+              })
+              .strict(),
+          )
+          .max(0)
+          .default([])
+      : z
+          .array(
+            z
+              .object({
+                kind: z.enum(["dialogue", "activity"]),
+                locationId: z.enum(validLocationIds as [string, ...string[]]),
+                actorIds: uniqueEnumArray(validCharacterIds, 4).refine(
+                  (ids) => ids.length >= 1,
+                  { message: "npcInteraction requires at least one actor" },
+                ),
+                summary: z.string().min(1).max(300),
+                dialogue: z.string().min(1).max(400).optional(),
+              })
+              .strict(),
+          )
+          .max(2)
+          .default([]);
+
   return z
     .object({
       eventIds: uniqueEnumArray(eligibleEventIds, MAX_DIRECTOR_CANDIDATE_EVENTS),
       awakenCharacterIds: uniqueEnumArray(awakenCandidates, 16),
       relocations,
       characterDirections,
+      npcInteractions,
       directorNotes: z.string().max(2_000).default(""),
     })
     .strict();
@@ -347,7 +393,8 @@ const HYBRID_DIRECTOR_SYSTEM = [
   "NO STALKING RELOCATIONS: NPCs belong to their homeLocationId and daily posts. Do NOT relocate an NPC merely to follow or chase a moving player or keep an old greeting active. Only relocate an NPC when there is a compelling in-world story reason. During normal exploration, prefer returning empty relocations: [], characterDirections: [], and awakenCharacterIds: [].",
   "RESPECT CHARACTER DUTIES: Never forbid a key NPC from sharing the core plot guidance they legitimately hold once the player reaches or asks them.",
   "PROGRESS AWARENESS & ZERO-INTERRUPT EXPLORATION: Inspect worldState.progress (remainingBeats, endings, stagnationCount, timeOfDay) to know where the player stands on the main plot. When allowAwaken is false (passive exploration), awakenCharacterIds MUST be [] — never interrupt exploration with unprompted NPC chatter; only leave subtle characterDirections if the player is genuinely stalled.",
-  "SCRIPTED NPCS: Characters with mode 'scripted' are deterministic functional NPCs (e.g. merchants); never awaken, relocate, or issue characterDirections to them.",
+  "SCRIPTED NPCS: Characters with mode 'scripted' are deterministic functional NPCs (e.g. merchants); never awaken, relocate, or issue characterDirections or npcInteractions to them.",
+  "LIVING WORLD (npcInteractions): The world does not only revolve around the player. When two or more AI NPCs share a room (see worldState.coLocatedGroups, or after relocations in this directive), or when an AI NPC naturally performs a notable task at their current location, you may optionally inject 0-2 compact npcInteractions (kind 'dialogue' for >=2 co-located AI NPCs exchanging remarks, or 'activity' for >=1 AI NPC doing something visible to others at locationId). These are staged directly by you without waking NPC models: every actorId MUST be a non-scripted AI NPC physically at locationId, stay strictly within Closed-World Canon, and NEVER leak any character's private secrets. Return [] when nothing notable happens.",
   "eventIds MUST only contain IDs from eligibleEvents; when eligibleEvents is empty, eventIds MUST be [] (NEVER copy world_log seq numbers into eventIds).",
   "Do not awaken NPCs unnecessarily on passive movement unless a genuinely notable moment warrants an unprompted remark.",
   "Keep each characterDirection concise and focused (only issue/update for NPCs whose staging truly needs to change), use exact character names from worldState.characters, never write dialogue directly, and never leak one character's secrets to another.",
@@ -481,6 +528,32 @@ export async function planDirectorCadence(
       throw new Error("MODEL_OUTPUT_INVALID");
     }
     directedIds.add(direction.characterId);
+  }
+  const projectedLocations: Record<string, string> = {
+    ...input.worldState.characterLocations,
+  };
+  for (const relocation of directive.relocations) {
+    projectedLocations[relocation.characterId] = relocation.toLocationId;
+  }
+  for (const interaction of directive.npcInteractions ?? []) {
+    if (!validLocationIds.has(interaction.locationId)) {
+      throw new Error("MODEL_OUTPUT_INVALID");
+    }
+    const minActors = interaction.kind === "dialogue" ? 2 : 1;
+    if (
+      interaction.actorIds.length < minActors ||
+      new Set(interaction.actorIds).size !== interaction.actorIds.length
+    ) {
+      throw new Error("MODEL_OUTPUT_INVALID");
+    }
+    for (const actorId of interaction.actorIds) {
+      if (
+        !validCharacterIds.has(actorId) ||
+        projectedLocations[actorId] !== interaction.locationId
+      ) {
+        throw new Error("MODEL_OUTPUT_INVALID");
+      }
+    }
   }
   return directive;
 }

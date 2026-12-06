@@ -363,6 +363,33 @@ export async function applyNpcDecisions(input: {
   );
 
   const entityLedgerUpdates: EntityLedgerEntry[] = [];
+  const stagedLedgerByKey = new Map<string, EntityLedgerEntry>();
+  const stageLedgerFact = (
+    characterId: string,
+    entityId: string,
+    defaultStance: string,
+    fact: string,
+  ): void => {
+    const key = `${characterId}\0${entityId}`;
+    const existing =
+      stagedLedgerByKey.get(key) ??
+      store
+        .listEntityLedger(runId, characterId)
+        .find((entry) => entry.entityId === entityId);
+    const updated: EntityLedgerEntry = {
+      characterId,
+      entityId,
+      stance: existing?.stance ?? defaultStance,
+      ...(existing?.trust !== undefined ? { trust: existing.trust } : {}),
+      ...(existing?.suspicion !== undefined
+        ? { suspicion: existing.suspicion }
+        : {}),
+      knownFacts: [...(existing?.knownFacts ?? []), fact].slice(-4),
+      updatedTurn: nextTurn,
+    };
+    stagedLedgerByKey.set(key, updated);
+  };
+
   const rootEvent = events[0]!;
   if (rootEvent.type === "item.changed") {
     const itemDef = context.itemDefinitions.get(rootEvent.itemId);
@@ -376,17 +403,35 @@ export async function applyNpcDecisions(input: {
     const fact = `T${nextTurn}: ${actorLabel} ${rootEvent.action} ${itemLabel} @ ${context.currentLocation.name}`;
     for (const perception of stagedPerceptions) {
       if (perception.eventId !== rootEvent.id) continue;
-      const existingItemLedger = store
-        .listEntityLedger(runId, perception.characterId)
-        .find(({ entityId }) => entityId === rootEvent.itemId);
-      entityLedgerUpdates.push({
-        characterId: perception.characterId,
-        entityId: rootEvent.itemId,
-        stance: "witnessed",
-        knownFacts: [...(existingItemLedger?.knownFacts ?? []), fact].slice(-4),
-        updatedTurn: nextTurn,
-      });
+      stageLedgerFact(
+        perception.characterId,
+        rootEvent.itemId,
+        "witnessed",
+        fact,
+      );
     }
+  }
+
+  for (const event of events) {
+    if (event.type !== "npc.interaction") continue;
+    const fact = `T${nextTurn}: ${event.summary.slice(0, 140)}`;
+    for (const perception of stagedPerceptions) {
+      if (perception.eventId !== event.id) continue;
+      const isParticipant = event.actorIds.includes(perception.characterId);
+      for (const otherActorId of event.actorIds) {
+        if (otherActorId === perception.characterId) continue;
+        stageLedgerFact(
+          perception.characterId,
+          otherActorId,
+          isParticipant ? "interacted" : "witnessed",
+          fact,
+        );
+      }
+    }
+  }
+
+  for (const entry of stagedLedgerByKey.values()) {
+    entityLedgerUpdates.push(entry);
   }
 
   for (const [index, decision] of decisions.entries()) {

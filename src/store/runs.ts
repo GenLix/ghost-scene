@@ -193,6 +193,17 @@ const WorldEventSchema = z.union([
   z
     .object({
       id: z.string(),
+      type: z.literal("npc.interaction"),
+      kind: z.enum(["dialogue", "activity"]),
+      actorIds: z.array(z.string()).min(1).max(4),
+      locationId: z.string(),
+      summary: z.string().min(1),
+      dialogue: z.string().min(1).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      id: z.string(),
       type: z.literal("story.event"),
       source: z.enum(["beat", "event"]),
       eventId: z.string(),
@@ -1222,6 +1233,15 @@ function canonicalEventWitnesses(
       ...loadedVisibleWitnesses(story, run, event.locationId),
     ]);
   }
+  if (event.type === "npc.interaction") {
+    return filterAi([
+      ...event.actorIds.map((actorId) => ({
+        characterId: actorId,
+        locationId: event.locationId,
+      })),
+      ...loadedVisibleWitnesses(story, run, event.locationId),
+    ]);
+  }
   if (event.type === "character.spoke") {
     const locationId = run.characterLocations[event.actorId];
     if (!locationId) throw new Error("INVALID_PERCEPTION_MEMORY");
@@ -1293,6 +1313,19 @@ function reconstructPerceptions(
     } else if (event.type === "character.waited") {
       if (event.locationId !== run.characterLocations[event.actorId]) {
         throw new Error("INVALID_PERCEPTION_MEMORY");
+      }
+    } else if (event.type === "npc.interaction") {
+      const minActors = event.kind === "dialogue" ? 2 : 1;
+      if (
+        event.actorIds.length < minActors ||
+        new Set(event.actorIds).size !== event.actorIds.length
+      ) {
+        throw new Error("INVALID_PERCEPTION_MEMORY");
+      }
+      for (const actorId of event.actorIds) {
+        if (run.characterLocations[actorId] !== event.locationId) {
+          throw new Error("INVALID_PERCEPTION_MEMORY");
+        }
       }
     }
     memories.push(
@@ -1680,6 +1713,11 @@ function validateProjectionAuthority(
       }
     } else if (event.type === "character.spoke") {
       if (!characters.has(event.actorId)) throw new Error("CHARACTER_NOT_FOUND");
+    } else if (event.type === "npc.interaction") {
+      if (!locationIds.has(event.locationId)) throw new Error("UNKNOWN_LOCATION");
+      if (event.actorIds.some((id) => !characters.has(id))) {
+        throw new Error("CHARACTER_NOT_FOUND");
+      }
     } else {
       if (!locationIds.has(event.locationId)) throw new Error("UNKNOWN_LOCATION");
       if (event.actorIds.some((id) => !characters.has(id))) {

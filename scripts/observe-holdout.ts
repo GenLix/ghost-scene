@@ -1179,13 +1179,30 @@ function createOfflineHoldoutModel(): JsonModel {
         cadenceReason?: string;
         trigger?: string;
         eligibleEvents?: Array<{ id: string; actorIds: string[] }>;
+        worldState?: {
+          turn?: number;
+          coLocatedGroups?: Array<{ locationId: string; characterIds: string[] }>;
+        };
       };
       if (input.cadenceReason) {
+        const group = input.worldState?.coLocatedGroups?.[0];
+        const npcInteractions =
+          group && group.characterIds.length >= 2
+            ? [
+                {
+                  kind: "dialogue" as const,
+                  locationId: group.locationId,
+                  actorIds: group.characterIds.slice(0, 2),
+                  summary: `${group.characterIds.slice(0, 2).join("与")}在 ${group.locationId} 简短核对了站区风雪与值守情况`,
+                },
+              ]
+            : [];
         return {
           eventIds: [],
           awakenCharacterIds: [],
           relocations: [],
           characterDirections: [],
+          npcInteractions,
           directorNotes: `离线盲测导演巡检（${input.cadenceReason}）：保持被动探索零打断。`,
         } as T;
       }
@@ -1590,6 +1607,12 @@ function analyzeSignals(obs: TurnObservation): string[] {
       awakenCharacterIds?: string[];
       relocations?: Array<{ characterId: string; toLocationId: string }>;
       characterDirections?: Array<{ characterId: string; objective: string }>;
+      npcInteractions?: Array<{
+        kind: string;
+        locationId: string;
+        actorIds: string[];
+        summary: string;
+      }>;
     };
     const trigger = String(directorEx.inputSummary.trigger ?? "cadence");
     const allowAwaken = directorEx.inputSummary.allowAwaken;
@@ -1601,6 +1624,11 @@ function analyzeSignals(obs: TurnObservation): string[] {
     }
     if (out.characterDirections?.length) {
       summaryParts.push(`角色指令=${out.characterDirections.map((d) => d.characterId).join(",")}`);
+    }
+    if (out.npcInteractions?.length) {
+      summaryParts.push(
+        `NPC互动=${out.npcInteractions.map((i) => `${i.actorIds.join("+")}@${i.locationId}`).join(",")}`,
+      );
     }
     signals.push(
       `🎬 导演（${trigger}, allowAwaken=${String(allowAwaken)}）：${summaryParts.length ? summaryParts.join("；") : "仅更新进度笔记"}`,
@@ -1626,6 +1654,7 @@ function renderMarkdownReport(input: {
   totalLocationsCount: number;
   totalWorldLogCount: number;
   scheduleRelocationCount: number;
+  npcInteractionCount: number;
   gossipCount: number;
   finalMemoryCounts: TurnObservation["memoryCountsByCharacter"];
   totalDurationMs: number;
@@ -1666,6 +1695,7 @@ function renderMarkdownReport(input: {
     `| 模型调用次数 | 共 ${totalModelCalls} 次（导演 ${directorCalls} 次，NPC ${npcCalls} 次） |`,
     `| 最大单次模型输入体积 | ${(maxInputBytes / 1024).toFixed(2)} KB |`,
     `| 确定性日程轮转次数 | ${input.scheduleRelocationCount} 次（0 LLM 消耗） |`,
+    `| 导演编排 NPC 间互动次数 | ${input.npcInteractionCount} 次（0 额外 NPC 调用） |`,
     `| 受控传闻扩散条目 | ${input.gossipCount} 条（严格排除 secret） |`,
     `| 地图探索度 | ${input.finalConfirmedCount} / ${input.totalLocationsCount} 处地点 |`,
     `| 独立世界记录（world_log） | ${input.totalWorldLogCount} 条 |`,
@@ -1965,6 +1995,10 @@ export async function runHoldoutObservation(
     (sum, o) => sum + o.eventTypes.filter((t) => t === "schedule.relocated").length,
     0,
   );
+  const npcInteractionCount = observations.reduce(
+    (sum, o) => sum + o.eventTypes.filter((t) => t === "npc.interaction").length,
+    0,
+  );
   const gossipRow = db
     .query<{ count: number }, [string]>(
       "SELECT count(*) AS count FROM memories WHERE run_id = ? AND event_id LIKE 'gossip:%'",
@@ -1990,6 +2024,7 @@ export async function runHoldoutObservation(
     totalLocationsCount: story.worldIndex.locations.length,
     totalWorldLogCount,
     scheduleRelocationCount,
+    npcInteractionCount,
     gossipCount: gossipRow?.count ?? 0,
     finalMemoryCounts,
     totalDurationMs: performance.now() - startedAll,

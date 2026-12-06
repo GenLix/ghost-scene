@@ -151,6 +151,15 @@ export type WorldEvent =
     }
   | {
       id: string;
+      type: "npc.interaction";
+      kind: "dialogue" | "activity";
+      actorIds: string[];
+      locationId: string;
+      summary: string;
+      dialogue?: string;
+    }
+  | {
+      id: string;
       type: "story.event";
       source: "beat" | "event";
       eventId: string;

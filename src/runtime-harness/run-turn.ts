@@ -249,6 +249,7 @@ async function executeTurnCore(
     worldLogEntry,
     storyDefinitions,
     cadenceAwakenIds,
+    narrative,
     events,
     relocationEventIds,
     stagedPerceptions,

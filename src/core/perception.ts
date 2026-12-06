@@ -113,6 +113,13 @@ function eventDetails(event: WorldEvent): { summary: string; tags: string[]; imp
       tags.push(event.actorId, event.channel);
       detail = `${event.actorId} said: ${event.text}`;
       break;
+    case "npc.interaction":
+      tags.push(event.kind, event.locationId, ...event.actorIds);
+      detail = event.dialogue
+        ? `${event.summary} — ${event.dialogue}`
+        : event.summary;
+      importance = 72;
+      break;
     case "story.event":
       tags.push(event.eventId, event.source, event.locationId, ...event.actorIds);
       detail = `${event.summary}: ${event.narrative.join(" ")}`;

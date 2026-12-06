@@ -693,6 +693,15 @@ export async function eventWitnesses(
       ...(await visibleWitnesses(story, run, event.locationId)),
     ]);
   }
+  if (event.type === "npc.interaction") {
+    return filterAi([
+      ...event.actorIds.map((actorId) => ({
+        characterId: actorId,
+        locationId: event.locationId,
+      })),
+      ...(await visibleWitnesses(story, run, event.locationId)),
+    ]);
+  }
   if (event.type === "character.spoke") {
     const locationId = run.characterLocations[event.actorId];
     if (!locationId) throw new Error("CHARACTER_NOT_FOUND");

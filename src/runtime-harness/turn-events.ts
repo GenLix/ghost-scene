@@ -428,6 +428,7 @@ export async function runDirectorCadence(input: {
   };
   storyDefinitions: EventDefinition[];
   cadenceAwakenIds: Set<string>;
+  narrative: string[];
   events: WorldEvent[];
   relocationEventIds: Set<string>;
   stagedPerceptions: MemoryRecord[];
@@ -447,6 +448,7 @@ export async function runDirectorCadence(input: {
     worldLogEntry,
     storyDefinitions,
     cadenceAwakenIds,
+    narrative,
     events,
     relocationEventIds,
     stagedPerceptions,
@@ -530,6 +532,21 @@ export async function runDirectorCadence(input: {
       phaseId: entry.phaseId,
       ...(entry.locationId ? { locationId: entry.locationId } : {}),
     }));
+  const aiByLocation = new Map<string, string[]>();
+  for (const char of characterRoster) {
+    if (char.mode === "scripted") continue;
+    const list = aiByLocation.get(char.currentLocationId) ?? [];
+    list.push(char.id);
+    aiByLocation.set(char.currentLocationId, list);
+  }
+  const coLocatedGroups = [...aiByLocation.entries()]
+    .filter(([, ids]) => ids.length >= 2)
+    .map(([locationId, ids]) => ({
+      locationId,
+      characterIds: [...ids].sort(compareIds),
+    }))
+    .sort((a, b) => compareIds(a.locationId, b.locationId));
+
   const allowAwaken =
     !isDeterministicExplorationAction(action) || cadenceChoices.length > 0;
   const cadenceInput: DirectorCadenceInput = {
@@ -555,6 +572,7 @@ export async function runDirectorCadence(input: {
         id,
         name,
       })),
+      coLocatedGroups,
       progress: {
         totalBeats: story.storyIndex.beats.length,
         completedBeatIds: [...world.completedBeatIds].sort(compareIds),
@@ -626,6 +644,31 @@ export async function runDirectorCadence(input: {
         await eventWitnesses(story, beforeRun, event, world.run),
       ),
     );
+  }
+  for (const [index, interaction] of (directive.npcInteractions ?? []).entries()) {
+    await story.loadLocation(interaction.locationId);
+    const beforeRun = cloneRun(world.run);
+    const event: WorldEvent = {
+      id: `${runId}:${nextTurn}:npc_interaction:${index}`,
+      type: "npc.interaction",
+      kind: interaction.kind,
+      actorIds: interaction.actorIds,
+      locationId: interaction.locationId,
+      summary: interaction.summary,
+      ...(interaction.dialogue ? { dialogue: interaction.dialogue } : {}),
+    };
+    events.push(event);
+    relocationEventIds.add(event.id);
+    stagedPerceptions.push(
+      ...stagePerceptions(
+        nextTurn,
+        event,
+        await eventWitnesses(story, beforeRun, event, world.run),
+      ),
+    );
+    if (world.run.currentLocationId === interaction.locationId) {
+      narrative.push(`【旁观】${interaction.dialogue ?? interaction.summary}`);
+    }
   }
   for (const direction of directive.characterDirections) {
     world.stagedDirections.push({
