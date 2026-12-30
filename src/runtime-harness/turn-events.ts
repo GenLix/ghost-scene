@@ -1,6 +1,6 @@
 import type { JsonModel, ModelRequest } from "../ai/call-json";
 import type { MemoryRecord, PlayerAction, WorldEvent } from "../contracts";
-import { stagePerceptions } from "../core/perception";
+import { observedInteraction, stagePerceptions } from "../core/perception";
 import { applyEffects, conditionsMatch } from "../core/rules";
 import type { SqliteGameStore } from "../store/sqlite-store";
 import type { StoryRepository } from "../story/repository";
@@ -20,10 +20,8 @@ import {
   compareIds,
   eventWitnesses,
   indexMatches,
-  isDeterministicExplorationAction,
   isDirectInteractionAction,
   type ProjectedWorld,
-  type RelationshipMap,
 } from "./turn-world";
 
 type EventEntry = StoryRepository["storyIndex"]["events"][number];
@@ -130,7 +128,7 @@ export async function eligibleEventDefinitions(
       continue;
     }
     const definition = await story.loadEvent(entry.id);
-    if (conditionsMatch(world.run, definition.conditions)) {
+    if (conditionsMatch(world.run, definition.conditions, world.relationships)) {
       eligible.push({ entry, definition });
     }
   }
@@ -169,32 +167,26 @@ export async function planRandomEvent(
   const eligible: Array<{
     definition: EventDefinition;
     weight: number;
-    chance: number;
   }> = [];
   for (const entry of story.storyIndex.events) {
     const trigger = entry.trigger;
     if (
       trigger?.type !== "random" ||
       (!entry.repeatable && world.discoveredEventIds.has(entry.id)) ||
-      !indexMatches(entry, world.run, world.run.turn + 1)
+      !indexMatches(entry, world.run, world.run.turn + 1) ||
+      !randomChanceGate(world.randomState.seed, world.run.turn + 1, trigger.chance ?? 100)
     ) {
       continue;
     }
     const definition = await story.loadEvent(entry.id);
-    if (conditionsMatch(world.run, definition.conditions)) {
+    if (conditionsMatch(world.run, definition.conditions, world.relationships)) {
       eligible.push({
         definition,
         weight: trigger.weight,
-        chance: trigger.chance ?? 100,
       });
     }
   }
   if (eligible.length === 0) return undefined;
-
-  const maxChance = eligible.reduce((max, item) => Math.max(max, item.chance), 0);
-  if (!randomChanceGate(world.randomState.seed, world.run.turn + 1, maxChance)) {
-    return undefined;
-  }
 
   const totalWeight = eligible.reduce(
     (total, { weight }) => total + BigInt(weight),
@@ -416,11 +408,11 @@ export async function runDirectorCadence(input: {
   store: SqliteGameStore;
   world: ProjectedWorld;
   action: PlayerAction;
+  deterministicExploration: boolean;
   cadenceReason: CadenceReason | undefined;
   handledByScriptedNpc: boolean;
   nextActionsSinceDirector: number;
   nextTimeOfDay: string | undefined;
-  relationships: RelationshipMap;
   worldLogEntry: {
     actionType: string;
     locationId: string;
@@ -444,7 +436,6 @@ export async function runDirectorCadence(input: {
     handledByScriptedNpc,
     nextActionsSinceDirector,
     nextTimeOfDay,
-    relationships,
     worldLogEntry,
     storyDefinitions,
     cadenceAwakenIds,
@@ -473,7 +464,7 @@ export async function runDirectorCadence(input: {
 
   const runId = world.run.id;
   const nextTurn = world.run.turn + 1;
-  const existingLog = store.listWorldLogSince(runId, world.lastDirectorLogSeq);
+  const existingLog = store.listWorldLogSince(runId, world.lastDirectorLogSeq, 50, "desc").reverse();
   const latestSeq = store.latestWorldLogSeq(runId);
   const recentWorldLog = [
     ...existingLog.map(({ seq, turn, actionType, locationId, summary }) => ({
@@ -502,7 +493,7 @@ export async function runDirectorCadence(input: {
     (entry) =>
       !recoveryIds.has(entry.id) &&
       !entry.forced &&
-      entry.trigger?.type !== "random" &&
+      entry.trigger === undefined &&
       !alreadySelected.has(entry.id),
   );
   const cadenceChoices = await eligibleEventDefinitions(
@@ -513,7 +504,7 @@ export async function runDirectorCadence(input: {
   const characterRoster = await Promise.all(
     story.characterIndex.characters.map(async (entry) => {
       const def = await story.loadCharacter(entry.id);
-      const rel = relationships[entry.id];
+      const rel = world.relationships[entry.id];
       return {
         id: entry.id,
         name: def.name,
@@ -547,8 +538,9 @@ export async function runDirectorCadence(input: {
     }))
     .sort((a, b) => compareIds(a.locationId, b.locationId));
 
-  const allowAwaken =
-    !isDeterministicExplorationAction(action) || cadenceChoices.length > 0;
+  const allowAwaken = !input.deterministicExploration;
+  const relocationBlocks = new Set(blockedCharacterIds(story, world.run));
+  if ("characterId" in action) relocationBlocks.add(action.characterId);
   const cadenceInput: DirectorCadenceInput = {
     protagonist: story.manifest.protagonist,
     cadenceReason,
@@ -567,7 +559,7 @@ export async function runDirectorCadence(input: {
         .sort(compareIds),
       characterLocations: { ...world.run.characterLocations },
       characters: characterRoster,
-      blockedCharacterIds: blockedCharacterIds(story, world.run),
+      blockedCharacterIds: [...relocationBlocks].sort(compareIds),
       validLocations: story.worldIndex.locations.map(({ id, name }) => ({
         id,
         name,
@@ -673,7 +665,8 @@ export async function runDirectorCadence(input: {
       ),
     );
     if (world.run.currentLocationId === interaction.locationId) {
-      narrative.push(`【旁观】${interaction.dialogue ?? interaction.summary}`);
+      const observed = observedInteraction(event);
+      narrative.push(`【旁观】${observed.dialogue ?? observed.summary}`);
     }
   }
   for (const direction of directive.characterDirections) {
@@ -715,7 +708,7 @@ export async function applySelectedStoryEvents(input: {
       !entry ||
       !indexMatches(entry, world.run, nextTurn) ||
       (!entry.repeatable && world.discoveredEventIds.has(entry.id)) ||
-      !conditionsMatch(world.run, definition.conditions)
+      !conditionsMatch(world.run, definition.conditions, world.relationships)
     ) {
       throw new Error("EVENT_BECAME_INELIGIBLE");
     }

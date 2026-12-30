@@ -16,6 +16,9 @@ import {
   getOrCreateRun,
   loadCommittedRequest,
   loadCommittedTurns,
+  loadCommunicationTurns,
+  loadRecentNarratives,
+  loadPlayerRelationships,
   loadRun,
   loadRunEngineState,
   loadRunRandomState,
@@ -103,6 +106,10 @@ export class SqliteGameStore implements GameStore {
     return loadRun(this.db, runId);
   }
 
+  loadPlayerRelationships(runId: string) {
+    return loadPlayerRelationships(this.db, runId);
+  }
+
   loadRunEngineState(runId: string): RunEngineState {
     return loadRunEngineState(this.db, runId);
   }
@@ -146,6 +153,14 @@ export class SqliteGameStore implements GameStore {
 
   loadCommittedTurns(runId: string): TurnResult[] {
     return loadCommittedTurns(this.db, runId);
+  }
+
+  loadCommunicationTurns(runId: string): TurnResult[] {
+    return loadCommunicationTurns(this.db, runId);
+  }
+
+  loadRecentNarratives(runId: string) {
+    return loadRecentNarratives(this.db, runId);
   }
 
   commitTurn(
@@ -232,7 +247,7 @@ export class SqliteGameStore implements GameStore {
             [string, string]
           >(
             `SELECT id, turn, location_id, summary, importance
-             FROM memories
+             FROM memories INDEXED BY idx_memory_active
              WHERE run_id = ? AND character_id = ?
                AND pinned = 0 AND archived = 0
                AND kind NOT IN ('canon', 'reflection')
@@ -309,7 +324,7 @@ export class SqliteGameStore implements GameStore {
         const activeReflections = this.db
           .query<{ id: string; turn: number; location_id: string; summary: string }, [string, string]>(
             `SELECT id, turn, location_id, summary
-             FROM memories
+             FROM memories INDEXED BY idx_memory_active
              WHERE run_id = ? AND character_id = ?
                AND kind = 'reflection' AND archived = 0
              ORDER BY turn ASC, id ASC`,
@@ -380,7 +395,12 @@ export class SqliteGameStore implements GameStore {
     };
   }
 
-  listWorldLogSince(runId: string, afterSeq: number, limit = 50): WorldLogEntry[] {
+  listWorldLogSince(
+    runId: string,
+    afterSeq: number,
+    limit = 50,
+    order: "asc" | "desc" = "asc",
+  ): WorldLogEntry[] {
     return this.db
       .query<
         {
@@ -397,7 +417,7 @@ export class SqliteGameStore implements GameStore {
         `SELECT seq, run_id, turn, action_type, location_id, summary, details_json
          FROM world_log
          WHERE run_id = ? AND seq > ?
-         ORDER BY seq ASC
+         ORDER BY seq ${order === "desc" ? "DESC" : "ASC"}
          LIMIT ?`,
       )
       .all(runId, afterSeq, limit)

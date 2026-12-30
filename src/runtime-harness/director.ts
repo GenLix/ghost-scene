@@ -501,21 +501,6 @@ export async function planDirectorCadence(
   const blockedCharacterIds = new Set(input.worldState.blockedCharacterIds);
   const validLocationIds = new Set(input.worldState.validLocations.map(({ id }) => id));
 
-  const eventActorIds = new Set(
-    input.eligibleEvents.flatMap((event) => event.actorIds),
-  );
-  const allowedAwakenIds = new Set(
-    input.allowAwaken === false
-      ? []
-      : [...validCharacterIds].filter(
-          (id) =>
-            input.worldState.characterLocations[id] ===
-              input.worldState.currentLocationId || eventActorIds.has(id),
-        ),
-  );
-  if (directive.awakenCharacterIds.some((id) => !allowedAwakenIds.has(id))) {
-    throw new Error("MODEL_OUTPUT_INVALID");
-  }
   const relocatedIds = new Set<string>();
   for (const relocation of directive.relocations) {
     if (
@@ -543,6 +528,16 @@ export async function planDirectorCadence(
   };
   for (const relocation of directive.relocations) {
     projectedLocations[relocation.characterId] = relocation.toLocationId;
+  }
+  const selectedActors = new Set(
+    input.eligibleEvents
+      .filter(({ id }) => directive.eventIds.includes(id))
+      .flatMap((event) => event.actorIds),
+  );
+  if (directive.awakenCharacterIds.some((id) =>
+    projectedLocations[id] !== input.worldState.currentLocationId && !selectedActors.has(id)
+  )) {
+    throw new Error("MODEL_OUTPUT_INVALID");
   }
   for (const interaction of directive.npcInteractions ?? []) {
     if (!validLocationIds.has(interaction.locationId)) {

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -204,6 +204,32 @@ function createPhoneFreeRpgStory(): string {
 
   return root;
 }
+
+test("disabled inventory blocks device views and searches even for initially held items", async () => {
+  const root = createPhoneFreeRpgStory();
+  const manifest = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"));
+  manifest.capabilities.inventory = false;
+  writeJson(root, "manifest.json", manifest);
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  const run = await store.getOrCreateRun(crypto.randomUUID(), story);
+  const model = async () => { throw new Error("UNEXPECTED_MODEL"); };
+  const handler = createHandler({ db, story, model });
+  const response = await handler(new Request(
+    `http://test/api/game/item?runId=${run.id}&itemId=ancient_codex`,
+    { headers: { "x-installation-id": run.installationId } },
+  ));
+  expect(response.status).toBe(422);
+  expect(await response.json()).toMatchObject({ error: "INVENTORY_UNAVAILABLE" });
+  await expect(runTurn({
+    db, story, model, runId: run.id, expectedTurn: 0, requestId: "blocked-search",
+    action: { type: "item.search", itemId: "ancient_codex", query: "剑谱" },
+  })).rejects.toThrow("INVENTORY_UNAVAILABLE");
+  expect(store.loadRun(run.id).turn).toBe(0);
+  expect(store.loadDiscoveries(run.id, "page").size).toBe(0);
+  db.close();
+});
 
 test("phone-free RPG story pack validates and supports itemized communicator & archive capabilities", async () => {
   const root = createPhoneFreeRpgStory();

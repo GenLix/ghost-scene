@@ -18,6 +18,14 @@ test("frost-relay holdout playthrough runs 300+ turns with rich chitchat, tinker
   const errors = result.observations.filter((o) => o.error !== undefined);
   expect(errors).toEqual([]);
 
+  const switchboard = result.observations.find((o) => o.stepId === "scene-use-switchboard");
+  expect(switchboard?.modelExchanges.filter((call) => call.purpose === "npc")).toEqual([]);
+  for (const id of ["chief_gu", "engineer_shen"]) {
+    const recorded = switchboard?.metrics?.memoryIdsByCharacter[id];
+    expect(recorded?.some((memory) => memory.endsWith(`:root:memory:${id}`))).toBe(true);
+  }
+  expect(switchboard?.signals).toContain("✅ 固定机关操作由同场角色静默目击");
+
   const chitchatCount = result.observations.filter((o) => o.category === "chitchat").length;
   const tinkeringCount = result.observations.filter((o) => o.category === "tinkering").length;
   expect(chitchatCount).toBeGreaterThanOrEqual(8);

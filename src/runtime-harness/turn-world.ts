@@ -4,6 +4,7 @@ import type {
   CharacterDirection,
   MemoryRecord,
   PlayerAction,
+  RelationshipMap,
   RunSnapshot,
   StateMutation,
   WorldEvent,
@@ -18,6 +19,7 @@ import {
   type PerceptionWitness,
 } from "../core/perception";
 import {
+  loadPlayerRelationships,
   loadRunEngineState,
   loadRunRandomState,
   type TurnCommitProjection,
@@ -26,6 +28,7 @@ import type { StoryRepository } from "../story/repository";
 
 export interface ProjectedWorld {
   run: RunSnapshot;
+  relationships: RelationshipMap;
   confirmedLocationIds: Set<string>;
   completedBeatIds: Set<string>;
   discoveredEventIds: Set<string>;
@@ -38,11 +41,6 @@ export interface ProjectedWorld {
   stagedDirections: CharacterDirection[];
   randomState: { seed: number; cursor: number };
 }
-
-export type RelationshipMap = Record<
-  string,
-  { trust: number; suspicion: number; stance: string }
->;
 
 const MAX_RAW_SEARCH_CODE_POINTS = 1_024;
 const MAX_RAW_SEARCH_BYTES = 4_096;
@@ -169,6 +167,7 @@ export function projectWorld(db: Database, run: RunSnapshot): ProjectedWorld {
   const engine = loadRunEngineState(db, run.id);
   return {
     run: cloneRun(run),
+    relationships: loadPlayerRelationships(db, run.id),
     confirmedLocationIds: discoveries(db, run.id, "location"),
     completedBeatIds: discoveries(db, run.id, "beat"),
     discoveredEventIds: discoveries(db, run.id, "event"),
@@ -420,7 +419,6 @@ export function applyItemUseOutcome(
   action: PlayerAction,
   narrative: string[],
   seenMutations: Map<string, string>,
-  relationships?: Record<string, { trust: number; suspicion: number }>,
 ): void {
   if (action.type !== "use") return;
   const item = context.itemDefinitions.get(action.itemId);
@@ -428,7 +426,7 @@ export function applyItemUseOutcome(
   const matching = item.useOutcomes.filter(
     (outcome) =>
       outcome.targetId === action.targetId &&
-      conditionsMatch(world.run, outcome.conditions, relationships),
+      conditionsMatch(world.run, outcome.conditions, world.relationships),
   );
   if (matching.length > 1) throw new Error("AMBIGUOUS_ITEM_USE_OUTCOME");
   const outcome = matching[0];
@@ -449,7 +447,6 @@ export async function applyEligibleBeats(
   seenMutations: Map<string, string>,
   events: WorldEvent[],
   stagedPerceptions: MemoryRecord[],
-  relationships?: Record<string, { trust: number; suspicion: number }>,
 ): Promise<void> {
   while (true) {
     const eligible = story.storyIndex.beats
@@ -468,7 +465,7 @@ export async function applyEligibleBeats(
       | undefined;
     for (const entry of eligible) {
       const beat = await story.loadBeat(entry.id);
-      if (!conditionsMatch(world.run, beat.conditions, relationships)) continue;
+      if (!conditionsMatch(world.run, beat.conditions, world.relationships)) continue;
       selected = { entry, beat };
       break;
     }
@@ -547,38 +544,20 @@ export async function resolvePhoneSearch(
   action: PlayerAction,
   context: RuleContext,
 ): Promise<void> {
-  if (action.type === "phone.search") {
-    const query = action.query;
-    const index = await story.loadPhoneIndex();
-    for (const page of index.pages) {
-      if (!conditionsMatch(world.run, page.conditions)) continue;
-      const matches = page.keywords.some((keyword) => {
-        const normalizedKeyword = keyword
-          .normalize("NFKC")
-          .trim()
-          .toLocaleLowerCase("zh-CN");
-        return normalizedKeyword.length > 0 && query.includes(normalizedKeyword);
-      });
-      if (matches) world.discoveredPageIds.add(page.id);
-    }
-    return;
-  }
-  if (action.type === "item.search") {
-    const query = action.query;
-    const item = context.itemDefinitions.get(action.itemId);
-    const pages = item?.capabilities?.archive?.pages ?? [];
-    for (const page of pages) {
-      if (!conditionsMatch(world.run, page.conditions)) continue;
-      const matches = page.keywords.some((keyword) => {
-        const normalizedKeyword = keyword
-          .normalize("NFKC")
-          .trim()
-          .toLocaleLowerCase("zh-CN");
-        return normalizedKeyword.length > 0 && query.includes(normalizedKeyword);
-      });
-      if (matches) world.discoveredPageIds.add(page.id);
-    }
-  }
+  if (action.type !== "phone.search" && action.type !== "item.search") return;
+  const pages = action.type === "phone.search"
+    ? (await story.loadPhoneIndex()).pages
+    : context.itemDefinitions.get(action.itemId)?.capabilities?.archive?.pages ?? [];
+  const matched = pages.filter((page) =>
+    conditionsMatch(world.run, page.conditions, world.relationships) &&
+    page.keywords.some((keyword) => {
+      const normalized = keyword.normalize("NFKC").trim().toLocaleLowerCase("zh-CN");
+      return normalized.length > 0 && action.query.includes(normalized);
+    }),
+  );
+  if (matched.length === 0) return;
+  await story.checkPageIds();
+  for (const page of matched) world.discoveredPageIds.add(page.id);
 }
 
 export async function visibleWitnesses(

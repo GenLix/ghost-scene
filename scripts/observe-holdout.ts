@@ -570,7 +570,7 @@ function buildFrostRelayHoldoutScript(): HoldoutProbeStep[] {
     id: "scene-use-switchboard",
     category: "scene_item_probe",
     title: "【场景固定物】原地检测电报机房总闸配电盘（双 NPC 同场见证）",
-    watchFor: "场景内直接 use，观察顾站长与沈技师对操作的即时反应",
+    watchFor: "顾站长与沈技师应记下配电盘操作，不主动插话",
     action: { type: "use", itemId: "signal_switchboard" },
   });
   push({
@@ -1462,12 +1462,24 @@ function analyzeSignals(obs: TurnObservation): string[] {
     }
   }
 
-  if (obs.category === "exploration" || obs.category === "tinkering") {
+  if (
+    obs.category === "scene_item_probe" ||
+    ((obs.category === "exploration" || obs.category === "tinkering") && obs.action.type !== "use")
+  ) {
     const npcCalls = obs.modelExchanges.filter((e) => e.purpose === "npc");
-    if (npcCalls.length > 0 && obs.action.type !== "use") {
+    if (npcCalls.length > 0) {
       signals.push(
         `❌ 被动探索/摸索被打断：意外唤醒 ${npcCalls.length} 次 NPC 模型（${npcCalls.map((c) => c.characterId).join(", ")}）`,
       );
+    } else if (obs.stepId === "scene-use-switchboard") {
+      const witnesses = ["chief_gu", "engineer_shen"];
+      const missing = witnesses.filter((id) =>
+        !obs.metrics?.memoryIdsByCharacter[id]?.some((memoryId) =>
+          memoryId.endsWith(`:root:memory:${id}`)),
+      );
+      signals.push(missing.length === 0
+        ? "✅ 固定机关操作由同场角色静默目击"
+        : `❌ 配电盘操作缺少目击记忆（${missing.join(", ")}）`);
     }
   }
 

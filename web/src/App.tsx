@@ -14,11 +14,12 @@ import type {
 } from "../../src/contracts";
 import { ApiError, type GameApi, type TurnEnvelope } from "./api";
 import { formatErrorMessage } from "./errors";
-import { InventoryPanel } from "./InventoryPanel";
+import { InventoryPanel, VisibleItems } from "./InventoryPanel";
 import { ItemDevicePanel } from "./ItemDevicePanel";
 import { MapPanel } from "./MapPanel";
 import { NotebookPanel } from "./NotebookPanel";
 import { PhonePanel } from "./PhonePanel";
+import { useMessageDrafts } from "./useMessageDrafts";
 
 type TabId = "scene" | "map" | "inventory" | "phone" | "notebook";
 
@@ -65,7 +66,7 @@ export function App({ api }: { api: GameApi }) {
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState<TurnEnvelope>();
   const [talkingTo, setTalkingTo] = useState<string>();
-  const [draft, setDraft] = useState("");
+  const drafts = useMessageDrafts();
   const [activeTab, setActiveTab] = useState<TabId>("scene");
   const [phone, setPhone] = useState<PhoneView>();
   const [phoneLoading, setPhoneLoading] = useState(false);
@@ -78,7 +79,10 @@ export function App({ api }: { api: GameApi }) {
   const phoneRequest = useRef(0);
   const deviceRequest = useRef(0);
   const sceneHeading = useRef<HTMLHeadingElement>(null);
-  const previousScene = useRef<string | undefined>(undefined);
+  const previousView = useRef<GameView | undefined>(undefined);
+  const sceneResult = useRef<HTMLDivElement>(null);
+  const tabResult = useRef<HTMLDivElement>(null);
+  const turnError = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
 
   function resetPhone(): void {
@@ -99,11 +103,13 @@ export function App({ api }: { api: GameApi }) {
   async function loadItemDevice(runId: string, itemId: string): Promise<void> {
     const request = ++deviceRequest.current;
     setActiveDeviceId(itemId);
+    setItemDevice((current) => current?.itemId === itemId ? current : undefined);
     setDeviceLoading(true);
     setDeviceError(undefined);
     try {
       const next = await api.itemDevice(runId, itemId);
       if (next.runId !== runId) throw new Error("RUN_MISMATCH");
+      if (next.itemId !== itemId) throw new Error("ITEM_MISMATCH");
       if (deviceRequest.current === request) setItemDevice(next);
     } catch (reason) {
       if (deviceRequest.current === request) {
@@ -127,6 +133,7 @@ export function App({ api }: { api: GameApi }) {
       if (phoneRequest.current === request) setPhone(next);
     } catch (reason) {
       if (phoneRequest.current === request) {
+        setPhone(undefined);
         setPhoneError(
           reason instanceof Error ? reason.message : "REQUEST_FAILED",
         );
@@ -154,26 +161,52 @@ export function App({ api }: { api: GameApi }) {
   }, [api]);
 
   useEffect(() => {
-    if (
-      view &&
-      previousScene.current !== undefined &&
-      previousScene.current !== view.scene.id
-    ) {
-      if (activeTab === "scene") sceneHeading.current?.focus();
+    const previous = previousView.current;
+    previousView.current = view;
+    if (!view || !previous) return;
+    if (error) return;
+    if (activeTab === "scene" && previous.scene.id !== view.scene.id) {
+      sceneHeading.current?.focus();
+    } else if (previous.runId === view.runId && previous.turn < view.turn) {
+      const result = activeTab === "scene" ? sceneResult.current : tabResult.current;
+      result?.scrollIntoView({ block: "nearest" });
     }
-    previousScene.current = view?.scene.id;
-  }, [activeTab, view]);
+  }, [activeTab, view, error]);
+
+  useEffect(() => {
+    if (error) turnError.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
 
   useEffect(() => {
     if (view) document.title = view.story.title;
   }, [view?.story.title]);
 
   useEffect(() => {
-    if (activeTab !== "phone" || view?.phone) return;
-    resetPhone();
+    if (activeTab === "phone" && !view?.phone) resetPhone();
+    else if (activeTab === "inventory" && view?.inventoryEnabled === false) resetItemDevice();
+    else return;
     setActiveTab("scene");
     requestAnimationFrame(() => tabRefs.current.scene?.focus());
-  }, [activeTab, view?.phone]);
+  }, [activeTab, view?.phone, view?.inventoryEnabled]);
+
+  function syncTurnView(next: GameView, action?: PlayerAction): void {
+    setView(next);
+    setRetry(undefined);
+    if (!next.phone) resetPhone();
+    else if (action?.type.startsWith("phone.") || (!action && activeTab === "phone")) {
+      void loadPhone(next.runId);
+    }
+    if (!activeDeviceId) return;
+    if (!next.inventory.some((item) => item.id === activeDeviceId)) {
+      resetItemDevice();
+    } else if (
+      !action ||
+      ((action.type === "item.search" || action.type === "item.communicate") &&
+        action.itemId === activeDeviceId)
+    ) {
+      void loadItemDevice(next.runId, activeDeviceId);
+    }
+  }
 
   async function submitEnvelope(envelope: TurnEnvelope): Promise<void> {
     if (
@@ -188,31 +221,20 @@ export function App({ api }: { api: GameApi }) {
     setError(undefined);
     try {
       const next = await api.turn(envelope);
-      setView(next);
-      if (!next.phone) resetPhone();
-      else if (envelope.action.type.startsWith("phone.")) {
-        void loadPhone(next.runId);
-      }
-      const submittedAction = envelope.action;
-      if (
-        activeDeviceId &&
-        !next.inventory.some((item) => item.id === activeDeviceId)
-      ) {
-        resetItemDevice();
-      } else if (
-        (submittedAction.type === "item.search" ||
-          submittedAction.type === "item.communicate") &&
-        next.inventory.some((item) => item.id === submittedAction.itemId)
-      ) {
-        void loadItemDevice(next.runId, submittedAction.itemId);
-      }
-      setRetry(undefined);
-      setDraft("");
+      if (next.runId !== envelope.runId) throw new ApiError("RUN_MISMATCH", 409);
+      syncTurnView(next, envelope.action);
+      drafts.sent(envelope.action);
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 409) {
         setRetry(undefined);
         try {
-          acceptAuthoritative(await api.load(), envelope.runId);
+          const latest = await api.load();
+          if (latest.runId === envelope.runId) {
+            syncTurnView(latest);
+            setError(reason.code);
+          } else {
+            acceptAuthoritative(latest, envelope.runId);
+          }
         } catch (reconcileReason) {
           setError(
             reconcileReason instanceof Error
@@ -299,7 +321,7 @@ export function App({ api }: { api: GameApi }) {
     }
     setRetry(undefined);
     setTalkingTo(undefined);
-    setDraft("");
+    drafts.reset();
     setError(undefined);
     setStoryMismatch(false);
   }
@@ -333,13 +355,14 @@ export function App({ api }: { api: GameApi }) {
   const selected = view.presentCharacters.find(
     ({ id }) => id === talkingTo,
   );
+  const draft = selected && drafts.forChannel("talk")(selected.id);
   const ordinaryDisabled = busy || retry !== undefined || Boolean(view.ending);
   const inspect = (targetId: string) =>
     submit({ type: "inspect", targetId });
   const talk = (event: FormEvent) => {
     event.preventDefault();
-    if (!selected) return;
-    submit({ type: "talk", characterId: selected.id, text: draft });
+    if (!selected || !draft?.value.trim()) return;
+    submit({ type: "talk", characterId: selected.id, text: draft.value });
   };
   const tabs: Array<{ id: TabId; label: string }> = [
     { id: "scene", label: "场景" },
@@ -381,7 +404,7 @@ export function App({ api }: { api: GameApi }) {
       </header>
 
       {error && (
-        <div className="notice error" role="alert">
+        <div ref={turnError} className="notice error" role="alert">
           行动未提交：{formatErrorMessage(error)}
           {retry && (
             <button
@@ -400,7 +423,7 @@ export function App({ api }: { api: GameApi }) {
         </p>
       )}
       {activeTab !== "scene" && view.narrative.length > 0 && (
-        <div className="notice turn-feedback" aria-live="polite">
+        <div ref={tabResult} className="notice turn-feedback" aria-live="polite">
           {view.narrative.map((line, index) => (
             <p key={`feedback:${view.turn}:${index}`}>{line}</p>
           ))}
@@ -456,7 +479,7 @@ export function App({ api }: { api: GameApi }) {
             />
           ))}
           {view.narrative.length > 0 && (
-            <div className="narrative" aria-live="polite">
+            <div ref={sceneResult} className="narrative" aria-live="polite">
               {view.narrative.map((line, index) => (
                 <p key={`${view.turn}:${index}`}>{line}</p>
               ))}
@@ -534,44 +557,57 @@ export function App({ api }: { api: GameApi }) {
                         className="character-portrait"
                       />
                     )}
-                    <TurnButton
-                      disabled={ordinaryDisabled}
-                      onClick={() => {
-                        setTalkingTo(character.id);
-                        requestAnimationFrame(() =>
-                          document
-                            .querySelector<HTMLInputElement>("#conversation")
-                            ?.focus(),
-                        );
-                      }}
-                    >
-                      与{character.name}交谈
-                    </TurnButton>
+                    <div className="character-actions">
+                      <TurnButton
+                        disabled={ordinaryDisabled}
+                        onClick={() => {
+                          setTalkingTo(character.id);
+                          requestAnimationFrame(() =>
+                            document.querySelector<HTMLTextAreaElement>("#conversation")?.focus(),
+                          );
+                        }}
+                      >
+                        与{character.name}交谈
+                      </TurnButton>
+                      <TurnButton
+                        disabled={ordinaryDisabled}
+                        onClick={() => inspect(character.id)}
+                      >
+                        查看{character.name}
+                      </TurnButton>
+                    </div>
                     {character.mode === "scripted" && (
                       <span className="item-badge">功能</span>
                     )}
                   </div>
                 ))
               )}
-              {selected && (
+              {selected && draft && (
                 <form onSubmit={talk} className="conversation">
                   <label htmlFor="conversation">对{selected.name}说</label>
                   <textarea
                     id="conversation"
-                    value={draft}
+                    value={draft.value}
                     disabled={ordinaryDisabled}
-                    onChange={(event) => setDraft(event.target.value)}
+                    onChange={(event) => draft.set(event.target.value)}
                   />
                   <button
                     type="submit"
                     data-turn-action
-                    disabled={ordinaryDisabled}
+                    disabled={ordinaryDisabled || !draft.value.trim()}
                   >
                     发送给{selected.name}
                   </button>
                 </form>
               )}
             </section>
+            {view.inventoryEnabled === false && view.visibleItems.length > 0 && (
+              <VisibleItems
+                visibleItems={view.visibleItems}
+                disabled={ordinaryDisabled}
+                onAction={submit}
+              />
+            )}
           </aside>
         )}
       </div>
@@ -618,11 +654,20 @@ export function App({ api }: { api: GameApi }) {
               {deviceError && (
                 <div role="alert">
                   无法载入道具功能：{formatErrorMessage(deviceError)}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void loadItemDevice(view.runId, activeDeviceId)}
+                  >
+                    重试载入道具
+                  </button>
                 </div>
               )}
               {itemDevice && (
                 <ItemDevicePanel
+                  key={itemDevice.itemId}
                   device={itemDevice}
+                  draftFor={drafts.forChannel("item.communicate", itemDevice.itemId)}
                   disabled={ordinaryDisabled || deviceLoading}
                   onAction={submit}
                 />
@@ -643,7 +688,7 @@ export function App({ api }: { api: GameApi }) {
           {phoneLoading && <p role="status">正在载入手机…</p>}
           {phoneError && (
             <div role="alert">
-              无法载入手机：{phoneError}
+              无法载入手机：{formatErrorMessage(phoneError)}
               <button
                 type="button"
                 onClick={() => void loadPhone(view.runId)}
@@ -655,6 +700,7 @@ export function App({ api }: { api: GameApi }) {
           {phone && (
             <PhonePanel
               phone={phone}
+              draftFor={drafts.forChannel("phone.message")}
               disabled={ordinaryDisabled || phoneLoading}
               onAction={submit}
             />

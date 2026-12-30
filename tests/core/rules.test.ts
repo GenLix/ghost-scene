@@ -162,6 +162,26 @@ test("inspect requires an accessible target while wait is always legal", () => {
   expect(validateAction(context, { type: "wait" })).toEqual({ ok: true });
 });
 
+test("inspect and scene use respect authored actions and disabled inventory", () => {
+  const context = gateContext();
+  context.itemDefinitions.set("coin", { ...coin, actions: ["take"] });
+  expect(validateAction(context, { type: "inspect", targetId: "coin" }).ok).toBe(false);
+  context.inventoryEnabled = false;
+  context.itemDefinitions.set("coin", {
+    ...coin, placement: "scene", actions: ["inspect", "use"], useTargets: ["key", "chief"],
+  });
+  expect(validateAction(context, { type: "inspect", targetId: "key" }).ok).toBe(false);
+  expect(validateAction(context, { type: "inspect", targetId: "coin" }).ok).toBe(true);
+  expect(validateAction(context, { type: "use", itemId: "coin", targetId: "key" }).ok).toBe(false);
+  expect(validateAction(context, { type: "use", itemId: "coin", targetId: "chief" }).ok).toBe(true);
+  for (const action of [
+    { type: "item.search", itemId: "key", query: "记录" },
+    { type: "item.communicate", itemId: "key", mode: "call", characterId: "chief" },
+  ] as const) {
+    expect(validateAction(context, action)).toEqual({ ok: false, code: "INVENTORY_UNAVAILABLE" });
+  }
+});
+
 test("phone search requires an enabled browser and nonblank query", () => {
   const context = gateContext();
   expect(validateAction(context, { type: "phone.search", query: " 失踪 " })).toEqual({
@@ -202,6 +222,14 @@ test("every legal action emits exactly one deterministic root event", () => {
     const first = applyAction(context, action);
     expect(first).toHaveLength(1);
     expect(applyAction(context, action)).toEqual(first);
+  }
+});
+
+test("blank messages cannot spend a turn or trigger an NPC", () => {
+  const context = gateContext();
+  for (const type of ["talk", "phone.message"] as const) {
+    expect(validateAction(context, { type, characterId: "chief", text: "  \n　" }))
+      .toEqual({ ok: false, code: "EMPTY_MESSAGE_TEXT" });
   }
 });
 

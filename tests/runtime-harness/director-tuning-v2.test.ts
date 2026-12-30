@@ -456,3 +456,91 @@ test("planDirectorCadence emits enum whitelists for non-empty eligibleEvents and
   ]);
   expect(capturedSystem).toContain('"enum":["evt_ash_wind"]');
 });
+
+test("patrol cannot preempt phase or stagnation triggers or wake bystanders during exploration", async () => {
+  const root = copiedAshenFrontier();
+  editJson(root, "manifest.json", (manifest) => { manifest.directorCadence = { everyNActions: 1 }; });
+  editJson(root, "story/index.json", ({ events }) => {
+    events[0].trigger = { type: "phase_entry" };
+    delete events[1].trigger;
+    events[2].forced = false;
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await createSqliteStore(db).getOrCreateRun("patrol", story, 0);
+  let received: unknown;
+  await runTurn({
+    db, story, runId: run.id, expectedTurn: 0, requestId: "passive",
+    action: { type: "move", to: "tavern" },
+    model: async <T>(req: ModelRequest<T>) => {
+      const input = req.input as { allowAwaken: boolean; eligibleEvents: { id: string }[] };
+      received = {
+        ids: input.eligibleEvents.map((e) => e.id),
+        allowAwaken: input.allowAwaken,
+        canInterrupt: req.schema.safeParse({ eventIds: [], awakenCharacterIds: ["su_wan"] }).success,
+      };
+      return { eventIds: [], awakenCharacterIds: [] } as T;
+    },
+  });
+  expect(received).toEqual({ ids: ["mist_drift"], allowAwaken: false, canInterrupt: false });
+  db.close();
+});
+
+test("scene device use creates a silent witness without waking bystanders", async () => {
+  const story = await StoryRepository.open("stories/ashen-frontier");
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  const run = await store.getOrCreateRun("scene-use", story, 0);
+  db.query("UPDATE characters SET location_id = 'crossroads' WHERE run_id = ? AND character_id = 'su_wan'").run(run.id);
+  await runTurn({
+    db, story, runId: run.id, expectedTurn: 0, requestId: "read-waystone",
+    action: { type: "use", itemId: "waystone_stele" },
+    model: async () => { throw new Error("unexpected bystander response"); },
+  });
+  expect(store.loadRun(run.id).flags.stele_examined).toBe(true);
+  expect(store.listEntityLedger(run.id, "su_wan").some((e) => e.entityId === "waystone_stele")).toBe(true);
+  db.close();
+});
+
+test("a common random event does not promote a rare candidate past its chance gate", async () => {
+  const root = copiedAshenFrontier();
+  editJson(root, "story/index.json", ({ events }) => {
+    events[0].trigger = { type: "random", chance: 1, weight: 999 };
+    events[1].trigger = { type: "random", chance: 100, weight: 1 };
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  // The deterministic chance roll for seed 0 and turn 1 is 11.
+  const run = await store.getOrCreateRun("random-gate", story, 0);
+  const result = await runTurn({
+    db, story, runId: run.id, expectedTurn: 0, requestId: "draw",
+    action: { type: "inspect", targetId: "crossroads" },
+    model: async () => { throw new Error("unexpected model"); },
+  });
+  expect(result.events.flatMap((e) => e.type === "story.event" ? [e.eventId] : [])).toEqual(["mist_drift"]);
+  expect(store.loadRunRandomState(run.id).cursor).toBe(1);
+  db.close();
+});
+
+test("after a long gap the bounded Director window includes the latest completed turns in order", async () => {
+  const root = copiedAshenFrontier();
+  editJson(root, "manifest.json", (manifest) => { manifest.directorCadence = { everyNActions: 55 }; });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await createSqliteStore(db).getOrCreateRun("long-gap", story, 0);
+  const logs: number[][] = [];
+  for (let turn = 1; turn <= 55; turn++) {
+    await runTurn({
+      db, story, runId: run.id, expectedTurn: turn - 1, requestId: String(turn),
+      action: { type: "inspect", targetId: "crossroads" },
+      model: async <T>(req: ModelRequest<T>) => {
+        const input = req.input as { recentWorldLog: { turn: number }[] };
+        logs.push(input.recentWorldLog.map((e) => e.turn));
+        return { eventIds: [], awakenCharacterIds: [] } as T;
+      },
+    });
+  }
+  expect(logs).toEqual([Array.from({ length: 51 }, (_, i) => i + 5)]);
+  db.close();
+});

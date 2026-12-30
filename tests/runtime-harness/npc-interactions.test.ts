@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { JsonModel, ModelRequest } from "../../src/ai/call-json";
+import type { PlayerAction } from "../../src/contracts";
+import { toGameView } from "../../src/api/view";
+import { stagePerceptions } from "../../src/core/perception";
 import { planDirectorCadence, type DirectorCadenceInput } from "../../src/runtime-harness/director";
 import { runTurn } from "../../src/runtime-harness/run-turn";
 import { openDatabase } from "../../src/store/database";
@@ -142,6 +145,175 @@ function buildMultiNpcStory(): string {
   });
 
   return root;
+}
+
+const privateMeeting = {
+  kind: "memory_exchange",
+  locationId: "tavern",
+  actorIds: ["alice", "bob"],
+  allowSecrets: true,
+  eavesdropped: false,
+  summary: "两人商议暗号雨燕",
+  dialogue: "暗号是雨燕。",
+};
+
+async function meetingFixture(alice: Record<string, unknown> = {}) {
+  const root = buildMultiNpcStory();
+  const file = join(root, "characters/alice.json");
+  writeJson(file, { ...JSON.parse(readFileSync(file, "utf8")), ...alice });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  const run = await store.getOrCreateRun("meeting", story, 17);
+  const play = (
+    turn: number,
+    action: PlayerAction,
+    interactions: typeof privateMeeting[] = [],
+  ) => runTurn({
+    db, story, runId: run.id, requestId: String(turn), expectedTurn: turn - 1, action,
+    model: async <T>(request: ModelRequest<T>) => {
+      if (request.purpose !== "director") throw new Error("unexpected NPC call");
+      return { eventIds: [], awakenCharacterIds: [], npcInteractions: interactions } as T;
+    },
+  });
+  const memories = (id: string) => db
+    .query<{ summary: string; event_id: string }, [string, string]>(
+      "SELECT summary, event_id FROM memories WHERE run_id = ? AND character_id = ?",
+    )
+    .all(run.id, id);
+  const seed = (tags: string[]) => store.insertMemories(run.id, [{
+    id: "seed", characterId: "alice", eventId: "seed:alice", kind: "experienced",
+    turn: 0, locationId: "tower", summary: "塔底有一块蓝宝石",
+    importance: 95, credibility: 100, tags,
+  }]);
+  return { story, db, store, run, play, memories, seed };
+}
+
+test("inspect without publicDescription never falls back to the private profile", async () => {
+  const { db, play } = await meetingFixture({ publicDescription: undefined });
+  await play(1, { type: "move", to: "tavern" });
+  const result = await play(2, { type: "inspect", targetId: "alice" });
+  expect(result.narrative.join("")).toContain("爱丽丝");
+  expect(result.narrative.join("")).not.toContain("完整人设");
+  db.close();
+});
+
+test("a private meeting masks both fields in the player view, witness memories and ledger", async () => {
+  const { db, store, story, run, play, memories } = await meetingFixture();
+  await play(1, { type: "move", to: "tavern" }, [privateMeeting]);
+  expect(JSON.stringify(memories("alice"))).toContain("暗号是雨燕");
+  expect(JSON.stringify(memories("bob"))).toContain("暗号是雨燕");
+  expect(JSON.stringify(memories("carol"))).not.toContain("雨燕");
+  expect(JSON.stringify(store.listEntityLedger(run.id, "carol"))).not.toContain("雨燕");
+  const view = await toGameView({
+    store, story, run: store.loadRun(run.id), assetUrl: (path) => path,
+  });
+  expect(view.narrative.join("")).toContain("密谈");
+  expect(JSON.stringify(view)).not.toContain("雨燕");
+  const publicResult = await play(2, { type: "inspect", targetId: "tavern" }, [
+    { ...privateMeeting, eavesdropped: true },
+  ]);
+  expect(publicResult.narrative.join("")).toContain("暗号是雨燕");
+  expect(JSON.stringify(memories("carol"))).toContain("暗号是雨燕");
+  db.close();
+});
+
+test("a private_only tag alone prevents automatic gossip and explicit exchange", async () => {
+  const { db, play, seed, memories } = await meetingFixture();
+  seed(["private_only"]);
+  await play(1, { type: "inspect", targetId: "square" }, [privateMeeting]);
+  expect(JSON.stringify(memories("bob"))).not.toContain("蓝宝石");
+  expect(JSON.stringify(memories("carol"))).not.toContain("蓝宝石");
+  db.close();
+});
+
+test("exchange, overhearing and gossip remember the same original event only once", async () => {
+  const { db, play, store, run, seed, memories } = await meetingFixture();
+  seed(["clue"]);
+  store.insertMemories(run.id, [{
+    id: "second-witness", characterId: "carol", eventId: "seed:alice", kind: "witnessed",
+    turn: 0, locationId: "tower", summary: "卡罗尔也看见了蓝宝石",
+    importance: 95, credibility: 90, tags: ["clue"],
+  }]);
+  for (const turn of [1, 2, 3]) {
+    await play(turn, { type: "inspect", targetId: "square" }, [
+      { ...privateMeeting, allowSecrets: false, eavesdropped: true },
+    ]);
+  }
+  for (const id of ["alice", "bob", "carol"]) {
+    expect(memories(id).filter((m) => m.summary.includes("蓝宝石"))).toHaveLength(1);
+  }
+  expect(memories("bob").some((m) => m.event_id.startsWith("exchange:"))).toBe(true);
+  db.close();
+});
+
+test("a former eavesdropper does not receive the same secret again as a participant", async () => {
+  const { db, play, seed, memories } = await meetingFixture();
+  seed(["secret"]);
+  await play(1, { type: "inspect", targetId: "square" }, [{ ...privateMeeting, eavesdropped: true }]);
+  await play(2, { type: "inspect", targetId: "square" }, [{ ...privateMeeting, actorIds: ["alice", "carol"] }]);
+  expect(memories("carol").filter((m) => m.summary.includes("蓝宝石"))).toHaveLength(1);
+  db.close();
+});
+
+test("private calls and device messages are not candidates for autonomous NPC transfers", async () => {
+  const { db, store, run, play, memories } = await meetingFixture();
+  for (const event of [
+    { id: "incoming", type: "phone.used", actorId: "player", action: "message", target: "alice", text: "私人消息" },
+    { id: "device", type: "item.device_used", actorId: "player", itemId: "radio", action: "message", target: "alice", text: "私人电报" },
+    { id: "reply", type: "character.spoke", actorId: "alice", channel: "phone.call", text: "私人回复" },
+  ] as const) {
+    store.insertMemories(run.id, stagePerceptions(0, event, [{ characterId: "alice", locationId: "tavern" }]));
+  }
+  for (const turn of [1, 2, 3]) {
+    await play(turn, { type: "inspect", targetId: "square" }, [{ ...privateMeeting, eavesdropped: true }]);
+  }
+  expect(memories("alice").filter((m) => m.summary.includes("私人"))).toHaveLength(3);
+  expect(JSON.stringify(memories("bob"))).not.toContain("私人");
+  expect(JSON.stringify(memories("carol"))).not.toContain("私人");
+  db.close();
+});
+
+test("an off-screen exchange initializes the participants once without waking them", async () => {
+  const { db, play, memories } = await meetingFixture({
+    initialMemories: [{
+      summary: "地窖的第三块砖", importance: 95, credibility: 100, tags: ["secret"],
+    }],
+  });
+  for (const turn of [1, 2]) {
+    await play(turn, { type: "inspect", targetId: "square" }, [privateMeeting]);
+  }
+  expect(memories("bob").filter((m) => m.summary.includes("第三块砖"))).toHaveLength(1);
+  expect(memories("alice").filter((m) => m.summary.includes("第三块砖"))).toHaveLength(1);
+  expect(JSON.stringify(memories("carol"))).not.toContain("第三块砖");
+  expect(db.query("SELECT character_id FROM characters WHERE initialized = 1 ORDER BY character_id").all())
+    .toEqual([{ character_id: "alice" }, { character_id: "bob" }]);
+  db.close();
+});
+
+for (const path of ["exchange", "eavesdrop", "gossip"]) {
+  test(`a failed ${path} write rolls the entire turn back and permits exactly one retry`, async () => {
+    const { db, store, run, play, seed, memories } = await meetingFixture();
+    seed(path === "gossip" ? ["clue"] : ["secret"]);
+    const attempt = () => play(1, { type: "inspect", targetId: "square" },
+      path === "gossip" ? [] : [{ ...privateMeeting, eavesdropped: true }]);
+    db.exec(`CREATE TEMP TRIGGER fail_transfer BEFORE INSERT ON memories
+      WHEN NEW.event_id LIKE '${path}:%'
+      BEGIN SELECT RAISE(ABORT, 'transfer unavailable'); END`);
+    await expect(attempt()).rejects.toThrow("transfer unavailable");
+    expect(store.loadRun(run.id).turn).toBe(0);
+    expect(store.loadCommittedRequest(run.id, "1")).toBeUndefined();
+    expect(store.listWorldLogSince(run.id, 0)).toHaveLength(0);
+    expect(store.listEntityLedger(run.id, "bob")).toHaveLength(0);
+    expect(memories("bob")).toHaveLength(0);
+    expect(memories("carol")).toHaveLength(0);
+    db.exec("DROP TRIGGER fail_transfer");
+    const retry = await attempt();
+    expect(await attempt()).toEqual(retry);
+    expect(store.loadRun(run.id).turn).toBe(1);
+    expect(memories("bob").filter((m) => m.summary.includes("蓝宝石"))).toHaveLength(1);
+    db.close();
+  });
 }
 
 test("Director injects off-screen NPC-to-NPC dialogue: participants experience it, bystander witnesses it, scripted & absent NPCs get 0 memories, 0 extra NPC LLM calls, off-screen player sees no leak", async () => {
@@ -394,8 +566,8 @@ test("Director can relocate an NPC into another NPC's room and stage an interact
   ).toBe(true);
 });
 
-test("planDirectorCadence fails closed on non-co-located dialogue, single-actor dialogue, or scripted NPC in npcInteractions", async () => {
-  const baseInput: DirectorCadenceInput = {
+function cadenceFixture(): DirectorCadenceInput {
+  return {
     protagonist: {
       id: "player",
       name: "旅人",
@@ -432,6 +604,30 @@ test("planDirectorCadence fails closed on non-co-located dialogue, single-actor 
     eligibleEvents: [],
   };
 
+}
+
+test("cadence can wake only a local NPC or an actor of a selected event", async () => {
+  const input = cadenceFixture();
+  input.allowAwaken = true;
+  input.eligibleEvents = [
+    { id: "tower", summary: "钟响", actorIds: ["dave"] },
+    { id: "tavern", summary: "打烊", actorIds: ["alice"] },
+  ];
+  const plan = (eventIds: string[], relocate = false) =>
+    planDirectorCadence(input, async <T>() => ({
+      eventIds, awakenCharacterIds: ["alice"],
+      relocations: relocate ? [{ characterId: "alice", toLocationId: "tower" }] : [],
+    }) as T);
+  await expect(plan([])).rejects.toThrow("MODEL_OUTPUT_INVALID");
+  await expect(plan(["tower"])).rejects.toThrow("MODEL_OUTPUT_INVALID");
+  expect((await plan(["tavern"])).awakenCharacterIds).toEqual(["alice"]);
+  input.worldState.currentLocationId = "tavern";
+  expect((await plan([])).awakenCharacterIds).toEqual(["alice"]);
+  await expect(plan([], true)).rejects.toThrow("MODEL_OUTPUT_INVALID");
+});
+
+test("planDirectorCadence fails closed on non-co-located dialogue, single-actor dialogue, or scripted NPC in npcInteractions", async () => {
+  const baseInput = cadenceFixture();
   // 1. Non-co-located actors (alice at tavern, dave at tower)
   await expect(
     planDirectorCadence(baseInput, async <T>() => ({

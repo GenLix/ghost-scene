@@ -37,6 +37,14 @@ function compareCodeUnits(left: string, right: string): number {
 
 const ASSET_RESOURCE = Symbol("asset-resource");
 
+function checkUniqueIds(entries: { id: string }[], code: string): void {
+  const seen = new Set<string>();
+  for (const { id } of entries) {
+    if (seen.has(id)) throw new Error(`${code}: ${id}`);
+    seen.add(id);
+  }
+}
+
 export class StoryRepository {
   private readonly cache = new Map<string, unknown>();
   private readonly cacheSchemas = new Map<string, unknown>();
@@ -47,6 +55,7 @@ export class StoryRepository {
   private readonly readCapture = new AsyncLocalStorage<Array<{ order: number; path: string }>>();
   private readonly reads: Array<{ order: number; path: string }> = [];
   private nextReadOrder = 0;
+  private checkedPageIds = false;
 
   private constructor(private readonly root: string) {}
 
@@ -135,6 +144,7 @@ export class StoryRepository {
       check: (character) => {
         if (
           character.id !== entry.id ||
+          (character.mode ?? "ai") !== (entry.mode ?? "ai") ||
           character.initialLocationId !== entry.initialLocationId
         ) {
           throw new Error(`CHARACTER_INDEX_MISMATCH: ${id}`);
@@ -184,18 +194,45 @@ export class StoryRepository {
         if (!isDeepStrictEqual(actual, expected)) {
           throw new Error("INITIAL_ITEM_HOLDER_MISMATCH");
         }
+        for (const item of items) {
+          checkUniqueIds(item.capabilities?.communicator?.contacts ?? [], "DUPLICATE_CONTACT_ID");
+        }
+        checkUniqueIds(
+          items.flatMap((item) => item.capabilities?.archive?.pages ?? []),
+          "DUPLICATE_PAGE_ID",
+        );
       },
     });
   }
 
   async loadPhoneIndex(): Promise<PhoneIndex> {
     if (!this.manifest.capabilities.phone?.enabled) throw new Error("PHONE_DISABLED");
-    return this.read(this.manifest.capabilities.phone.index, PhoneIndexSchema);
+    return this.read(this.manifest.capabilities.phone.index, PhoneIndexSchema, {
+      authority: "phone-index",
+      check: (index) => {
+        checkUniqueIds(index.contacts, "DUPLICATE_CONTACT_ID");
+        checkUniqueIds(index.pages, "DUPLICATE_PAGE_ID");
+      },
+    });
+  }
+
+  // Discoveries persist a bare page ID. Check both catalogues before recording
+  // a match or opening an existing save, without loading any page bodies.
+  async checkPageIds(): Promise<void> {
+    if (this.checkedPageIds || !this.manifest.capabilities.phone?.enabled ||
+      this.manifest.initialItemHolders.length === 0) return;
+    const [index, items] = await Promise.all([this.loadPhoneIndex(), this.loadItems()]);
+    checkUniqueIds([
+      ...index.pages,
+      ...items.flatMap((item) => item.capabilities?.archive?.pages ?? []),
+    ], "DUPLICATE_PAGE_ID");
+    this.checkedPageIds = true;
   }
 
   async loadPhonePage(id: string): Promise<PhonePage> {
     const index = await this.loadPhoneIndex();
     const entry = this.find(index.pages, id, "phone page");
+    await this.checkPageIds();
     return this.read(entry.file, PhonePageSchema, {
       authority: `phone-page:${entry.id}`,
       check: (page) => {
@@ -212,6 +249,7 @@ export class StoryRepository {
     const archive = item.capabilities?.archive;
     if (!archive) throw new Error("ITEM_ARCHIVE_UNAVAILABLE");
     const entry = this.find(archive.pages, pageId, "archive page");
+    await this.checkPageIds();
     return this.read(entry.file, PhonePageSchema, {
       authority: `archive-page:${itemId}:${entry.id}`,
       check: (page) => {
@@ -224,9 +262,10 @@ export class StoryRepository {
 
   loadedPhoneIndex(): PhoneIndex | undefined {
     if (!this.manifest.capabilities.phone?.enabled) return undefined;
-    return this.loaded(
+    return this.loadedAuthority(
       this.manifest.capabilities.phone.index,
       PhoneIndexSchema,
+      "phone-index",
     );
   }
 

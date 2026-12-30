@@ -48,7 +48,23 @@ function uniqueTexts(values: string[], code: string): string[] {
   return [...new Set(values)];
 }
 
-function eventDetails(event: WorldEvent): { summary: string; tags: string[]; importance: number } {
+type Interaction = Extract<WorldEvent, { type: "npc.interaction" }>;
+
+export function observedInteraction(
+  event: Interaction,
+  observerId?: string,
+): Pick<Interaction, "summary" | "dialogue"> {
+  if (
+    event.kind !== "memory_exchange" ||
+    event.eavesdropped ||
+    (observerId !== undefined && event.actorIds.includes(observerId))
+  ) return event;
+  return {
+    summary: event.allowSecrets ? "几个人在一旁压低声音密谈。" : event.summary,
+  };
+}
+
+function eventDetails(event: WorldEvent, observerId?: string): { summary: string; tags: string[]; importance: number } {
   const tags: string[] = [event.type];
   let detail: string;
   let importance = 60;
@@ -113,13 +129,16 @@ function eventDetails(event: WorldEvent): { summary: string; tags: string[]; imp
       tags.push(event.actorId, event.channel);
       detail = `${event.actorId} said: ${event.text}`;
       break;
-    case "npc.interaction":
+    case "npc.interaction": {
       tags.push(event.kind, event.locationId, ...event.actorIds);
-      detail = event.dialogue
-        ? `${event.summary} — ${event.dialogue}`
-        : event.summary;
+      if (event.allowSecrets) tags.push("secret");
+      const observed = observedInteraction(event, observerId);
+      detail = observed.dialogue
+        ? `${observed.summary} — ${observed.dialogue}`
+        : observed.summary;
       importance = 72;
       break;
+    }
     case "story.event":
       tags.push(event.eventId, event.source, event.locationId, ...event.actorIds);
       detail = `${event.summary}: ${event.narrative.join(" ")}`;
@@ -170,7 +189,7 @@ export function stagePerceptions(
 ): MemoryRecord[] {
   requireTurn(turn);
   requireText(event.id, "EVENT_ID_REQUIRED");
-  const details = eventDetails(event);
+  const sharedDetails = event.type === "npc.interaction" ? undefined : eventDetails(event);
   const byCharacter = new Map<string, PerceptionWitness>();
   for (const witness of witnesses) {
     requireText(witness.characterId, "INVALID_WITNESS");
@@ -179,6 +198,7 @@ export function stagePerceptions(
   }
   return [...byCharacter.values()].map(({ characterId, locationId }) => {
     const kind = eventKind(event, characterId);
+    const details = sharedDetails ?? eventDetails(event, characterId);
     return {
       ...(kind === "hearsay" && event.type === "character.spoke"
         ? { sourceCharacterId: event.actorId }
@@ -208,7 +228,6 @@ export function recordPerceptions(
   requireTurn(turn);
   requireText(event.id, "EVENT_ID_REQUIRED");
   const owners = uniqueTexts(witnesses, "INVALID_WITNESS");
-  const details = eventDetails(event);
 
   db.transaction(() => {
     const run = db
@@ -249,21 +268,27 @@ export function recordPerceptions(
         memory.sourceCharacterId ?? null,
         turn,
         locationId,
-        details.summary,
-        details.importance,
+        memory.summary,
+        memory.importance,
         memory.credibility,
       );
-      for (const tag of details.tags) insertTag.run(memory.id, tag);
+      for (const tag of memory.tags) insertTag.run(memory.id, tag);
       indexMemoryForSearch(db, {
         memoryId: memory.id,
         runId,
         characterId: memory.characterId,
-        summary: details.summary,
-        tags: details.tags,
+        summary: memory.summary,
+        tags: memory.tags,
       });
     }
   }).immediate();
 }
+
+// Even a Director-authorized secret exchange cannot move these memories.
+export const privateMemoryTags = [
+  "private_only", "memory_exchange", "phone.used", "item.device_used",
+  "phone.call", "phone.message",
+] as const;
 
 export function recordHearsay(
   db: Database,
@@ -298,14 +323,16 @@ export function recordHearsay(
     if (!findCharacter.get(runId, speakerId) || !findCharacter.get(runId, listenerId)) {
       throw new Error("CHARACTER_NOT_FOUND");
     }
-    if (
-      !db
-        .query(
-          "SELECT 1 FROM memories WHERE run_id = ? AND character_id = ? AND id = ?",
-        )
-        .get(runId, speakerId, sourceMemoryId)
-    ) {
-      throw new Error("SOURCE_MEMORY_NOT_FOUND");
+    const source = db.query<{ kind: MemoryKind }, [string, string, string]>(
+      "SELECT kind FROM memories WHERE run_id = ? AND character_id = ? AND id = ?",
+    ).get(runId, speakerId, sourceMemoryId);
+    if (!source) throw new Error("SOURCE_MEMORY_NOT_FOUND");
+    const blockedTags = new Set<string>(["secret", ...privateMemoryTags]);
+    const sourceTags = db.query<{ tag: string }, [string]>(
+      "SELECT tag FROM memory_tags WHERE memory_id = ?",
+    ).all(sourceMemoryId);
+    if (source.kind === "reflection" || sourceTags.some(({ tag }) => blockedTags.has(tag))) {
+      throw new Error("MEMORY_NOT_SHAREABLE");
     }
 
     const memoryId = crypto.randomUUID();
@@ -440,13 +467,14 @@ export function retrieveMemories(db: Database, query: MemoryQuery): MemoryRecord
     const tagBranch = tags.length > 0 ? `t.tag IN (${tags.map(() => "?").join(",")})` : "0";
     const relevant = db
       .query<MemoryRow, (string | number)[]>(`
-        SELECT DISTINCT m.*
-        FROM memories m
-        LEFT JOIN memory_tags t ON t.memory_id = m.id
+        SELECT m.*
+        FROM memories m INDEXED BY idx_memory_active
         WHERE m.run_id = ? AND m.character_id = ?
           AND m.archived = 0
           AND m.kind != 'inference'
-          AND (m.importance >= 80 OR m.location_id = ? OR ${tagBranch})
+          AND (m.importance >= 80 OR m.location_id = ? OR EXISTS (
+            SELECT 1 FROM memory_tags t WHERE t.memory_id = m.id AND ${tagBranch}
+          ))
         ORDER BY m.importance DESC, m.turn DESC, m.id ASC
         LIMIT ?
       `)
@@ -506,17 +534,16 @@ export function retrieveMemories(db: Database, query: MemoryQuery): MemoryRecord
 
   const tagsByMemory = new Map<string, string[]>();
   if (rows.length > 0) {
+    // IDs are globally unique and were already scoped to this run and owner.
     const ids = rows.map(({ id }) => id);
     const tagRows = db
       .query<{ memory_id: string; tag: string }, string[]>(`
         SELECT mt.memory_id, mt.tag
         FROM memory_tags mt
-        JOIN memories m ON m.id = mt.memory_id
-        WHERE m.run_id = ? AND m.character_id = ?
-          AND mt.memory_id IN (${ids.map(() => "?").join(",")})
+        WHERE mt.memory_id IN (${ids.map(() => "?").join(",")})
         ORDER BY mt.memory_id, mt.tag
       `)
-      .all(query.runId, query.characterId, ...ids);
+      .all(...ids);
     for (const row of tagRows) {
       const memoryTags = tagsByMemory.get(row.memory_id) ?? [];
       memoryTags.push(row.tag);

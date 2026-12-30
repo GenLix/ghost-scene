@@ -10,6 +10,7 @@ import {
   type RunTurnInput,
 } from "../../src/runtime-harness/run-turn";
 import { openDatabase } from "../../src/store/database";
+import { createSqliteStore } from "../../src/store/sqlite-store";
 import {
   getOrCreateRun,
   loadCommittedRequest,
@@ -883,6 +884,30 @@ test("remote phone NPC receives only its own state, memories, and actual locatio
   });
   expect(JSON.stringify(linInput)).not.toContain("chief_only");
   expect(JSON.stringify(linInput)).not.toContain('"id":"village_gate","name"');
+});
+
+test("a phone call never grants sight of the player's pockets, even on the same map tile", async () => {
+  const { story, db, run } = await fixture();
+  db.query("UPDATE items SET holder_type = 'player', holder_id = 'player' WHERE run_id = ?").run(run.id);
+  const seen: Record<string, unknown>[] = [];
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    const input = request.input as { character: { id: string }; groundTruth: Record<string, unknown> };
+    if (input.character.id === "lin_qiu") seen.push(input.groundTruth);
+    return { characterId: input.character.id } as T;
+  };
+  await runTurn({
+    db, story, model, runId: run.id, requestId: "call",
+    action: { type: "phone.call", characterId: "lin_qiu" },
+  });
+  await runTurn({
+    db, story, model, runId: run.id, requestId: "talk",
+    action: { type: "talk", characterId: "lin_qiu", text: "这次当面说。" },
+  });
+  expect(seen[0]).toMatchObject({ interactionChannel: "remote", playerInSameLocation: false });
+  expect(seen[0]).not.toHaveProperty("playerHeldItemIds");
+  expect(seen[1]).toMatchObject({ interactionChannel: "local", playerInSameLocation: true });
+  expect(seen[1]?.playerHeldItemIds).toContain("rope");
+  db.close();
 });
 
 test("all NPC calls are private and parallel, and no model call runs in a transaction", async () => {
@@ -2629,6 +2654,13 @@ test("remote speech stays private and phone message memory retains opaque text",
   const story = await StoryRepository.open(root);
   const db = openDatabase(":memory:");
   const run = await getOrCreateRun(db, "remote-private", story);
+  createSqliteStore(db).insertMemories(run.id, ["chief", "lin_qiu"].map((characterId) => ({
+    id: "archived-" + characterId,
+    eventId: "old-" + characterId,
+    characterId, kind: "experienced", importance: 40, credibility: 100,
+    locationId: "ancestral_hall", turn: 0, tags: [], archived: true,
+    summary: "opaque document in the old archive",
+  })));
   const inputs: Record<string, Record<string, unknown>> = {};
   db.query("UPDATE characters SET location_id = 'ancestral_hall' WHERE run_id = ?").run(
     run.id,
@@ -2659,6 +2691,8 @@ test("remote speech stays private and phone message memory retains opaque text",
   expect(Object.hasOwn(inputs.lin_qiu!, "playerAction")).toBe(true);
   expect(Object.hasOwn(inputs.chief!, "playerAction")).toBe(false);
   expect(JSON.stringify(inputs.chief)).not.toContain("opaque remote message");
+  expect(JSON.stringify(inputs.lin_qiu)).toContain("archived-lin_qiu");
+  expect(JSON.stringify(inputs.chief)).not.toContain("archived-chief");
   expect(result.events).toContainEqual({
     id: `${run.id}:1:speech:chief`,
     type: "character.spoke",

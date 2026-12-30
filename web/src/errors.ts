@@ -8,6 +8,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   GAME_ALREADY_ENDED: "故事已抵达结局，无法继续行动",
   INVENTORY_UNAVAILABLE: "当前故事未启用背包系统",
   ITEM_NOT_IN_INVENTORY: "该物品不在随身背包中",
+  ITEM_MISMATCH: "载入的道具与所选道具不符，请重试",
+  TARGET_NOT_ACCESSIBLE: "目前无法查看该目标",
   ITEM_NOT_VISIBLE: "当前场景找不到该物品",
   ITEM_ARCHIVE_UNAVAILABLE: "该道具不支持资料检索",
   ITEM_COMMUNICATOR_UNAVAILABLE: "该道具不支持远程联络",

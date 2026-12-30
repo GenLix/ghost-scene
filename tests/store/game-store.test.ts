@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { z } from "zod";
 
 import { createJsonCaller } from "../../src/ai/json-caller";
+import { toGameView, toPhoneView } from "../../src/api/view";
 import { retrieveMemories } from "../../src/core/perception";
 import { openDatabase } from "../../src/store/database";
 import { createSqliteStore } from "../../src/store/sqlite-store";
@@ -15,6 +16,81 @@ test("tokenizeForSearch extracts Latin words and CJK unigrams/bigrams determinis
   expect(tokens).toContain("麻绳");
   expect(tokens).toContain("rope_01");
   expect(tokenizeForSearch("   ")).toBe("");
+});
+
+test("the game view reads just the latest ten nonempty narratives for this save", async () => {
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  const story = await StoryRepository.open("stories/fixture");
+  const run = await store.getOrCreateRun("long-campaign", story);
+  const other = await store.getOrCreateRun("other-campaign", story);
+  for (let turn = 1; turn <= 36; turn++) {
+    store.commitTurn(run.id, String(turn), turn - 1, {
+      turn, narrative: turn % 3 === 1 ? [String(turn)] : [], events: [],
+    });
+    store.commitTurn(other.id, String(turn), turn - 1, {
+      turn, narrative: ["unrelated"], events: [],
+    });
+  }
+  store.loadCommittedTurns = () => { throw new Error("unbounded history read"); };
+  const view = await toGameView({
+    store, story, run: store.loadRun(run.id), assetUrl: (path) => path,
+  });
+  expect(view.narrative).toEqual([]);
+  expect(view.recentHistory).toEqual(
+    [7, 10, 13, 16, 19, 22, 25, 28, 31, 34].map((turn) => ({
+      turn, narrative: [String(turn)],
+    })),
+  );
+  db.close();
+});
+
+test("phone replies cannot cross into an item conversation with the same contact", async () => {
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  const story = await StoryRepository.open("stories/fixture");
+  const run = await store.getOrCreateRun("mixed-channels", story);
+  store.commitTurn(run.id, "mixed", 0, {
+    turn: 1, narrative: [], events: [
+      { type: "phone.used", id: "phone", actorId: "player", action: "call", target: "lin_qiu" },
+      { type: "item.device_used", id: "item", actorId: "player", itemId: "relay",
+        action: "call", target: "lin_qiu" },
+      { type: "character.spoke", id: "reply", actorId: "lin_qiu", text: "道具回复", channel: "phone.call" },
+    ],
+  });
+  const view = await toPhoneView({ store, story, run: store.loadRun(run.id) });
+  expect(view.history).toEqual([{ turn: 1, contactId: "lin_qiu", action: "call" }]);
+  db.close();
+});
+
+test("phone history reads communication turns only, including messages after other events", async () => {
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  const story = await StoryRepository.open("stories/fixture");
+  const run = await store.getOrCreateRun("phone-history", story);
+  const other = await store.getOrCreateRun("other", story);
+  for (let turn = 1; turn <= 40; turn++) {
+    store.commitTurn(run.id, String(turn), turn - 1, {
+      turn, narrative: [turn === 2 ? "phone.used" : "等待"], events: turn % 20 === 0 ? [
+        { type: "player.waited", id: "first", actorId: "player", locationId: "village_gate" },
+        { type: "phone.used", id: "second", actorId: "player",
+          action: "message", target: "lin_qiu", text: String(turn) },
+        { type: "character.spoke", id: "reply", actorId: "lin_qiu",
+          text: "收到", channel: "phone.message" },
+      ] : [],
+    });
+  }
+  store.commitTurn(other.id, "other", 0, {
+    turn: 1, narrative: [], events: [
+      { type: "phone.used", id: "unrelated", actorId: "player", action: "call", target: "lin_qiu" },
+    ],
+  });
+  store.loadCommittedTurns = () => { throw new Error("unbounded history read"); };
+  const view = await toPhoneView({ store, story, run: store.loadRun(run.id) });
+  expect(view.history).toEqual([20, 40].map((turn) => ({
+    turn, contactId: "lin_qiu", action: "message", text: String(turn), reply: "收到",
+  })));
+  db.close();
 });
 
 test("SqliteGameStore manages world_log with incremental cursor and run isolation", async () => {

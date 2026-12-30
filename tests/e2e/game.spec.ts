@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { GameView } from "../../src/contracts";
 
 async function newGame(page: Page): Promise<void> {
   const id = crypto.randomUUID();
@@ -497,6 +498,104 @@ test("offers wait but invents no route when the server provides no exits", async
   await expect(page.getByText("当前没有可前往的地点")).toBeVisible();
   await expect(page.getByRole("button", { name: /前往/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "等待" })).toBeVisible();
+});
+
+test("narrow screens keep tab labels on one line with all tabs visible", async ({ page }) => {
+  await page.goto("/");
+  const tabs = page.getByRole("tablist");
+  await expect(tabs).toBeVisible();
+  for (const width of [320, 360, 375, 390, 430]) {
+    await page.setViewportSize({ width, height: 812 });
+    const layout = await tabs.evaluate((element) => ({
+      fits: element.scrollWidth <= element.clientWidth,
+      lines: Array.from(element.querySelectorAll("button"), (button) => {
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        return range.getClientRects().length;
+      }),
+    }));
+    expect(layout).toEqual({ fits: true, lines: [1, 1, 1, 1, 1] });
+  }
+});
+
+test("long unbroken messages stay inside the phone and the scene on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 690 });
+  const text = "x".repeat(512);
+  await page.route("**/api/game", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), narrative: [text] } });
+  });
+  await page.goto("/");
+  await expect(page.locator(".narrative")).toContainText(text);
+  const width = () => page.evaluate(() => document.documentElement.scrollWidth);
+  expect(await width()).toBe(320);
+  await page.getByRole("tab", { name: "手机" }).click();
+  await page.getByRole("button", { name: "给林秋发消息" }).click();
+  await page.getByRole("textbox", { name: "给林秋的消息" }).fill(text);
+  await page.getByRole("button", { name: "发送给林秋" }).click();
+  await expect(page.getByText(`你：${text}`, { exact: true })).toBeVisible();
+  expect(await width()).toBe(320);
+});
+
+test("inspect a present character through the scene without exposing their profile", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "查看村长", exact: true }).click();
+  await expect(page.locator(".narrative")).toContainText("村长：");
+  await expect(page.locator(".narrative")).not.toContainText("讳莫如深");
+  await page.getByRole("button", { name: "查看林秋", exact: true }).click();
+  await expect(page.locator(".narrative")).toContainText("林秋：");
+  await expect(page.locator(".narrative")).not.toContainText("正在调查一桩失踪案");
+});
+
+test("mobile players can see results and retry controls after acting below the fold", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 610 });
+  await page.goto("/");
+  const inspect = page.getByRole("button", { name: "查看林秋", exact: true });
+  await inspect.click();
+  await expect(page.locator(".narrative")).toContainText("林秋：");
+  await expect(page.locator(".narrative")).toBeInViewport({ ratio: 0.9 });
+  expect((await page.locator(".narrative").boundingBox())?.y).toBeGreaterThanOrEqual(8);
+  await page.route("**/api/game/turn", (route) =>
+    route.fulfill({ status: 503, json: { error: "MODEL_UNAVAILABLE" } }), { times: 1 });
+  await inspect.click();
+  await expect(page.getByRole("alert")).toContainText("MODEL_UNAVAILABLE");
+  await expect(page.getByRole("button", { name: "重试", exact: true }))
+    .toBeInViewport({ ratio: 1 });
+});
+
+test("scene actions stay reachable without an inventory tab", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  let game!: GameView;
+  await page.route("**/api/game", async (route) => {
+    const response = await route.fetch();
+    game = {
+      ...await response.json(),
+      inventoryEnabled: false,
+      inventory: [],
+      visibleItems: [{
+        id: "bell", name: "警钟", placement: "scene", actions: ["inspect", "use"],
+        useTargets: [{ id: "village_gate", name: "村口" }],
+      }],
+    };
+    await route.fulfill({ response, json: game });
+  });
+  const actions: unknown[] = [];
+  await page.route("**/api/game/turn", async (route) => {
+    actions.push(route.request().postDataJSON().action);
+    await route.fulfill({ json: { ...game, turn: actions.length, narrative: ["操作完成"] } });
+  });
+  await page.goto("/");
+  await expect(page.getByRole("tab", { name: "场景" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "背包" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "拾取警钟" })).toHaveCount(0);
+  await page.getByRole("button", { name: "查看警钟" }).click();
+  await expect(page.locator(".narrative")).toContainText("操作完成");
+  await page.getByRole("button", { name: "使用警钟" }).click();
+  await expect.poll(() => actions).toEqual([
+    { type: "inspect", targetId: "bell" },
+    { type: "use", itemId: "bell", targetId: "village_gate" },
+  ]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
 });
 
 test("renders only server item affordances and targeted-use options", async ({
@@ -1140,4 +1239,153 @@ test("localStorage failure does not prevent anonymous play", async ({ page }) =>
 
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "村口" })).toBeVisible();
+});
+
+test("same-run conflicts preserve drafts and require a deliberate resend after syncing", async ({ page }) => {
+  await page.goto("/");
+  const talk = page.getByRole("textbox", { name: "对村长说" });
+  await page.getByRole("button", { name: "与村长交谈" }).click();
+  await talk.fill("等我查清楚再告诉你");
+  const otherTab = await page.context().newPage();
+  await otherTab.goto("/");
+  await otherTab.getByRole("button", { name: "等待", exact: true }).click();
+  await expect(otherTab.getByText("回合 1", { exact: true })).toBeVisible();
+  await otherTab.close();
+  const send = page.getByRole("button", { name: "发送给村长" });
+  await send.click();
+  await expect(page.getByText("回合 1", { exact: true })).toBeVisible();
+  await expect(talk).toHaveValue("等我查清楚再告诉你");
+  await expect(page.getByRole("alert")).toContainText("TURN_CONFLICT");
+  await send.click();
+  await expect(page.getByText("回合 2", { exact: true })).toBeVisible();
+  await expect(talk).toHaveValue("");
+});
+
+test("blank text never enables sending a message or searching the phone", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "与村长交谈" }).click();
+  await page.getByRole("textbox", { name: "对村长说" }).fill(" 　\n");
+  await expect(page.getByRole("button", { name: "发送给村长" })).toBeDisabled();
+  await page.getByRole("tab", { name: "手机" }).click();
+  await page.getByRole("button", { name: "给林秋发消息" }).click();
+  await page.getByRole("textbox", { name: "给林秋的消息" }).fill("　");
+  await expect(page.getByRole("button", { name: "发送给林秋" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "搜索" })).toBeDisabled();
+});
+
+test("failed phone refresh hides stale contacts and restores drafts after retry", async ({ page }) => {
+  await page.goto("/");
+  const phone = page.getByRole("tab", { name: "手机" });
+  await phone.click();
+  const message = page.getByRole("button", { name: "给林秋发消息" });
+  await message.click();
+  const textbox = page.getByRole("textbox", { name: "给林秋的消息" });
+  await textbox.fill("暂时不要出门");
+  await page.getByRole("tab", { name: "场景" }).click();
+  await page.route("**/api/game/phone?*", (route) =>
+    route.fulfill({ status: 503, json: { error: "REQUEST_FAILED" } }), { times: 1 });
+  await phone.click();
+  await expect(page.getByRole("alert")).toContainText("REQUEST_FAILED");
+  await expect(message).toHaveCount(0);
+  await page.getByRole("button", { name: "重试载入手机" }).click();
+  await message.click();
+  await expect(textbox).toHaveValue("暂时不要出门");
+});
+
+test("drafts stay with the recipient and channel, surviving unrelated turns until sent", async ({ page }) => {
+  await page.goto("/");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const chief = page.getByRole("textbox", { name: "对村长说" });
+  await button("与村长交谈").click();
+  await chief.fill("只问村长的事");
+  await button("与林秋交谈").click();
+  const lin = page.getByRole("textbox", { name: "对林秋说" });
+  await expect(lin).toHaveValue("");
+  await lin.fill("当面问林秋");
+  await page.getByRole("tab", { name: "手机" }).click();
+  await button("给林秋发消息").click();
+  const message = page.getByRole("textbox", { name: "给林秋的消息" });
+  await expect(message).toHaveValue("");
+  await message.fill("远程消息");
+  await button("发送给林秋").click();
+  await expect(page.getByText("回合 1", { exact: true }).first()).toBeVisible();
+  await expect(message).toHaveValue("");
+  await page.getByRole("tab", { name: "场景" }).click();
+  await expect(lin).toHaveValue("当面问林秋");
+  await button("与村长交谈").click();
+  await expect(chief).toHaveValue("只问村长的事");
+  await button("发送给村长").click();
+  await expect(chief).toHaveValue("");
+  await button("与林秋交谈").click();
+  await expect(lin).toHaveValue("当面问林秋");
+  await button("重新开始").click();
+  await expect(page.getByText("回合 0")).toBeVisible();
+  await button("与林秋交谈").click();
+  await expect(lin).toHaveValue("");
+});
+
+async function openTestDevices(page: Page) {
+  const names = ["铜铃", "电台"];
+  let game!: GameView;
+  await page.route("**/api/game", async (route) => {
+    const response = await route.fetch();
+    game = {
+      ...await response.json(),
+      inventory: names.map((name) => ({
+        id: name, name, actions: [], deviceCapabilities: { communicator: name },
+      })),
+    };
+    await route.fulfill({ response, json: game });
+  });
+  await page.route("**/api/game/item?*", async (route) => {
+    const itemId = new URL(route.request().url()).searchParams.get("itemId");
+    await route.fulfill({ json: {
+      runId: game.runId, itemId, name: itemId,
+      communicator: {
+        label: itemId,
+        contacts: ["林秋", "村长"].map((name) => ({ id: name, name, actions: ["message"] })),
+      },
+    } });
+  });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "背包" }).click();
+  await page.getByRole("button", { name: "打开铜铃" }).click();
+  await page.getByRole("button", { name: "给林秋传讯" }).click();
+  return game;
+}
+
+test("device drafts cannot follow another recipient or another device", async ({ page }) => {
+  await openTestDevices(page);
+  const message = page.getByRole("textbox", { name: "给林秋的消息" });
+  await message.fill("用铜铃发送");
+  await page.getByRole("button", { name: "给村长传讯" }).click();
+  await expect(page.getByRole("textbox", { name: "给村长的消息" })).toHaveValue("");
+  await page.getByRole("button", { name: "打开电台" }).click();
+  await page.getByRole("button", { name: "给林秋传讯" }).click();
+  await expect(message).toHaveValue("");
+  await page.getByRole("button", { name: "打开铜铃" }).click();
+  await page.getByRole("button", { name: "给林秋传讯" }).click();
+  await expect(message).toHaveValue("用铜铃发送");
+});
+
+test("device drafts survive a failed request and clear after a successful retry", async ({ page }) => {
+  const game = await openTestDevices(page);
+  const message = page.getByRole("textbox", { name: "给林秋的消息" });
+  const requests: unknown[] = [];
+  await page.route("**/api/game/turn", async (route) => {
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) {
+      await route.fulfill({ status: 503, json: { error: "MODEL_UNAVAILABLE" } });
+    } else {
+      await route.fulfill({ json: { ...game, turn: 1 } });
+    }
+  });
+  await message.fill("等我回来");
+  await page.getByRole("button", { name: "发送给林秋" }).click();
+  await expect(page.getByRole("alert")).toContainText("MODEL_UNAVAILABLE");
+  await expect(message).toHaveValue("等我回来");
+  await page.getByRole("button", { name: "重试", exact: true }).click();
+  await expect(message).toHaveValue("");
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toEqual(requests[1]);
 });

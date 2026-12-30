@@ -10,6 +10,8 @@ import {
   type RunTurnInput,
 } from "../../src/runtime-harness/run-turn";
 import { openDatabase } from "../../src/store/database";
+import { createSqliteStore } from "../../src/store/sqlite-store";
+import { toGameView } from "../../src/api/view";
 import {
   getOrCreateRun,
   loadRun,
@@ -722,4 +724,141 @@ test("either uncountered escape still opens the fixed evidence route to truth", 
     });
     expect(game.getDirectorCalls()).toBe(0);
   }
+});
+
+const trustRequired = { type: "relationship", characterId: "lin_qiu", metric: "trust", min: 2 };
+
+function trustPlayer(db: Database, runId: string) {
+  createSqliteStore(db).upsertEntityLedger(runId, {
+    characterId: "lin_qiu", entityId: "player", trust: 2, suspicion: 0,
+    stance: "friendly", knownFacts: [], updatedTurn: 0,
+  });
+}
+
+test("relationship-gated movement from an item survives authoritative perception replay", async () => {
+  const { db, runId, story } = await itemOutcomeFixture([{
+    targetId: "chief", conditions: [trustRequired],
+    effects: [{ type: "move_character", characterId: "chief", locationId: "ancestral_hall" }],
+    narrative: ["林秋带走了村长。"],
+  }]);
+  trustPlayer(db, runId);
+  await runTurn({
+    db, runId, story, requestId: "escort", model: quietModel,
+    action: { type: "use", itemId: "rope", targetId: "chief" },
+  });
+  expect(loadRun(db, runId).characterLocations.chief).toBe("ancestral_hall");
+  db.close();
+});
+
+test("scripted replies can move an actor under a keyword and relationship condition", async () => {
+  const root = copiedFixture();
+  editJson(root, "characters/index.json", (index) => {
+    index.characters.find((c: { id: string }) => c.id === "chief").mode = "scripted";
+  });
+  editJson(root, "characters/chief.json", (chief) => {
+    chief.mode = "scripted";
+    chief.scripted = {
+      greeting: "你好", fallbackReply: "再等等。",
+      rules: [{
+        id: "send", keywords: ["出发"], conditions: [trustRequired], reply: "去祠堂吧。",
+        effects: [{ type: "move_character", characterId: "lin_qiu", locationId: "ancestral_hall" }],
+      }],
+    };
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "scripted-move", story);
+  const speak = (text: string) => runTurn({
+    db, story, runId: run.id, requestId: text, model: async () => { throw new Error("unexpected AI"); },
+    action: { type: "talk", characterId: "chief", text },
+  });
+  await speak("出发");
+  expect(loadRun(db, run.id).characterLocations.lin_qiu).toBe("village_gate");
+  trustPlayer(db, run.id);
+  await speak("现在出发");
+  expect(loadRun(db, run.id).characterLocations.lin_qiu).toBe("ancestral_hall");
+  db.close();
+});
+
+for (const kind of ["random", "forced"] as const) {
+  test(`${kind} events evaluate saved trust during selection and application`, async () => {
+    const root = copiedFixture();
+    editJson(root, "story/index.json", (index) => {
+      Object.assign(index, { beats: [], endings: [], recoveryGoals: [], events: [{
+        id: "village_pressure", phaseId: "opening", file: "story/events/village_pressure.json",
+        requiredFlags: [], forced: kind === "forced",
+        ...(kind === "random" ? { trigger: { type: "random", weight: 1 } } : {}),
+      }] });
+    });
+    editJson(root, "story/events/village_pressure.json", (event) => {
+      event.conditions = [trustRequired];
+    });
+    const story = await StoryRepository.open(root);
+    const db = openDatabase(":memory:");
+    const run = await getOrCreateRun(db, kind, story);
+    const inspect = (requestId: string) => runTurn({
+      db, story, runId: run.id, requestId, model: quietModel,
+      action: { type: "inspect", targetId: "village_gate" },
+    });
+    expect((await inspect("before")).events).toHaveLength(1);
+    trustPlayer(db, run.id);
+    expect((await inspect("after")).events.some((e) => e.type === "story.event")).toBe(true);
+    db.close();
+  });
+}
+
+test("a phone search never commits a discovery shared with a locked item page", async () => {
+  const root = copiedFixture();
+  editJson(root, "items.json", (items) => {
+    items[0].capabilities = { archive: { pages: [{
+      id: "missing_person", file: "phone/pages/locked.json", title: "密件", snippet: "密件",
+      keywords: ["密件"], conditions: [trustRequired],
+    }] } };
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const run = await getOrCreateRun(db, "overlap", story);
+  await expect(runTurn({
+    db, story, runId: run.id, requestId: "overlap", model: quietModel,
+    action: { type: "phone.search", query: "失踪" },
+  })).rejects.toThrow("DUPLICATE_PAGE_ID");
+  expect(loadRun(db, run.id).turn).toBe(0);
+  expect(createSqliteStore(db).loadDiscoveries(run.id, "page").size).toBe(0);
+  db.close();
+});
+
+test("phone archive, item archive and formal map agree on saved player trust", async () => {
+  const root = copiedFixture();
+  editJson(root, "world/index.json", (index) => { index.formalMapConditions = [trustRequired]; });
+  editJson(root, "phone/index.json", (index) => { index.pages[0].conditions = [trustRequired]; });
+  editJson(root, "manifest.json", (manifest) => {
+    manifest.initialItemHolders.push({ itemId: "notes", holder: { type: "player", id: "player" } });
+  });
+  editJson(root, "items.json", (items) => items.push({
+    id: "notes", name: "笔记", description: "线索", actions: ["inspect"],
+    initialHolder: { type: "player", id: "player" },
+    capabilities: { archive: { pages: [{
+      id: "trail", file: "phone/pages/trail.json", title: "线索", snippet: "线索",
+      keywords: ["失踪"], conditions: [trustRequired],
+    }] } },
+  }));
+  writeFileSync(join(root, "phone/pages/trail.json"), JSON.stringify({ id: "trail", title: "线索", body: "线索" }));
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  const run = await getOrCreateRun(db, "disclosures", story);
+  for (const trusted of [false, true]) {
+    if (trusted) trustPlayer(db, run.id);
+    for (const action of [
+      { type: "item.search", itemId: "notes", query: "失踪" },
+      { type: "phone.search", query: "失踪" },
+    ] as const) {
+      await runTurn({ db, story, runId: run.id, requestId: action.type + trusted, model: quietModel, action });
+    }
+    const view = await toGameView({ store, story, run: loadRun(db, run.id), assetUrl: (path) => path });
+    expect({
+      pages: [...store.loadDiscoveries(run.id, "page")].sort(), map: !!view.confirmedMap.image,
+    }).toEqual({ pages: trusted ? ["missing_person", "trail"] : [], map: trusted });
+  }
+  db.close();
 });

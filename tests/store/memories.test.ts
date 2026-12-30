@@ -12,7 +12,7 @@ import {
   stagePerceptions,
 } from "../../src/core/perception";
 import { StoryRepository } from "../../src/story/repository";
-import { openDatabase } from "../../src/store/database";
+import { indexMemoryForSearch, openDatabase } from "../../src/store/database";
 import { ensureCharacterInitialized, getOrCreateRun } from "../../src/store/runs";
 
 function seedRunRows(
@@ -125,6 +125,56 @@ test("opening a pre-credibility database preserves rows with a safe default", ()
   reopened.close();
 });
 
+test("FTS reindexing replaces tokens, clears stale terms and removes only the deleted run", () => {
+  const db = openDatabase(":memory:");
+  for (const runId of ["first", "second"]) {
+    seedRunRows(db, { runId, characterIds: ["chief"] });
+    const memoryId = seedMemory(db, {
+      runId, characterId: "chief", eventId: "original", summary: "old", tags: [],
+    });
+    const index = (summary: string) => indexMemoryForSearch(db, {
+      runId, characterId: "chief", memoryId, summary, tags: [],
+    });
+    index("old");
+    index("updated");
+    const rows = () => db.query("SELECT tokens FROM memories_fts WHERE memory_id = ?").all(memoryId);
+    expect(rows()).toEqual([{ tokens: "updated" }]);
+    index("!");
+    expect(rows()).toEqual([]);
+    index("again");
+  }
+  db.run("DELETE FROM runs WHERE id = 'first'");
+  expect(db.query("SELECT run_id, tokens FROM memories_fts").all())
+    .toEqual([{ run_id: "second", tokens: "again" }]);
+  db.close();
+});
+
+test("an older search index keeps localized terms and row ownership across upgrade and reopen", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "ghost-fts-")), "legacy.sqlite");
+  const legacy = openDatabase(path);
+  seedRunRows(legacy, { runId: "old", characterIds: ["chief"] });
+  const id = seedMemory(legacy, {
+    runId: "old", characterId: "chief", eventId: "clue", summary: "clue", tags: [],
+  });
+  legacy.exec(`
+    DROP TABLE IF EXISTS memory_search_keys;
+    CREATE TRIGGER IF NOT EXISTS trg_memories_fts_delete AFTER DELETE ON memories
+    BEGIN DELETE FROM memories_fts WHERE memory_id = old.id; END;
+  `);
+  legacy.query("INSERT INTO memories_fts(rowid, memory_id, run_id, character_id, tokens) VALUES (73, ?, 'old', 'chief', 'clue 祠堂')").run(id);
+  legacy.close();
+  for (let open = 0; open < 2; open++) {
+    const db = openDatabase(path);
+    expect(db.query("SELECT rowid, tokens FROM memories_fts WHERE memories_fts MATCH '祠堂'").all())
+      .toEqual([{ rowid: 73, tokens: "clue 祠堂" }]);
+    if (open === 1) {
+      db.run("DELETE FROM runs WHERE id = 'old'");
+      expect(db.query("SELECT * FROM memories_fts").all()).toEqual([]);
+    }
+    db.close();
+  }
+});
+
 test("a shared event creates private copies and never leaks the absent NPC secret", () => {
   const db = openDatabase(":memory:");
   seedRunRows(db, { runId: "run-1", characterIds: ["lin_qiu", "chief", "absent"] });
@@ -231,6 +281,21 @@ test("hearsay stores only the supplied summary and tags for the listener", () =>
   });
   expect(heard?.summary).not.toContain("forbidden ritual");
   expect(heard?.tags).not.toContain("chief_only");
+});
+
+test("manual hearsay cannot bypass private, secret or message restrictions", () => {
+  const db = openDatabase(":memory:");
+  seedRunRows(db, { runId: "run-1", characterIds: ["chief", "lin_qiu"] });
+  for (const tag of ["private_only", "secret", "phone.used", "phone.message",
+    "phone.call", "item.device_used", "memory_exchange"]) {
+    const id = seedMemory(db, {
+      runId: "run-1", characterId: "chief", eventId: tag, summary: "绝密", tags: [tag],
+    });
+    expect(() => recordHearsay(db, "run-1", 1, "chief", "lin_qiu", id, "绝密", [], 50))
+      .toThrow("MEMORY_NOT_SHAREABLE");
+  }
+  expect(db.query("SELECT id FROM memories WHERE character_id = 'lin_qiu'").all()).toEqual([]);
+  db.close();
 });
 
 test("hearsay rejects invalid credibility before writing", () => {

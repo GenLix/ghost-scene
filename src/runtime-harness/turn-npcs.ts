@@ -8,7 +8,7 @@ import type {
   PlayerAction,
   WorldEvent,
 } from "../contracts";
-import { retrieveMemories, stagePerceptions } from "../core/perception";
+import { observedInteraction, retrieveMemories, stagePerceptions } from "../core/perception";
 import {
   applyNpcAction,
   validateNpcAction,
@@ -20,7 +20,6 @@ import type { StoryRepository } from "../story/repository";
 import type { CharacterDefinition, LocationDefinition } from "../story/schema";
 import type { TurnMetrics } from "./metrics";
 import { decideNpc, type NpcDecision, type NpcInput } from "./npc";
-import type { WorldSlice } from "./retrieve";
 import { errorCode, measuredModel } from "./turn-events";
 import { deriveStance } from "./turn-social";
 import {
@@ -66,13 +65,10 @@ export async function loadNpc(
   world: ProjectedWorld,
   characterId: string,
   stagedPerceptions: MemoryRecord[],
-  memoryTags: string[],
-  queryText: string | undefined,
-  sliceCharacter?: WorldSlice["characters"][number],
+  recall: { memoryTags: string[]; queryText: string | undefined } | undefined,
   anchored = false,
 ): Promise<LoadedNpc> {
-  const definition =
-    sliceCharacter?.definition ?? (await story.loadCharacter(characterId));
+  const definition = await story.loadCharacter(characterId);
   const locationId = world.run.characterLocations[characterId];
   if (!locationId) throw new Error("CHARACTER_NOT_FOUND");
   const loadedState = loadCharacterState(db, world.run.id, characterId, locationId);
@@ -99,32 +95,15 @@ export async function loadNpc(
       .map(([itemId]) => itemId)
       .sort(compareIds),
   };
-  const olderMemories = [
-    ...retrieveMemories(db, {
-      runId: world.run.id,
-      characterId,
-      tags: memoryTags,
-      locationId,
-      ...(queryText ? { queryText } : {}),
-      limit: 20,
-    }),
-    ...(sliceCharacter?.memories ?? []),
-  ];
-  const memories: MemoryRecord[] = [];
-  const seenMemoryIds = new Set<string>();
-  for (const memory of [...privatePerceptions, ...initialization.memories]) {
-    if (seenMemoryIds.has(memory.id)) continue;
-    seenMemoryIds.add(memory.id);
-    memories.push(memory);
-  }
-  let olderCount = 0;
-  for (const memory of olderMemories) {
-    if (seenMemoryIds.has(memory.id)) continue;
-    seenMemoryIds.add(memory.id);
-    memories.push(memory);
-    olderCount += 1;
-    if (olderCount === 20) break;
-  }
+  const olderMemories = retrieveMemories(db, {
+    runId: world.run.id,
+    characterId,
+    tags: recall?.memoryTags ?? privatePerceptions.flatMap((memory) => memory.tags),
+    locationId,
+    ...(recall?.queryText ? { queryText: recall.queryText } : {}),
+    limit: 20,
+  });
+  const memories = [...privatePerceptions, ...initialization.memories, ...olderMemories];
   return {
     definition,
     state: loadedState.state,
@@ -178,8 +157,7 @@ export async function decideAffectedNpcs(input: {
   world: ProjectedWorld;
   npcs: LoadedNpc[];
   action: PlayerAction;
-  rootEventId: string;
-  stagedPerceptions: MemoryRecord[];
+  rootWitnesses: ReadonlySet<string>;
   nextTimeOfDay: string | undefined;
   model: JsonModel;
   metrics?: TurnMetrics;
@@ -190,8 +168,7 @@ export async function decideAffectedNpcs(input: {
     world,
     npcs,
     action,
-    rootEventId,
-    stagedPerceptions,
+    rootWitnesses,
     nextTimeOfDay,
     model,
     metrics,
@@ -220,7 +197,7 @@ export async function decideAffectedNpcs(input: {
         action.type === "item.communicate") &&
       action.characterId === npc.definition.id;
     const playerInSameLocation =
-      world.run.currentLocationId === npc.location.id;
+      !isRemoteTarget && world.run.currentLocationId === npc.location.id;
     const knownEntities = [
       ...new Set([
         "player",
@@ -243,7 +220,9 @@ export async function decideAffectedNpcs(input: {
         presentCharacterIds: npc.location.visibleCharacterIds,
         visibleItemIds: npc.location.itemIds,
         sceneItemIds: npc.location.itemIds,
-        ...(playerInSameLocation ? { playerHeldItemIds } : {}),
+        ...(playerInSameLocation && story.manifest.capabilities.inventory
+          ? { playerHeldItemIds }
+          : {}),
         interactionChannel: isRemoteTarget ? "remote" : "local",
         playerInSameLocation,
         ...(nextTimeOfDay ? { timeOfDay: nextTimeOfDay } : {}),
@@ -256,11 +235,7 @@ export async function decideAffectedNpcs(input: {
       ...(stageDirection ? { stageDirection } : {}),
       ...(entityLedger.length > 0 ? { entityLedger } : {}),
       knownEntities,
-      ...(stagedPerceptions.some(
-        (memory) =>
-          memory.characterId === npc.definition.id &&
-          memory.eventId === rootEventId,
-      )
+      ...(rootWitnesses.has(npc.definition.id)
         ? { playerAction: action }
         : {}),
       allowedActions: npc.allowedActions,
@@ -414,9 +389,10 @@ export async function applyNpcDecisions(input: {
 
   for (const event of events) {
     if (event.type !== "npc.interaction") continue;
-    const fact = `T${nextTurn}: ${event.summary.slice(0, 140)}`;
     for (const perception of stagedPerceptions) {
       if (perception.eventId !== event.id) continue;
+      const { summary } = observedInteraction(event, perception.characterId);
+      const fact = `T${nextTurn}: ${summary.slice(0, 140)}`;
       const isParticipant = event.actorIds.includes(perception.characterId);
       for (const otherActorId of event.actorIds) {
         if (otherActorId === perception.characterId) continue;

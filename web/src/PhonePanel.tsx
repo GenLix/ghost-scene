@@ -1,21 +1,26 @@
 import { useEffect, useState, type FormEvent } from "react";
 
 import type { PhoneView, PlayerAction } from "../../src/contracts";
+import type { DraftFor } from "./useMessageDrafts";
 
 export function PhonePanel({
   phone,
   disabled,
   onAction,
+  draftFor,
 }: {
   phone: PhoneView;
   disabled: boolean;
   onAction: (action: PlayerAction) => void;
+  draftFor: DraftFor;
 }) {
   const [query, setQuery] = useState("");
   const [messageTo, setMessageTo] = useState<string>();
-  const [message, setMessage] = useState("");
   const [openPage, setOpenPage] = useState<string>();
   const contact = phone.contacts.find(({ id }) => id === messageTo);
+
+  const draft = contact && draftFor(contact.id);
+  const message = draft?.value ?? "";
 
   useEffect(() => {
     if (messageTo && !contact?.actions.includes("message")) {
@@ -25,12 +30,13 @@ export function PhonePanel({
 
   function search(event: FormEvent): void {
     event.preventDefault();
+    if (!query.trim()) return;
     onAction({ type: "phone.search", query });
   }
 
   function send(event: FormEvent): void {
     event.preventDefault();
-    if (!contact) return;
+    if (!contact || !message.trim()) return;
     onAction({
       type: "phone.message",
       characterId: contact.id,
@@ -75,17 +81,17 @@ export function PhonePanel({
             </div>
           ))
         )}
-        {contact && (
+        {contact && draft && (
           <form onSubmit={send}>
             <label>
               给{contact.name}的消息
               <textarea
                 value={message}
                 disabled={disabled}
-                onChange={(event) => setMessage(event.target.value)}
+                onChange={(event) => draft.set(event.target.value)}
               />
             </label>
-            <button type="submit" data-turn-action disabled={disabled}>
+            <button type="submit" data-turn-action disabled={disabled || !message.trim()}>
               发送给{contact.name}
             </button>
           </form>
@@ -105,7 +111,7 @@ export function PhonePanel({
                 onChange={(event) => setQuery(event.target.value)}
               />
             </label>
-            <button type="submit" data-turn-action disabled={disabled}>
+            <button type="submit" data-turn-action disabled={disabled || !query.trim()}>
               搜索
             </button>
           </form>

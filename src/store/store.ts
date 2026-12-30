@@ -2,6 +2,7 @@ import type {
   CharacterDirection,
   EntityLedgerEntry,
   MemoryRecord,
+  RelationshipMap,
   RunSnapshot,
   TurnResult,
   WorldLogEntry,
@@ -67,6 +68,7 @@ export interface GameStore {
     randomSeed?: number,
   ): Promise<RunSnapshot>;
   loadRun(runId: string): RunSnapshot;
+  loadPlayerRelationships(runId: string): RelationshipMap;
   loadRunEngineState(runId: string): RunEngineState;
   loadRunRandomState(runId: string): RunRandomState;
   loadDiscoveries(
@@ -76,6 +78,8 @@ export interface GameStore {
   loadCommittedRequest(runId: string, requestId: string): TurnResult | undefined;
   loadLatestTurnResult(runId: string, expectedTurn: number): TurnResult | undefined;
   loadCommittedTurns(runId: string): TurnResult[];
+  loadCommunicationTurns(runId: string): TurnResult[];
+  loadRecentNarratives(runId: string): Pick<TurnResult, "turn" | "narrative">[];
   commitTurn(
     runId: string,
     requestId: string,
@@ -93,7 +97,12 @@ export interface GameStore {
     options?: CompactionOptions,
   ): CompactionResult;
   appendWorldLog(input: AppendWorldLogInput): WorldLogEntry;
-  listWorldLogSince(runId: string, afterSeq: number, limit?: number): WorldLogEntry[];
+  listWorldLogSince(
+    runId: string,
+    afterSeq: number,
+    limit?: number,
+    order?: "asc" | "desc",
+  ): WorldLogEntry[];
   latestWorldLogSeq(runId: string): number;
   setCharacterDirection(runId: string, direction: CharacterDirection): void;
   getActiveCharacterDirection(

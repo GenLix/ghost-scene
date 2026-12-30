@@ -358,6 +358,52 @@ test("enabled phone content loads its index and page on demand", async () => {
   expect(story.readTrace().filter((path) => path === "phone/index.json")).toHaveLength(1);
 });
 
+for (const source of ["phone", "second item"]) {
+  test(`archive IDs cannot re-open locked content through a ${source} with the same page ID`, async () => {
+    const root = copyFixture("page-collision");
+    const index = readJson(join(root, "phone/index.json"));
+    const path = join(root, "items.json");
+    const items = readJson(path);
+    const page = { ...index.pages[0] };
+    if (source === "second item") page.id = "shared";
+    for (const item of items.slice(0, source === "phone" ? 1 : 2)) {
+      const file = `phone/pages/${item.id}.json`;
+      item.capabilities = { archive: { pages: [{
+        ...page, file,
+        conditions: [{ type: "flag", id: "locked_opened", equals: true }],
+      }] } };
+      writeJson(join(root, file), { id: page.id, title: "密件", body: "未解锁的密件正文" });
+    }
+    writeJson(path, items);
+    const story = await StoryRepository.open(root);
+    await expect(story.loadItemArchivePage(items[0].id, page.id)).rejects.toThrow("DUPLICATE_PAGE_ID");
+    if (source === "phone") {
+      const cold = await StoryRepository.open(root);
+      await expect(cold.loadPhonePage(page.id)).rejects.toThrow("DUPLICATE_PAGE_ID");
+    }
+    expect(story.readTrace()).not.toContain(`phone/pages/${items[0].id}.json`);
+    expect((await validateStory(root)).some(({ code, message }) =>
+      code === "DUPLICATE_ID" && message.includes(page.id))).toBe(true);
+  });
+}
+
+test("duplicate contacts cannot give the view and the action validator opposite permissions", async () => {
+  const root = copyFixture("contact-duplicates");
+  const path = join(root, "phone/index.json");
+  const index = readJson(path);
+  index.contacts.push({ ...index.contacts[0], callable: false });
+  writeJson(path, index);
+  const itemsPath = join(root, "items.json");
+  const items = readJson(itemsPath);
+  items[0].capabilities = { communicator: { contacts: index.contacts, history: true } };
+  writeJson(itemsPath, items);
+  const story = await StoryRepository.open(root);
+  await expect(story.loadPhoneIndex()).rejects.toThrow("DUPLICATE_CONTACT_ID");
+  await expect(story.loadItems()).rejects.toThrow("DUPLICATE_CONTACT_ID");
+  expect((await validateStory(root)).filter(({ code, path }) =>
+    code === "DUPLICATE_ID" && path.includes("contacts"))).toHaveLength(2);
+});
+
 test("disabled phone capability needs no index", async () => {
   const root = mkdtempSync(join(tmpdir(), "ghost-phone-disabled-"));
   cpSync("stories/fixture", root, { recursive: true });
@@ -476,6 +522,22 @@ for (const mismatch of [
       const chunk = readJson(path);
       chunk.id = "impostor";
       writeJson(path, chunk);
+    },
+    load(story: StoryRepository) {
+      return story.loadCharacter("chief");
+    },
+    loaded(story: StoryRepository) {
+      return story.loadedCharacter("chief");
+    },
+    code: "CHARACTER_INDEX_MISMATCH",
+  },
+  {
+    name: "character mode",
+    mutate(root: string) {
+      const path = join(root, "characters/index.json");
+      const index = readJson(path);
+      index.characters.find(({ id }: { id: string }) => id === "chief").mode = "scripted";
+      writeJson(path, index);
     },
     load(story: StoryRepository) {
       return story.loadCharacter("chief");

@@ -1,23 +1,28 @@
 import { useEffect, useState, type FormEvent } from "react";
 
 import type { ItemDeviceView, PlayerAction } from "../../src/contracts";
+import type { DraftFor } from "./useMessageDrafts";
 
 export function ItemDevicePanel({
   device,
   disabled,
   onAction,
+  draftFor,
 }: {
   device: ItemDeviceView;
   disabled: boolean;
   onAction: (action: PlayerAction) => void;
+  draftFor: DraftFor;
 }) {
   const [query, setQuery] = useState("");
   const [messageTo, setMessageTo] = useState<string>();
-  const [message, setMessage] = useState("");
   const [openPage, setOpenPage] = useState<string>();
 
   const contacts = device.communicator?.contacts ?? [];
   const contact = contacts.find(({ id }) => id === messageTo);
+
+  const draft = contact && draftFor(contact.id);
+  const message = draft?.value ?? "";
 
   useEffect(() => {
     if (messageTo && !contact?.actions.includes("message")) {
@@ -43,7 +48,6 @@ export function ItemDevicePanel({
       mode: "message",
       text: trimmed,
     });
-    setMessage("");
   }
 
   return (
@@ -86,14 +90,14 @@ export function ItemDevicePanel({
               </div>
             ))
           )}
-          {contact && (
+          {contact && draft && (
             <form onSubmit={send}>
               <label>
                 给{contact.name}的消息
                 <textarea
                   value={message}
                   disabled={disabled}
-                  onChange={(event) => setMessage(event.target.value)}
+                  onChange={(event) => draft.set(event.target.value)}
                 />
               </label>
               <button

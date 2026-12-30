@@ -9,14 +9,15 @@ import {
   commitTurn,
   loadCommittedRequest,
   loadRun,
+  previewCharacterInitialization,
+  type TurnCommitProjection,
 } from "../store/runs";
 import { createSqliteStore } from "../store/sqlite-store";
 import type { StoryRepository } from "../story/repository";
 import type { TurnMetrics, TurnMetricsSink } from "./metrics";
 import {
-  retrieveWorldSlice,
+  retrieveTurnContext,
   turnMemoryTags,
-  type WorldSlice,
 } from "./retrieve";
 import {
   applySelectedStoryEvents,
@@ -30,7 +31,6 @@ import {
   applyScheduledRelocations,
   exchangeMemoriesForInteraction,
   handleScriptedNpcTurn,
-  loadPlayerRelationships,
   spreadControlledGossip,
 } from "./turn-social";
 import {
@@ -109,7 +109,7 @@ async function executeTurnCore(
   if (!validation.ok) throw new Error(validation.code);
 
   // 2. Load lazy world slice, project authoritative state, and handle deterministic inspect feedback
-  const slice: WorldSlice = await retrieveWorldSlice({
+  const slice = await retrieveTurnContext({
     db: input.db,
     story: input.story,
     runId: input.runId,
@@ -120,7 +120,6 @@ async function executeTurnCore(
   const oldLocationId = run.currentLocationId;
   const progressBefore = progressState(world);
   const oldPhaseId = run.phaseId;
-  const relationships = loadPlayerRelationships(input.db, run.id);
   const previousTimeOfDay = timeOfDayForTurn(input.story, run.turn);
   const nextTimeOfDay = timeOfDayForTurn(input.story, run.turn + 1);
   const anchoredCharacterId =
@@ -136,11 +135,11 @@ async function executeTurnCore(
     if (action.targetId === context.currentLocation.id) {
       narrative.push(context.currentLocation.description);
     } else if (context.presentCharacterIds.has(action.targetId)) {
-      const inspectedCharacter =
-        slice.characters.find((entry) => entry.definition.id === action.targetId)
-          ?.definition ?? (await input.story.loadCharacter(action.targetId));
+      const inspectedCharacter = await input.story.loadCharacter(action.targetId);
       narrative.push(
-        `${inspectedCharacter.name}：${inspectedCharacter.publicDescription ?? inspectedCharacter.profile}`,
+        inspectedCharacter.publicDescription
+          ? `${inspectedCharacter.name}：${inspectedCharacter.publicDescription}`
+          : inspectedCharacter.name,
       );
     } else {
       const item = context.itemDefinitions.get(action.targetId);
@@ -161,9 +160,7 @@ async function executeTurnCore(
   const handledByScriptedNpc = await handleScriptedNpcTurn({
     story: input.story,
     world,
-    action,
     anchoredCharacterId,
-    relationships,
     narrative,
     events,
     stagedPerceptions,
@@ -177,7 +174,6 @@ async function executeTurnCore(
     action,
     narrative,
     seenMutations,
-    relationships,
   );
   await applyEligibleBeats(
     input.story,
@@ -186,7 +182,6 @@ async function executeTurnCore(
     seenMutations,
     events,
     stagedPerceptions,
-    relationships,
   );
   await resolvePhoneSearch(input.story, world, action, context);
   world.stagnationCount = isDeepStrictEqual(progressBefore, progressState(world))
@@ -237,16 +232,19 @@ async function executeTurnCore(
     world.run.currentLocationId,
     nextActionsSinceDirector,
   );
+  const deterministicExploration =
+    isDeterministicExplorationAction(action) ||
+    (action.type === "use" && context.itemDefinitions.get(action.itemId)?.placement === "scene");
   await runDirectorCadence({
     story: input.story,
     store,
     world,
     action,
     cadenceReason,
+    deterministicExploration,
     handledByScriptedNpc,
     nextActionsSinceDirector,
     nextTimeOfDay,
-    relationships,
     worldLogEntry,
     storyDefinitions,
     cadenceAwakenIds,
@@ -269,7 +267,11 @@ async function executeTurnCore(
 
   // 6. Determine which AI NPCs actually wake this turn (zero AI on pure exploration & scripted turns)
   const rootEventId = events[0]!.id;
-  const deterministicExploration = isDeterministicExplorationAction(action);
+  const rootWitnesses = new Set(
+    stagedPerceptions
+      .filter(({ eventId }) => eventId === rootEventId)
+      .map(({ characterId }) => characterId),
+  );
   const perceivedCharacterIds = new Set(
     stagedPerceptions.map(({ characterId }) => characterId),
   );
@@ -334,9 +336,6 @@ async function executeTurnCore(
     ],
   );
   const queryText = actionQueryText(action);
-  const sliceByCharacterId = new Map(
-    slice.characters.map((character) => [character.definition.id, character]),
-  );
   const npcs = await Promise.all(
     [...affectedCharacterIds]
       .sort(compareIds)
@@ -347,9 +346,7 @@ async function executeTurnCore(
           world,
           characterId,
           stagedPerceptions,
-          memoryTags,
-          queryText,
-          sliceByCharacterId.get(characterId),
+          rootWitnesses.has(characterId) ? { memoryTags, queryText } : undefined,
           characterId === anchoredCharacterId,
         ),
       ),
@@ -360,8 +357,7 @@ async function executeTurnCore(
     world,
     npcs,
     action,
-    rootEventId,
-    stagedPerceptions,
+    rootWitnesses,
     nextTimeOfDay,
     model: input.model,
     metrics,
@@ -391,91 +387,88 @@ async function executeTurnCore(
       .filter(({ needsInitialization }) => needsInitialization)
       .map(({ definition }) => definition.id),
   );
-  const committed = commitTurn(
-    input.db,
-    run.id,
-    input.requestId,
-    run.turn,
-    result,
-    {
-      currentLocationId: world.run.currentLocationId,
-      phaseId: world.run.phaseId,
-      ...(world.run.endingId === undefined
-        ? {}
-        : { endingId: world.run.endingId }),
-      flags: world.run.flags,
-      stagnationCount: world.stagnationCount,
-      recoveryCounts: world.recoveryCounts,
-      lastDirectorLogSeq: world.lastDirectorLogSeq,
-      actionsSinceDirector: world.actionsSinceDirector,
-      directorNotes: world.directorNotes,
-      randomState: world.randomState,
-      characters: allCharacterProjection(input.db, world, initializedIds),
-      items: allItemProjection(input.db, world),
-      discoveries: [
-        ...[...world.confirmedLocationIds].map((id) => ({
-          kind: "location" as const,
-          id,
-        })),
-        ...[...world.completedBeatIds].map((id) => ({
-          kind: "beat" as const,
-          id,
-        })),
-        ...[...world.discoveredEventIds].map((id) => ({
-          kind: "event" as const,
-          id,
-        })),
-        ...[...world.discoveredPageIds].map((id) => ({
-          kind: "page" as const,
-          id,
-        })),
-      ],
-      memories: stagedMemories,
-      worldLogEntry,
-      ...(world.stagedDirections.length > 0
-        ? { characterDirections: world.stagedDirections }
-        : {}),
-      ...(entityLedgerUpdates.length > 0 ? { entityLedgerUpdates } : {}),
-    },
-    input.story,
+  const exchanges = events.flatMap((event) =>
+    event.type === "npc.interaction" && event.kind === "memory_exchange"
+      ? [event]
+      : [],
   );
-
-  // 9. Post-commit maintenance: memory compaction and controlled non-secret gossip
-  const compactedCharacters = new Set(
-    [
-      ...npcs.map(({ definition }) => definition.id),
-      ...stagedMemories.map(({ characterId }) => characterId),
-    ].filter((id) => !isScriptedCharacter(input.story, id)),
-  );
-  for (const characterId of compactedCharacters) {
-    store.compactCharacterMemories(run.id, characterId, run.turn + 1);
-  }
-  for (const event of events) {
-    if (event.type === "npc.interaction" && event.kind === "memory_exchange") {
-      const actorSet = new Set(event.actorIds);
-      const bystanderIds = stagedPerceptions
-        .filter(
-          (perception) =>
-            perception.eventId === event.id &&
-            !actorSet.has(perception.characterId),
-        )
-        .map(({ characterId }) => characterId);
-      exchangeMemoriesForInteraction({
-        db: input.db,
-        story: input.story,
-        runId: run.id,
-        locationId: event.locationId,
-        actorIds: event.actorIds,
-        bystanderIds,
-        turn: run.turn + 1,
-        allowSecrets: event.allowSecrets === true,
-        eavesdropped: event.eavesdropped === true,
-      });
+  // Off-screen actors can exchange their authored clues before their first AI turn.
+  for (const id of new Set(exchanges.flatMap(({ actorIds }) => actorIds))) {
+    if (initializedIds.has(id)) continue;
+    const definition = await input.story.loadCharacter(id);
+    const initial = previewCharacterInitialization(input.db, run.id, id, definition);
+    if (!initial.initialized) {
+      initializedIds.add(id);
+      stagedMemories.push(...initial.memories);
     }
   }
-  if (periodChanged || cadenceReason !== undefined) {
-    spreadControlledGossip(input.db, input.story, world, run.turn + 1);
-  }
+  const projection: TurnCommitProjection = {
+    currentLocationId: world.run.currentLocationId,
+    phaseId: world.run.phaseId,
+    ...(world.run.endingId === undefined
+      ? {}
+      : { endingId: world.run.endingId }),
+    flags: world.run.flags,
+    stagnationCount: world.stagnationCount,
+    recoveryCounts: world.recoveryCounts,
+    lastDirectorLogSeq: world.lastDirectorLogSeq,
+    actionsSinceDirector: world.actionsSinceDirector,
+    directorNotes: world.directorNotes,
+    randomState: world.randomState,
+    characters: allCharacterProjection(input.db, world, initializedIds),
+    items: allItemProjection(input.db, world),
+    discoveries: [
+      ...[...world.confirmedLocationIds].map((id) => ({
+        kind: "location" as const,
+        id,
+      })),
+      ...[...world.completedBeatIds].map((id) => ({
+        kind: "beat" as const,
+        id,
+      })),
+      ...[...world.discoveredEventIds].map((id) => ({
+        kind: "event" as const,
+        id,
+      })),
+      ...[...world.discoveredPageIds].map((id) => ({
+        kind: "page" as const,
+        id,
+      })),
+    ],
+    memories: stagedMemories,
+    worldLogEntry,
+    ...(world.stagedDirections.length > 0
+      ? { characterDirections: world.stagedDirections }
+      : {}),
+    ...(entityLedgerUpdates.length > 0 ? { entityLedgerUpdates } : {}),
+  };
+
+  // Keep all writes in the same transaction, with no model or file I/O under the lock.
+  const committed = input.db.transaction(() => {
+    const replay = loadCommittedRequest(input.db, run.id, input.requestId);
+    if (replay) return replay;
+    const saved = commitTurn(
+      input.db, run.id, input.requestId, run.turn, result, projection, input.story,
+    );
+    for (const event of exchanges) {
+      stagedMemories.push(...exchangeMemoriesForInteraction(
+        input.db, input.story, run.id, result.turn, event, stagedPerceptions,
+      ));
+    }
+    if (periodChanged || cadenceReason !== undefined) {
+      stagedMemories.push(...spreadControlledGossip(input.db, input.story, world, result.turn));
+    }
+    const compactedCharacters = new Set(
+      [
+        ...npcs.map(({ definition }) => definition.id),
+        ...stagedMemories.map(({ characterId }) => characterId),
+      ].filter((id) => !isScriptedCharacter(input.story, id)),
+    );
+    for (const characterId of compactedCharacters) {
+      store.compactCharacterMemories(run.id, characterId, run.turn + 1);
+    }
+    return saved;
+  }).immediate();
   if (metrics) {
     const memoryIdsByCharacter: Record<string, string[]> = {};
     for (const memory of stagedMemories) {

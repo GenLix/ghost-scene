@@ -191,9 +191,9 @@ export async function retrieveWorldSlice(
   return { ...value, storyReads: reads };
 }
 
-async function retrieveWorldSliceWithoutTrace(
+export async function retrieveTurnContext(
   input: RetrieveWorldSliceInput,
-): Promise<Omit<WorldSlice, "storyReads">> {
+): Promise<Omit<WorldSlice, "storyReads" | "characters">> {
   const run = loadRun(input.db, input.runId);
   if (
     run.storyId !== input.story.manifest.id ||
@@ -284,9 +284,30 @@ async function retrieveWorldSliceWithoutTrace(
     }
   }
   const affectedCharacterIds = uniqueIds(affectedIds);
+  return {
+    run: {
+      id: run.id,
+      turn: run.turn,
+      phaseId: run.phaseId,
+      locationId: run.currentLocationId,
+      flags: run.flags,
+    },
+    location,
+    adjacentLocations,
+    affectedCharacterIds,
+    candidateBeatIds,
+    candidateEventIds,
+  };
+}
+
+async function retrieveWorldSliceWithoutTrace(
+  input: RetrieveWorldSliceInput,
+): Promise<Omit<WorldSlice, "storyReads">> {
+  const context = await retrieveTurnContext(input);
+  const { run, affectedCharacterIds, candidateBeatIds, candidateEventIds } = context;
   const memoryTags = turnMemoryTags(
     input.action,
-    run.currentLocationId,
+    run.locationId,
     run.phaseId,
     candidateBeatIds,
     candidateEventIds,
@@ -326,19 +347,5 @@ async function retrieveWorldSliceWithoutTrace(
     });
   }
 
-  return {
-    run: {
-      id: run.id,
-      turn: run.turn,
-      phaseId: run.phaseId,
-      locationId: run.currentLocationId,
-      flags: run.flags,
-    },
-    location,
-    adjacentLocations,
-    affectedCharacterIds,
-    characters,
-    candidateBeatIds,
-    candidateEventIds,
-  };
+  return { ...context, characters };
 }

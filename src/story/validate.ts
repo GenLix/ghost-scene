@@ -134,24 +134,40 @@ export async function validateStory(root: string): Promise<Diagnostic[]> {
           add,
         )
       : undefined;
+  const pageIds = new Set<string>();
   if (phoneIndex && manifest?.capabilities.phone?.enabled) {
     validateDuplicateIds(
       phoneIndex.pages,
       `${manifest.capabilities.phone.index}#pages`,
       "phone page",
       add,
+      pageIds,
+    );
+    validateDuplicateIds(
+      phoneIndex.contacts,
+      `${manifest.capabilities.phone.index}#contacts`,
+      "contact",
+      add,
     );
     await inspectEntries(root, phoneIndex.pages, PhonePageSchema, "phone page", add);
   }
 
   const itemArchivePages = items.flatMap((item) => {
+    const path = `${manifest?.itemsFile ?? "items.json"}#${item.id}/capabilities`;
+    validateDuplicateIds(
+      item.capabilities?.communicator?.contacts ?? [],
+      `${path}/communicator/contacts`,
+      "contact",
+      add,
+    );
     const pages = item.capabilities?.archive?.pages ?? [];
     if (pages.length > 0) {
       validateDuplicateIds(
         pages,
-        `${manifest?.itemsFile ?? "items.json"}#${item.id}/capabilities/archive/pages`,
+        `${path}/archive/pages`,
         "archive page",
         add,
+        pageIds,
       );
     }
     return pages;
@@ -1070,6 +1086,7 @@ function validateDuplicateIds(
   path: string,
   kind: string,
   add: AddDiagnostic,
+  seen?: Set<string>,
 ): void {
   validateDuplicateValues(
     entries.map(({ id }) => id),
@@ -1077,6 +1094,7 @@ function validateDuplicateIds(
     "id",
     kind,
     add,
+    seen,
   );
 }
 
@@ -1086,8 +1104,8 @@ function validateDuplicateValues(
   field: string,
   kind: string,
   add: AddDiagnostic,
+  seen = new Set<string>(),
 ): void {
-  const seen = new Set<string>();
   values.forEach((value, index) => {
     if (seen.has(value)) {
       add("DUPLICATE_ID", `${path}/${index}/${field}`, `duplicate ${kind} id ${value}`);

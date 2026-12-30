@@ -169,15 +169,77 @@ test("directorCadence onLocationChange wakes Director with incremental world_log
   });
   expect(directorInputs).toHaveLength(2);
   expect(directorInputs[1].directorNotes).toBe("玩家刚进祠堂，已安排村长先手阻拦。");
-  // Turn 1 inspect must NOT be re-sent in incremental log!
-  expect(
-    directorInputs[1].recentWorldLog.some(
-      (entry: { turn: number }) => entry.turn === 1,
-    ),
-  ).toBe(false);
+  expect(directorInputs[1].recentWorldLog.map(
+    (entry: { turn: number }) => entry.turn,
+  )).toEqual([3, 4, 5]);
 
   // Turn 5: chief's stageDirection (issuedTurn 2, ttl 2 -> expiresAtTurn 4) has now expired!
   expect(store.getActiveCharacterDirection(run.id, "chief", 5)).toBeUndefined();
+  db.close();
+});
+
+test("a timed-out patrol retains all unread turns after an earlier successful patrol", async () => {
+  const root = copiedFixture();
+  editJson(root, "manifest.json", (manifest) => {
+    manifest.directorCadence = { everyNActions: 2 };
+  });
+  editJson(root, "story/index.json", (index) => {
+    Object.assign(index, { beats: [], events: [], recoveryGoals: [], endings: [] });
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  const run = await store.getOrCreateRun("cadence-timeout-log", story);
+  const logs: number[][] = [];
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    const input = request.input as { recentWorldLog: { turn: number }[] };
+    logs.push(input.recentWorldLog.map(({ turn }) => turn));
+    if (logs.length === 2) throw new Error("MODEL_TIMEOUT");
+    return { eventIds: [], awakenCharacterIds: [] } as T;
+  };
+  for (let i = 0; i < 5; i++) {
+    await runTurn({
+      db, story, runId: run.id, model, expectedTurn: i, requestId: String(i),
+      action: { type: "inspect", targetId: "village_gate" },
+    });
+  }
+  expect(logs).toEqual([[1, 2], [3, 4], [3, 4, 5]]);
+  expect(store.loadRunEngineState(run.id).lastDirectorLogSeq).toBe(
+    store.latestWorldLogSeq(run.id),
+  );
+  db.close();
+});
+
+test("direct interaction excludes the speaking NPC from Director relocations", async () => {
+  const root = copiedFixture();
+  editJson(root, "manifest.json", (manifest) => {
+    manifest.directorCadence = { onInteraction: true };
+  });
+  editJson(root, "story/index.json", (index) => {
+    Object.assign(index, { beats: [], events: [], recoveryGoals: [], endings: [] });
+  });
+  const story = await StoryRepository.open(root);
+  const db = openDatabase(":memory:");
+  const store = createSqliteStore(db);
+  const run = await store.getOrCreateRun("anchor-director", story);
+  const model: JsonModel = async <T>(request: ModelRequest<T>) => {
+    if (request.purpose === "director") {
+      const plan = {
+        eventIds: [], awakenCharacterIds: [],
+        relocations: [{ characterId: "lin_qiu", toLocationId: "ancestral_hall" }],
+      };
+      expect(request.schema.safeParse(plan).success).toBe(false);
+      return { ...plan, relocations: [] } as T;
+    }
+    const { character } = request.input as { character: { id: string } };
+    return { characterId: character.id, speech: "我在。" } as T;
+  };
+  const result = await runTurn({
+    db, story, runId: run.id, model, expectedTurn: 0, requestId: "talk",
+    action: { type: "talk", characterId: "lin_qiu", text: "在吗？" },
+  });
+  expect(result.narrative).toContain("林秋: 我在。");
+  expect(store.loadRun(run.id).characterLocations.lin_qiu).toBe("village_gate");
   db.close();
 });
 

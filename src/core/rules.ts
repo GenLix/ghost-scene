@@ -1,11 +1,13 @@
 import type {
   PlayerAction,
+  RelationshipMap,
   RunSnapshot,
   StateMutation,
   ValidationResult,
   WorldEvent,
 } from "../contracts";
 import type {
+  CharacterDefinition,
   Condition,
   Effect,
   ItemDefinition,
@@ -39,6 +41,11 @@ function invalid(code: string): ValidationResult {
   return { ok: false, code };
 }
 
+function accessibleItem(context: RuleContext, id: string): boolean {
+  return context.visibleItemIds.has(id) ||
+    (context.inventoryEnabled !== false && context.inventoryItemIds.has(id));
+}
+
 export function validateAction(context: RuleContext, action: PlayerAction): ValidationResult {
   switch (action.type) {
     case "move":
@@ -49,14 +56,13 @@ export function validateAction(context: RuleContext, action: PlayerAction): Vali
     case "wait":
       return valid;
     case "talk":
-      return context.presentCharacterIds.has(action.characterId)
-        ? valid
-        : invalid("CHARACTER_NOT_PRESENT");
+      if (!context.presentCharacterIds.has(action.characterId)) return invalid("CHARACTER_NOT_PRESENT");
+      return action.text.trim().length > 0 ? valid : invalid("EMPTY_MESSAGE_TEXT");
     case "inspect":
       return action.targetId === context.currentLocation.id ||
         context.presentCharacterIds.has(action.targetId) ||
-        context.inventoryItemIds.has(action.targetId) ||
-        context.visibleItemIds.has(action.targetId)
+        (accessibleItem(context, action.targetId) &&
+          context.itemDefinitions.get(action.targetId)?.actions.includes("inspect"))
         ? valid
         : invalid("TARGET_NOT_ACCESSIBLE");
     case "take": {
@@ -101,8 +107,7 @@ export function validateAction(context: RuleContext, action: PlayerAction): Vali
       }
       return action.targetId === context.currentLocation.id ||
         context.presentCharacterIds.has(action.targetId) ||
-        context.inventoryItemIds.has(action.targetId) ||
-        context.visibleItemIds.has(action.targetId)
+        accessibleItem(context, action.targetId)
         ? valid
         : invalid("USE_TARGET_NOT_ACCESSIBLE");
     }
@@ -117,10 +122,12 @@ export function validateAction(context: RuleContext, action: PlayerAction): Vali
         : invalid("CHARACTER_NOT_CALLABLE");
     case "phone.message":
       if (!context.phone) return invalid("PHONE_UNAVAILABLE");
-      return context.phone.messageableCharacterIds.has(action.characterId)
-        ? valid
-        : invalid("CHARACTER_NOT_MESSAGEABLE");
+      if (!context.phone.messageableCharacterIds.has(action.characterId)) {
+        return invalid("CHARACTER_NOT_MESSAGEABLE");
+      }
+      return action.text.trim().length > 0 ? valid : invalid("EMPTY_MESSAGE_TEXT");
     case "item.search": {
+      if (context.inventoryEnabled === false) return invalid("INVENTORY_UNAVAILABLE");
       if (!context.inventoryItemIds.has(action.itemId)) {
         return invalid("ITEM_NOT_IN_INVENTORY");
       }
@@ -129,6 +136,7 @@ export function validateAction(context: RuleContext, action: PlayerAction): Vali
       return action.query.trim().length > 0 ? valid : invalid("EMPTY_SEARCH_QUERY");
     }
     case "item.communicate": {
+      if (context.inventoryEnabled === false) return invalid("INVENTORY_UNAVAILABLE");
       if (!context.inventoryItemIds.has(action.itemId)) {
         return invalid("ITEM_NOT_IN_INVENTORY");
       }
@@ -314,6 +322,36 @@ export function applyNpcAction(
     };
   }
   throw new Error("NPC_ACTION_NOT_ALLOWED");
+}
+
+export function scriptedReply(
+  run: RunSnapshot,
+  character: CharacterDefinition,
+  root: WorldEvent,
+  relationships: RelationshipMap,
+): {
+  replyText: string;
+  channel: "local" | "phone.call" | "phone.message";
+  effects: Effect[];
+} {
+  const local = root.type === "player.spoke" && root.characterId === character.id;
+  const remote = (root.type === "phone.used" || root.type === "item.device_used") &&
+    root.action !== "search" && root.target === character.id;
+  if (!local && !remote) throw new Error("INVALID_SCRIPTED_INTERACTION");
+  const text = "text" in root ? root.text.trim().toLowerCase() : "";
+  const config = character.scripted;
+  const rule = config?.rules.find(({ conditions, keywords }) =>
+    conditionsMatch(run, conditions, relationships) &&
+    (keywords.length === 0 || keywords.some((kw) => text.includes(kw.toLowerCase()))),
+  );
+  return {
+    channel: remote ? (root.action === "call" ? "phone.call" : "phone.message") : "local",
+    effects: rule?.effects ?? [],
+    replyText: rule?.reply ??
+      (text.length === 0 || /^(你好|您好|在吗|hello|hi|嗨)/.test(text)
+        ? (config?.greeting ?? "请问有什么需要？")
+        : (config?.fallbackReply ?? config?.greeting ?? "请直接说明来意。")),
+  };
 }
 
 export function conditionsMatch(

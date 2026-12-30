@@ -26,6 +26,11 @@ export type MemoryKind =
   | "inference"
   | "reflection";
 
+export type RelationshipMap = Record<
+  string,
+  { trust: number; suspicion: number; stance: string }
+>;
+
 export interface RunSnapshot {
   id: string;
   installationId: string;

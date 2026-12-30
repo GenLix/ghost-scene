@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite";
 
-import type { MemoryRecord, PlayerAction, WorldEvent } from "../contracts";
-import { stagePerceptions } from "../core/perception";
-import { applyEffects, conditionsMatch } from "../core/rules";
+import type { MemoryRecord, WorldEvent } from "../contracts";
+import { privateMemoryTags, stagePerceptions } from "../core/perception";
+import { applyEffects, scriptedReply } from "../core/rules";
 import { createSqliteStore } from "../store/sqlite-store";
 import type { StoryRepository } from "../story/repository";
 import {
@@ -13,28 +13,7 @@ import {
   eventWitnesses,
   isScriptedCharacter,
   type ProjectedWorld,
-  type RelationshipMap,
 } from "./turn-world";
-
-export function loadPlayerRelationships(
-  db: Database,
-  runId: string,
-): RelationshipMap {
-  const rows = db
-    .query<
-      { character_id: string; trust: number; suspicion: number; stance: string },
-      [string]
-    >(
-      "SELECT character_id, trust, suspicion, stance FROM entity_ledger WHERE run_id = ? AND entity_id = 'player'",
-    )
-    .all(runId);
-  return Object.fromEntries(
-    rows.map((row) => [
-      row.character_id,
-      { trust: row.trust, suspicion: row.suspicion, stance: row.stance },
-    ]),
-  );
-}
 
 export function deriveStance(trust: number, suspicion: number): string {
   if (trust >= 4 && suspicion <= 2) return "trusting";
@@ -47,9 +26,7 @@ export function deriveStance(trust: number, suspicion: number): string {
 export async function handleScriptedNpcTurn(input: {
   story: StoryRepository;
   world: ProjectedWorld;
-  action: PlayerAction;
   anchoredCharacterId: string | undefined;
-  relationships: RelationshipMap;
   narrative: string[];
   events: WorldEvent[];
   stagedPerceptions: MemoryRecord[];
@@ -59,9 +36,7 @@ export async function handleScriptedNpcTurn(input: {
   const {
     story,
     world,
-    action,
     anchoredCharacterId,
-    relationships,
     narrative,
     events,
     stagedPerceptions,
@@ -74,45 +49,10 @@ export async function handleScriptedNpcTurn(input: {
   }
 
   const scriptedDef = await story.loadCharacter(anchoredCharacterId);
-  const scriptedCfg = scriptedDef.scripted;
-  const rawText =
-    action.type === "talk" || action.type === "phone.message"
-      ? action.text
-      : action.type === "item.communicate"
-        ? (action.text ?? "")
-        : "";
-  const lowerText = rawText.trim().toLowerCase();
-  const matchedRule = scriptedCfg?.rules.find(
-    (rule) =>
-      conditionsMatch(world.run, rule.conditions, relationships) &&
-      (rule.keywords.length === 0 ||
-        rule.keywords.some((kw) => lowerText.includes(kw.toLowerCase()))),
+  const { replyText, channel, effects } = scriptedReply(
+    world.run, scriptedDef, events[0]!, world.relationships,
   );
-  if (matchedRule && matchedRule.effects.length > 0) {
-    applyMutations(
-      story,
-      world,
-      applyEffects(world.run, matchedRule.effects),
-      seenMutations,
-    );
-  }
-  const replyText =
-    matchedRule?.reply ??
-    (lowerText.length === 0 || /^(你好|您好|在吗|hello|hi|嗨)/.test(lowerText)
-      ? (scriptedCfg?.greeting ?? "请问有什么需要？")
-      : (scriptedCfg?.fallbackReply ?? scriptedCfg?.greeting ?? "请直接说明来意。"));
-  const isPhoneChannel =
-    action.type === "phone.call" ||
-    action.type === "phone.message" ||
-    action.type === "item.communicate";
-  const channel =
-    isPhoneChannel &&
-    (action.type === "phone.call" ||
-      (action.type === "item.communicate" && action.mode === "call"))
-      ? "phone.call"
-      : isPhoneChannel
-        ? "phone.message"
-        : "local";
+  applyMutations(story, world, applyEffects(world.run, effects), seenMutations);
   const spokeEvent: WorldEvent = {
     id: `${world.run.id}:${world.run.turn + 1}:speech:${scriptedDef.id}`,
     type: "character.spoke",
@@ -187,217 +127,149 @@ export async function applyScheduledRelocations(input: {
   }
 }
 
+interface ShareableMemory {
+  id: string;
+  event_id: string;
+  summary: string;
+  is_secret: number;
+}
+
+function shareMemories(input: {
+  db: Database;
+  runId: string;
+  locationId: string;
+  turn: number;
+  actorIds: string[];
+  bystanderIds: string[];
+  channel: "exchange" | "gossip";
+  allowSecrets: boolean;
+}): MemoryRecord[] {
+  const { db, runId, locationId, turn, actorIds, bystanderIds, channel, allowSecrets } = input;
+  if (actorIds.length < 2) return [];
+  const gossip = channel === "gossip";
+  const candidates = db.query<ShareableMemory, (string | number)[]>(
+    `SELECT m.id, m.event_id, m.summary,
+       EXISTS (SELECT 1 FROM memory_tags WHERE memory_id = m.id AND tag = 'secret') AS is_secret
+     FROM memories m INDEXED BY idx_memory_active
+     WHERE m.run_id = ? AND m.character_id = ? AND m.archived = 0
+       AND m.kind IN ('experienced', 'witnessed') AND m.importance >= ?
+       AND NOT EXISTS (
+         SELECT 1 FROM memory_tags WHERE memory_id = m.id
+           AND tag IN (${privateMemoryTags.map(() => "?").join(", ")})
+       )
+       AND (? = 1 OR is_secret = 0)
+       AND (? = 1 OR m.event_id NOT LIKE '%:npc_interaction:%')
+     ORDER BY is_secret DESC, (m.location_id != ?) DESC,
+       m.importance DESC, m.turn DESC, m.id ASC`,
+  );
+  // Every witness has their own memory ID, but all copies describe one event.
+  // Check archived copies as well so compaction never reopens a transfer.
+  const known = db.query<{ found: number }, { run: string; event: string; listener: string }>(
+    `SELECT 1 AS found FROM memories source JOIN memories received
+       ON received.run_id = source.run_id AND received.character_id = $listener
+       AND received.event_id IN (
+         source.event_id, 'hearsay:' || source.id,
+         'exchange:' || source.id || ':to:' || $listener,
+         'gossip:' || source.id || ':to:' || $listener,
+         'eavesdrop:' || source.id || ':by:' || $listener
+       )
+     WHERE source.run_id = $run AND source.event_id = $event LIMIT 1`,
+  );
+  const transfers: MemoryRecord[] = [];
+  const heard = new Map<string, Set<string>>();
+  function alreadyKnown(listener: string, event: string): boolean {
+    return heard.get(listener)?.has(event) === true ||
+      !!known.get({ run: runId, event, listener });
+  }
+  function share(
+    source: ShareableMemory,
+    speaker: string,
+    listener: string,
+    method: "exchange" | "gossip" | "eavesdrop",
+  ): void {
+    const secret = source.is_secret === 1;
+    const overheard = method === "eavesdrop";
+    const label = gossip ? "听闻" : overheard ? "偷听获知" : secret ? "密谈获知" : "交换情报";
+    const events = heard.get(listener) ?? new Set<string>();
+    events.add(source.event_id);
+    heard.set(listener, events);
+    transfers.push({
+      id: `${method}:${runId}:${speaker}:${listener}:${source.id}`,
+      characterId: listener,
+      eventId: `${method}:${source.id}:${overheard ? "by" : "to"}:${listener}`,
+      kind: "hearsay",
+      sourceCharacterId: speaker,
+      turn,
+      locationId,
+      summary: `${label}（来自 ${speaker}）：${source.summary.slice(0, 180)}`,
+      importance: gossip ? 55 : secret ? 75 : overheard ? 60 : 65,
+      credibility: gossip ? 60 : overheard ? 55 : 65,
+      tags: [
+        ...(overheard ? ["eavesdropped"] : []),
+        gossip ? "gossip" : "memory_exchange",
+        ...(secret ? ["secret"] : []),
+        speaker, locationId,
+      ],
+    });
+  }
+
+  for (const speaker of actorIds) {
+    const choices = candidates.all(
+      runId, speaker, gossip ? 70 : 60, ...privateMemoryTags,
+      Number(allowSecrets), Number(gossip), gossip ? locationId : "",
+    );
+    for (const listener of actorIds) {
+      if (speaker === listener) continue;
+      const source = choices.find((m) => !alreadyKnown(listener, m.event_id));
+      if (!source) continue;
+      share(source, speaker, listener, channel);
+      for (const bystander of bystanderIds) {
+        if (!alreadyKnown(bystander, source.event_id)) {
+          share(source, speaker, bystander, "eavesdrop");
+        }
+      }
+    }
+  }
+  if (transfers.length) createSqliteStore(db).insertMemories(runId, transfers);
+  return transfers;
+}
+
 export function spreadControlledGossip(
   db: Database,
   story: StoryRepository,
   world: ProjectedWorld,
   turn: number,
-): void {
+): MemoryRecord[] {
   const aiByLocation = new Map<string, string[]>();
-  for (const [characterId, locationId] of Object.entries(
-    world.run.characterLocations,
-  )) {
-    if (isScriptedCharacter(story, characterId)) continue;
-    const list = aiByLocation.get(locationId) ?? [];
-    list.push(characterId);
-    aiByLocation.set(locationId, list);
+  for (const [id, location] of Object.entries(world.run.characterLocations)) {
+    if (isScriptedCharacter(story, id)) continue;
+    const residents = aiByLocation.get(location) ?? [];
+    residents.push(id);
+    aiByLocation.set(location, residents);
   }
-  const store = createSqliteStore(db);
-  for (const [locationId, residents] of aiByLocation.entries()) {
-    if (residents.length < 2) continue;
-    const sorted = [...residents].sort(compareIds);
-    for (const speakerId of sorted) {
-      for (const listenerId of sorted) {
-        if (listenerId === speakerId) continue;
-        const candidate = db
-          .query<
-            { id: string; summary: string },
-            [string, string, string, string, string]
-          >(
-            `SELECT m.id, m.summary
-             FROM memories m
-             WHERE m.run_id = ? AND m.character_id = ?
-               AND m.archived = 0
-               AND m.kind IN ('experienced', 'witnessed')
-               AND m.importance >= 70
-               AND m.event_id NOT LIKE 'gossip:%'
-               AND NOT EXISTS (
-                 SELECT 1 FROM memory_tags t
-                 WHERE t.memory_id = m.id AND t.tag = 'secret'
-               )
-               AND NOT EXISTS (
-                 SELECT 1 FROM memories l
-                 WHERE l.run_id = m.run_id AND l.character_id = ?
-                   AND (
-                     l.event_id = m.event_id
-                     OR l.event_id = ('gossip:' || m.id || ':to:' || ?)
-                   )
-               )
-             ORDER BY
-               CASE WHEN m.location_id != ? THEN 1 ELSE 0 END DESC,
-               m.importance DESC,
-               m.turn DESC
-             LIMIT 1`,
-          )
-          .get(world.run.id, speakerId, listenerId, listenerId, locationId);
-        if (!candidate) continue;
-        const gossipEventId = `gossip:${candidate.id}:to:${listenerId}`;
-        store.insertMemories(world.run.id, [
-          {
-            id: `gossip:${world.run.id}:${speakerId}:${listenerId}:${candidate.id}`,
-            characterId: listenerId,
-            eventId: gossipEventId,
-            kind: "hearsay",
-            sourceCharacterId: speakerId,
-            turn,
-            locationId,
-            summary: `听闻（来自 ${speakerId}）：${candidate.summary.slice(0, 180)}`,
-            importance: 55,
-            credibility: 60,
-            tags: ["gossip", speakerId, locationId],
-          },
-        ]);
-      }
-    }
-  }
+  return [...aiByLocation].flatMap(([locationId, residents]) => shareMemories({
+    db, runId: world.run.id, locationId, turn,
+    actorIds: residents.sort(compareIds), bystanderIds: [],
+    channel: "gossip", allowSecrets: false,
+  }));
 }
 
-export function exchangeMemoriesForInteraction(input: {
-  db: Database;
-  story: StoryRepository;
-  runId: string;
-  locationId: string;
-  actorIds: string[];
-  bystanderIds: string[];
-  turn: number;
-  allowSecrets: boolean;
-  eavesdropped: boolean;
-}): void {
-  const {
-    db,
-    story,
-    runId,
-    locationId,
-    actorIds,
-    bystanderIds,
-    turn,
-    allowSecrets,
-    eavesdropped,
-  } = input;
-  const aiActors = [...new Set(actorIds)]
-    .filter((id) => !isScriptedCharacter(story, id))
-    .sort(compareIds);
-  if (aiActors.length < 2) return;
-  const actorSet = new Set(aiActors);
-  const aiBystanders = [...new Set(bystanderIds)]
-    .filter((id) => !actorSet.has(id) && !isScriptedCharacter(story, id))
-    .sort(compareIds);
-
-  const store = createSqliteStore(db);
-  for (const speakerId of aiActors) {
-    for (const listenerId of aiActors) {
-      if (listenerId === speakerId) continue;
-      const candidate = db
-        .query<
-          { id: string; summary: string; is_secret: number },
-          [string, string, number, string, string]
-        >(
-          `SELECT
-             m.id,
-             m.summary,
-             EXISTS (
-               SELECT 1 FROM memory_tags t
-               WHERE t.memory_id = m.id AND t.tag = 'secret'
-             ) AS is_secret
-           FROM memories m
-           WHERE m.run_id = ? AND m.character_id = ?
-             AND m.archived = 0
-             AND m.kind IN ('experienced', 'witnessed')
-             AND m.importance >= 60
-             AND m.event_id NOT LIKE 'gossip:%'
-             AND m.event_id NOT LIKE 'exchange:%'
-             AND m.event_id NOT LIKE 'eavesdrop:%'
-             AND m.event_id NOT LIKE '%:npc_interaction:%'
-             AND NOT EXISTS (
-               SELECT 1 FROM memory_tags t
-               WHERE t.memory_id = m.id AND t.tag = 'private_only'
-             )
-             AND (
-               ? = 1
-               OR NOT EXISTS (
-                 SELECT 1 FROM memory_tags t
-                 WHERE t.memory_id = m.id AND t.tag = 'secret'
-               )
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM memories l
-               WHERE l.run_id = m.run_id AND l.character_id = ?
-                 AND (
-                   l.event_id = m.event_id
-                   OR l.event_id = ('exchange:' || m.id || ':to:' || ?)
-                 )
-             )
-           ORDER BY is_secret DESC, m.importance DESC, m.turn DESC
-           LIMIT 1`,
-        )
-        .get(runId, speakerId, allowSecrets ? 1 : 0, listenerId, listenerId);
-      if (!candidate) continue;
-      const isSecret = candidate.is_secret === 1;
-      const exchangeEventId = `exchange:${candidate.id}:to:${listenerId}`;
-      const baseTags = [
-        "memory_exchange",
-        ...(isSecret ? ["secret"] : []),
-        speakerId,
-        locationId,
-      ];
-      store.insertMemories(runId, [
-        {
-          id: `exchange:${runId}:${speakerId}:${listenerId}:${candidate.id}`,
-          characterId: listenerId,
-          eventId: exchangeEventId,
-          kind: "hearsay",
-          sourceCharacterId: speakerId,
-          turn,
-          locationId,
-          summary: `${isSecret ? "密谈获知" : "交换情报"}（来自 ${speakerId}）：${candidate.summary.slice(0, 180)}`,
-          importance: isSecret ? 75 : 65,
-          credibility: 65,
-          tags: baseTags,
-        },
-      ]);
-
-      if (eavesdropped && aiBystanders.length > 0) {
-        for (const bystanderId of aiBystanders) {
-          const alreadyHeard = db
-            .query<{ c: number }, [string, string, string, string]>(
-              `SELECT count(*) AS c FROM memories
-               WHERE run_id = ? AND character_id = ?
-                 AND (event_id = ? OR event_id = ?)`,
-            )
-            .get(
-              runId,
-              bystanderId,
-              `eavesdrop:${candidate.id}:by:${bystanderId}`,
-              `exchange:${candidate.id}:to:${bystanderId}`,
-            );
-          if ((alreadyHeard?.c ?? 0) > 0) continue;
-          store.insertMemories(runId, [
-            {
-              id: `eavesdrop:${runId}:${speakerId}:${bystanderId}:${candidate.id}`,
-              characterId: bystanderId,
-              eventId: `eavesdrop:${candidate.id}:by:${bystanderId}`,
-              kind: "hearsay",
-              sourceCharacterId: speakerId,
-              turn,
-              locationId,
-              summary: `偷听获知（来自 ${speakerId}）：${candidate.summary.slice(0, 180)}`,
-              importance: isSecret ? 75 : 60,
-              credibility: 55,
-              tags: ["eavesdropped", ...baseTags],
-            },
-          ]);
-        }
-      }
-    }
-  }
+export function exchangeMemoriesForInteraction(
+  db: Database,
+  story: StoryRepository,
+  runId: string,
+  turn: number,
+  event: Extract<WorldEvent, { type: "npc.interaction" }>,
+  perceptions: MemoryRecord[],
+): MemoryRecord[] {
+  const actors = new Set(event.actorIds.filter((id) => !isScriptedCharacter(story, id)));
+  const bystanders = event.eavesdropped
+    ? perceptions.filter((m) => m.eventId === event.id && !actors.has(m.characterId))
+        .map((m) => m.characterId)
+    : [];
+  return shareMemories({
+    db, runId, turn, locationId: event.locationId,
+    actorIds: [...actors].sort(compareIds), bystanderIds: bystanders,
+    channel: "exchange", allowSecrets: event.allowSecrets === true,
+  });
 }

@@ -7,6 +7,7 @@ import type {
   CharacterState,
   EntityLedgerEntry,
   MemoryRecord,
+  RelationshipMap,
   RunSnapshot,
   TurnResult,
   WorldEvent,
@@ -15,10 +16,10 @@ import {
   stagePerceptions,
   type PerceptionWitness,
 } from "../core/perception";
-import { conditionsMatch } from "../core/rules";
+import { conditionsMatch, scriptedReply } from "../core/rules";
 import type { StoryRepository } from "../story/repository";
 import type { CharacterDefinition, Effect } from "../story/schema";
-import { indexMemoryForSearch } from "./database";
+import { communicationTurnFilter, indexMemoryForSearch } from "./database";
 
 interface RunRow {
   id: string;
@@ -516,6 +517,26 @@ export function loadRunRandomState(
   return row;
 }
 
+export function loadPlayerRelationships(
+  db: Database,
+  runId: string,
+): RelationshipMap {
+  const rows = db
+    .query<
+      { character_id: string; trust: number; suspicion: number; stance: string },
+      [string]
+    >(
+      "SELECT character_id, trust, suspicion, stance FROM entity_ledger WHERE run_id = ? AND entity_id = 'player'",
+    )
+    .all(runId);
+  return Object.fromEntries(
+    rows.map((row) => [
+      row.character_id,
+      { trust: row.trust, suspicion: row.suspicion, stance: row.stance },
+    ]),
+  );
+}
+
 export function loadRun(db: Database, runId: string): RunSnapshot {
   requireId(runId, "RUN_ID_REQUIRED");
   const row = db.query<RunRow, [string]>("SELECT * FROM runs WHERE id = ?").get(runId);
@@ -834,6 +855,33 @@ export function loadCommittedRequest(
   }
 }
 
+export function loadRecentNarratives(
+  db: Database,
+  runId: string,
+): Pick<TurnResult, "turn" | "narrative">[] {
+  requireId(runId, "RUN_ID_REQUIRED");
+  const rows = db.query<{ result_json: string }, [string]>(
+    `SELECT result_json FROM turn_requests
+     WHERE run_id = ? AND json_valid(result_json)
+       AND json_array_length(result_json, '$.narrative') > 0
+     ORDER BY json_extract(result_json, '$.turn') DESC LIMIT 10`,
+  ).all(runId);
+  return rows.reverse().map(({ result_json }) => {
+    const { turn, narrative } = parseTurnResult(JSON.parse(result_json));
+    return { turn, narrative };
+  });
+}
+
+export function loadCommunicationTurns(db: Database, runId: string): TurnResult[] {
+  requireId(runId, "RUN_ID_REQUIRED");
+  const rows = db.query<{ result_json: string }, [string]>(
+    `SELECT result_json FROM turn_requests
+     WHERE run_id = ? AND ${communicationTurnFilter}
+     ORDER BY json_extract(result_json, '$.turn')`,
+  ).all(runId);
+  return rows.map(({ result_json }) => parseTurnResult(JSON.parse(result_json)));
+}
+
 export function loadCommittedTurns(
   db: Database,
   runId: string,
@@ -951,10 +999,13 @@ export function commitTurn(
               ).lastInsertRowid,
           )
         : prevEngine.lastDirectorLogSeq;
+      // Only a completed patrol consumes the pending log. Use the actual
+      // sequence because other runs share the world's autoincrement counter.
       const lastDirectorLogSeq =
-        safeProjection.lastDirectorLogSeq === undefined
-          ? prevEngine.lastDirectorLogSeq
-          : Math.max(safeProjection.lastDirectorLogSeq, nextLogSeq > 0 && safeProjection.lastDirectorLogSeq > 0 ? nextLogSeq : safeProjection.lastDirectorLogSeq);
+        safeProjection.lastDirectorLogSeq !== undefined &&
+        safeProjection.lastDirectorLogSeq > prevEngine.lastDirectorLogSeq
+          ? nextLogSeq
+          : prevEngine.lastDirectorLogSeq;
       db.query(
         `INSERT INTO run_engine_state
           (run_id, stagnation_count, recovery_counts_json, last_director_log_seq, actions_since_director, director_notes)
@@ -1099,6 +1150,7 @@ function storyEventEffects(
 
 function itemUseEffects(
   story: StoryRepository,
+  relationships: RelationshipMap,
   run: RunSnapshot,
   event: Extract<WorldEvent, { type: "item.changed" }>,
 ): Effect[] {
@@ -1109,7 +1161,7 @@ function itemUseEffects(
   const matching = item.useOutcomes.filter(
     (outcome) =>
       outcome.targetId === event.targetId &&
-      conditionsMatch(run, outcome.conditions),
+      conditionsMatch(run, outcome.conditions, relationships),
   );
   if (matching.length > 1) throw new Error("INVALID_PERCEPTION_MEMORY");
   return matching[0]?.effects ?? [];
@@ -1268,6 +1320,7 @@ function reconstructPerceptions(
 ): MemoryRecord[] {
   const run = loadRun(db, runId);
   const memories: MemoryRecord[] = [];
+  let relationships: RelationshipMap | undefined;
   for (const event of events) {
     const beforeRun = cloneRunSnapshot(run);
     let movementIds: string[] = [];
@@ -1292,6 +1345,15 @@ function reconstructPerceptions(
           id: run.currentLocationId,
         };
       }
+    } else if (event.type === "character.spoke" && isScriptedCharacterId(story, event.actorId)) {
+      const speaker = story.loadedCharacter(event.actorId);
+      if (!speaker) throw new Error("INVALID_PERCEPTION_MEMORY");
+      relationships ??= loadPlayerRelationships(db, runId);
+      const reply = scriptedReply(run, speaker, events[0]!, relationships);
+      if (reply.replyText !== event.text || reply.channel !== event.channel) {
+        throw new Error("INVALID_PERCEPTION_MEMORY");
+      }
+      applyCharacterMovements(run, reply.effects);
     } else if (event.type === "story.event") {
       const effects = storyEventEffects(story, event);
       movementIds = movementCharacterIds(effects);
@@ -1346,7 +1408,8 @@ function reconstructPerceptions(
       ),
     );
     if (event.type === "item.changed" && event.action === "use") {
-      applyCharacterMovements(run, itemUseEffects(story, run, event));
+      relationships ??= loadPlayerRelationships(db, runId);
+      applyCharacterMovements(run, itemUseEffects(story, relationships, run, event));
     }
   }
 

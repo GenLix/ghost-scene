@@ -2,6 +2,12 @@ import { Database } from "bun:sqlite";
 
 import { tokenizeForSearch } from "./tokenize";
 
+// Turn results are serialized by JSON.stringify. Use the event type strings
+// as an index prefilter, then check parsed events, contacts and channels.
+export const communicationTurnFilter = `json_valid(result_json) AND (
+  instr(result_json, '"phone.used"') > 0 OR instr(result_json, '"item.device_used"') > 0
+)`;
+
 const schema = `
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
@@ -118,6 +124,13 @@ CREATE INDEX IF NOT EXISTS idx_memory_tags_tag
   ON memory_tags (tag, memory_id);
 CREATE INDEX IF NOT EXISTS idx_world_log_run_seq
   ON world_log (run_id, seq);
+CREATE INDEX IF NOT EXISTS idx_turn_requests_run ON turn_requests (run_id);
+CREATE INDEX IF NOT EXISTS idx_turn_narratives
+  ON turn_requests (run_id, json_extract(result_json, '$.turn') DESC)
+  WHERE json_valid(result_json) AND json_array_length(result_json, '$.narrative') > 0;
+CREATE INDEX IF NOT EXISTS idx_turn_communications
+  ON turn_requests (run_id, json_extract(result_json, '$.turn'))
+  WHERE ${communicationTurnFilter};
 CREATE INDEX IF NOT EXISTS idx_character_directions_run
   ON character_directions (run_id, expires_at_turn);
 CREATE INDEX IF NOT EXISTS idx_entity_ledger_owner
@@ -144,11 +157,50 @@ export function indexMemoryForSearch(
   },
 ): void {
   const tokens = tokenizeForSearch(`${input.summary} ${input.tags.join(" ")}`);
-  if (tokens.length === 0) return;
-  db.query("DELETE FROM memories_fts WHERE memory_id = ?").run(input.memoryId);
+  if (tokens.length === 0) {
+    db.query("DELETE FROM memory_search_keys WHERE memory_id = ?").run(input.memoryId);
+    return;
+  }
+  db.query("INSERT OR IGNORE INTO memory_search_keys (memory_id) VALUES (?)")
+    .run(input.memoryId);
   db.query(
-    "INSERT INTO memories_fts (memory_id, run_id, character_id, tokens) VALUES (?, ?, ?, ?)",
-  ).run(input.memoryId, input.runId, input.characterId, tokens);
+    `INSERT OR REPLACE INTO memories_fts (rowid, memory_id, run_id, character_id, tokens)
+     SELECT fts_id, memory_id, ?, ?, ? FROM memory_search_keys WHERE memory_id = ?`,
+  ).run(input.runId, input.characterId, tokens, input.memoryId);
+}
+
+// FTS5 cannot index its metadata columns. Preserve existing FTS rowids and
+// localized tokens when upgrading saves, then address each document by rowid.
+function prepareMemoryIndexes(db: Database): void {
+  db.transaction(() => {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_memory_active
+        ON memories (run_id, character_id, turn DESC, importance DESC, id)
+        WHERE archived = 0;
+      CREATE INDEX IF NOT EXISTS idx_memory_pinned
+        ON memories (run_id, character_id, importance DESC, turn DESC, id)
+        WHERE pinned = 1 OR kind = 'canon';
+      CREATE INDEX IF NOT EXISTS idx_memory_origin ON memories (run_id, event_id, id);
+      CREATE INDEX IF NOT EXISTS idx_memory_event
+        ON memories (run_id, character_id, event_id);
+    `);
+    if (db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_search_keys'").get()) {
+      return;
+    }
+    db.exec(`
+      CREATE TABLE memory_search_keys (
+        fts_id INTEGER PRIMARY KEY,
+        memory_id TEXT NOT NULL UNIQUE REFERENCES memories(id) ON DELETE CASCADE
+      );
+      INSERT INTO memory_search_keys (fts_id, memory_id)
+        SELECT f.rowid, f.memory_id FROM memories_fts f JOIN memories m ON m.id = f.memory_id;
+      DROP TRIGGER IF EXISTS trg_memories_fts_delete;
+      CREATE TRIGGER trg_memory_search_delete AFTER DELETE ON memory_search_keys
+      BEGIN
+        DELETE FROM memories_fts WHERE rowid = old.fts_id;
+      END;
+    `);
+  }).immediate();
 }
 
 export function openDatabase(path: string): Database {
@@ -205,14 +257,7 @@ export function openDatabase(path: string): Database {
       );
     }
 
-    // Keep memories_fts cleaned up when runs or memories are deleted
-    db.exec(`
-      CREATE TRIGGER IF NOT EXISTS trg_memories_fts_delete
-      AFTER DELETE ON memories
-      BEGIN
-        DELETE FROM memories_fts WHERE memory_id = old.id;
-      END;
-    `);
+    prepareMemoryIndexes(db);
 
     return db;
   } catch (error) {

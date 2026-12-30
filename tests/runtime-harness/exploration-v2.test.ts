@@ -55,6 +55,9 @@ test("pure exploration (move, inspect, take, drop) makes zero LLM calls, silentl
   });
   expect(modelCalls).toBe(0);
   expect(inspectLoc.narrative.join("\n")).toContain("雾");
+  expect(story.readTrace().filter((path) =>
+    path.startsWith("characters/") && path !== "characters/index.json"
+  )).toEqual([]);
 
   // 2. Inspect present character -> outputs public description without leaking private memories, 0 LLM calls
   const inspectChar = await runTurn({
